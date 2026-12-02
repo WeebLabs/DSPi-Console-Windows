@@ -180,6 +180,9 @@ public static class PresetFileService
             };
         }
 
+        if (vm.DecodeConfigSupported)
+            doc.Decode = PresetDecodeBlock.From(vm.DecodeConfig);
+
         if (vm.TubeSupported)
         {
             doc.Tube = new PresetTubeBlock
@@ -448,6 +451,7 @@ public static class PresetFileService
         {
             await ApplyIoAsync(vm, doc, report);
             ApplyLimiters(vm, byId, report);
+            ApplyDecode(vm, doc, report);
             Tick();
         }
 
@@ -549,6 +553,19 @@ public static class PresetFileService
             return;
         }
         vm.ApplyLimiterSettings(targets);
+    }
+
+    /// <summary>AC-3 / DTS decode settings. Like the limiters they follow the
+    /// firmware's output_config_mode, so they travel with the hardware IO.</summary>
+    private static void ApplyDecode(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
+    {
+        if (doc.Decode is not { } block) return;
+        if (!vm.DecodeConfigSupported)
+        {
+            report.Skipped.Add("AC-3 / DTS decode settings (not supported by this firmware)");
+            return;
+        }
+        vm.SetDecodeConfig(block.ToConfig());
     }
 
     private static async Task ApplyChannelsAsync(

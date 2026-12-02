@@ -215,6 +215,10 @@ public class BulkParams
     // One entry per wire output slot (9); entries past NumOutputChannels are zero.
     public LimiterOutputSettings[] Limiter = Array.Empty<LimiterOutputSettings>();
     public bool HasLimiter;
+
+    // ── AC-3 / DTS decode settings (offset 6284, 8 bytes) — appended V37+ ──
+    public DecodeConfig Decode = DecodeConfig.Defaults;
+    public bool HasDecode;
 }
 
 /// <summary>
@@ -242,6 +246,7 @@ public static class BulkParamsParser
     public const int PacketSizeV30 = 5980;       // subharm section grows to 36 bytes
     public const int PacketSizeV31 = 6028;       // + 48-byte tube section
     public const int PacketSizeV32 = 6136;       // + 108-byte limiter section
+    public const int PacketSizeV37 = BitstreamDecodeWire.BulkParamsSizeV37; // + 8-byte decode section at 6284
     public const byte MinFormatVersion = 16;     // unified channel model floor
     public const byte CurrentFormatVersion = 32; // V32: output limiter
 
@@ -288,10 +293,12 @@ public static class BulkParamsParser
     public const int OffsetSubharm = 5944;      // 16 (V29), 36 (V30+)
     public const int OffsetTube = 5980;         // 48 (appended V31+)
     public const int OffsetLimiter = 6028;      // 108 (9 × 12, appended V32+)
+    public const int OffsetDecode = BitstreamDecodeWire.BulkDecodeOffset; // 8 (appended V37+)
     public const int SubharmSizeV29 = 16;
     public const int SubharmSizeV30 = 36;
     public const int TubeSize = 48;
     public const int LimiterSize = WireMaxOutputChannels * LimiterOutputSettings.WireSize;
+    public const int DecodeSize = BitstreamDecodeWire.WireDecodeParamsSize;
 
     public static BulkParams? Parse(byte[] buffer)
     {
@@ -586,6 +593,13 @@ public static class BulkParamsParser
             p.Limiter = new LimiterOutputSettings[WireMaxOutputChannels];
             for (int k = 0; k < WireMaxOutputChannels; k++)
                 p.Limiter[k] = LimiterOutputSettings.FromBytes(buffer, OffsetLimiter + k * LimiterOutputSettings.WireSize);
+        }
+
+        // ── AC-3 / DTS decode settings (8 bytes, V37+) ──
+        if (p.FormatVersion >= BitstreamDecodeWire.WireFormatVersionV37 && buffer.Length >= OffsetDecode + DecodeSize)
+        {
+            p.HasDecode = true;
+            p.Decode = DecodeConfig.FromBulk(buffer, OffsetDecode);
         }
 
         return p;

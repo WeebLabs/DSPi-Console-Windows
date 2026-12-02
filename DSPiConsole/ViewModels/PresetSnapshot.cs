@@ -168,6 +168,9 @@ public class PresetSnapshot
     // output_config_mode like the pins, so it is part of the IO block.
     public LimiterOutputSettings[] Limiter = Array.Empty<LimiterOutputSettings>();
 
+    // AC-3 / DTS decode settings (V37); follow output_config_mode like the limiter.
+    public DecodeConfig DecodeConfig = DecodeConfig.Defaults;
+
     /// <summary>
     /// Capture a snapshot from the current ViewModel state.
     /// </summary>
@@ -349,6 +352,7 @@ public class PresetSnapshot
         snap.TubeTrimDb = vm.TubeTrimDb;
 
         snap.Limiter = vm.LimiterOutputs.ToArray();
+        snap.DecodeConfig = vm.DecodeConfig;
 
         return snap;
     }
@@ -382,6 +386,7 @@ public class PresetSnapshot
         I2sClockPinMode = src.I2sClockPinMode;
         I2sBckPinSlave = src.I2sBckPinSlave;
         Limiter = (LimiterOutputSettings[])src.Limiter.Clone();
+        DecodeConfig = src.DecodeConfig;
     }
 }
 
@@ -797,6 +802,23 @@ public static class PresetDiff
             changes.Add(new("io.adat-in-pin", "ADAT input pin", $"GPIO {old.AdatInputPin}", $"GPIO {cur.AdatInputPin}"));
         if (old.AdatInputClockMode != cur.AdatInputClockMode)
             changes.Add(new("io.adat-in-clock", "ADAT input clock", old.AdatInputClockMode == 1 ? "slave" : "master", cur.AdatInputClockMode == 1 ? "slave" : "master"));
+
+        // AC-3 / DTS decode settings (V37+)
+        if (old.DecodeConfig != cur.DecodeConfig)
+        {
+            var o = old.DecodeConfig;
+            var n = cur.DecodeConfig;
+            string[] drcNames = { "Off", "Full", "Half" };
+            if (o.Enabled != n.Enabled)
+                changes.Add(new("io.decode.enabled", "AC-3 / DTS decoding", o.Enabled ? "on" : "off", n.Enabled ? "on" : "off"));
+            if (o.DrcMode != n.DrcMode)
+                changes.Add(new("io.decode.drc", "AC-3 dynamic range control",
+                    drcNames[Math.Min((int)o.DrcMode, 2)], drcNames[Math.Min((int)n.DrcMode, 2)]));
+            if (o.DialnormMode != n.DialnormMode)
+                changes.Add(new("io.decode.dialnorm", "Dialogue normalisation",
+                    o.DialnormMode == DecodeDialnormMode.Apply ? "apply" : "ignore",
+                    n.DialnormMode == DecodeDialnormMode.Apply ? "apply" : "ignore"));
+        }
 
         return changes;
     }

@@ -40,6 +40,10 @@ public sealed class PresetDocument
     /// <summary>Null when the source device had no tube modeller (pre-V31).</summary>
     public PresetTubeBlock? Tube { get; set; }
 
+    /// <summary>AC-3 / DTS decode settings; null before V37. Additive. They follow
+    /// output_config_mode on the device, so they apply with the hardware IO.</summary>
+    public PresetDecodeBlock? Decode { get; set; }
+
     public List<PresetChannelBlock> Channels { get; set; } = new();
     public List<PresetCrosspointBlock> Matrix { get; set; } = new();
 
@@ -259,6 +263,31 @@ public sealed class PresetLimiterBlock
         ThresholdDb = float.IsNaN(ThresholdDb) ? LimiterLimits.DefaultThresholdDb : LimiterLimits.ClampThreshold(ThresholdDb),
         ReleaseMs = float.IsNaN(ReleaseMs) ? LimiterLimits.DefaultReleaseMs : LimiterLimits.ClampRelease(ReleaseMs),
         LinkGroup = LimiterLimits.ClampLinkGroup(LinkGroup),
+    };
+}
+
+/// <summary>AC-3 / DTS decode settings. Additive (wire V37+).</summary>
+public sealed class PresetDecodeBlock
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>0 off, 1 full, 2 half (AC-3 only).</summary>
+    public int DrcMode { get; set; } = DecodeDrcMode.Full;
+    /// <summary>0 ignore, 1 apply.</summary>
+    public int DialnormMode { get; set; } = DecodeDialnormMode.Apply;
+
+    public static PresetDecodeBlock From(DecodeConfig c) => new()
+    {
+        Enabled = c.Enabled,
+        DrcMode = c.DrcMode,
+        DialnormMode = c.DialnormMode,
+    };
+
+    /// <summary>Out-of-range values take the defaults, as the firmware does.</summary>
+    public DecodeConfig ToConfig() => new()
+    {
+        Enabled = Enabled,
+        DrcMode = DrcMode is >= 0 and <= DecodeDrcMode.Half ? (byte)DrcMode : DecodeDrcMode.Full,
+        DialnormMode = DialnormMode is >= 0 and <= DecodeDialnormMode.Apply ? (byte)DialnormMode : DecodeDialnormMode.Apply,
     };
 }
 
