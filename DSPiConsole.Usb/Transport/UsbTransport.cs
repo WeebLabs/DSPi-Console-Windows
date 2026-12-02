@@ -179,19 +179,30 @@ public sealed class UsbTransport : IDspTransport
     /// </summary>
     private static string? ReadSerialFromDevice(IUsbDevice tempDevice)
     {
-        var setupPacket = new UsbSetupPacket(RequestTypeIn, VendorCommands.GetSerial, 0, VendorInterfaceNumber, 16);
         var buffer = new byte[16];
-        int transferred;
+        int transferred = 0;
         try
         {
-            transferred = tempDevice.ControlTransfer(setupPacket, buffer, 0, buffer.Length);
+            var paged = new UsbSetupPacket(RequestTypeIn, VC.SYS.SERIAL.Number, 0, VC.SYS.SERIAL.UsbIndex, 16);
+            transferred = tempDevice.ControlTransfer(paged, buffer, 0, buffer.Length);
         }
         catch
         {
-            // Hot-plug races and brief WinUSB stalls can throw here during
-            // enumeration / open-by-serial. Treat them as "no serial" so the
-            // poll loop just skips this device and retries on the next tick.
-            return null;
+            transferred = 0;
+        }
+        if (transferred <= 0)
+        {
+            // Fallback for Legacy 1.1.6 devices so they can still be opened and identified.
+            try
+            {
+                const byte legacyGetSerial = 0x7E;
+                var legacy = new UsbSetupPacket(RequestTypeIn, legacyGetSerial, 0, VendorInterfaceNumber, 16);
+                transferred = tempDevice.ControlTransfer(legacy, buffer, 0, buffer.Length);
+            }
+            catch
+            {
+                return null;
+            }
         }
         if (transferred > 0)
             return System.Text.Encoding.ASCII.GetString(buffer, 0, transferred).TrimEnd('\0');
@@ -413,7 +424,7 @@ public sealed class UsbTransport : IDspTransport
         if (state.IsPaged)
             ControlIn(VC.SYS.SERIAL, 0, 16, out _);
         else if (state.IsLegacy)
-            ControlIn(LegacyOpcode.GetPlatform, 0, VendorInterfaceNumber, 7, out _);
+            ControlIn(LegacyOpcode.GetPlatform, 0, VendorInterfaceNumber, 7, out _, expectedGeneration: null);
         else if (state.IsUnprobed)
             ProbeProtocol();
         else
@@ -702,16 +713,13 @@ public sealed class UsbTransport : IDspTransport
     }
 
     public LinkStatus EnterLegacyBootloader() =>
-        ControlIn(LegacyOpcode.EnterBootloader, 0, VendorInterfaceNumber, 1, out _);
+        ControlIn(LegacyOpcode.EnterBootloader, 0, VendorInterfaceNumber, 1, out _, expectedGeneration: null);
 
     public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
-        ControlOut(command.Number, value, command.UsbIndex, data);
+        ControlOut(command.Number, value, command.UsbIndex, data, expectedGeneration: null);
 
     public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
-        ControlIn(command.Number, value, command.UsbIndex, length, out data);
-
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data) =>
-        ControlOut(request, value, index, data, expectedGeneration: null);
+        ControlIn(command.Number, value, command.UsbIndex, length, out data, expectedGeneration: null);
 
     internal LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data, ulong? expectedGeneration)
     {
@@ -730,9 +738,6 @@ public sealed class UsbTransport : IDspTransport
             return status;
         }
     }
-
-    public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data) =>
-        ControlIn(request, value, index, length, out data, expectedGeneration: null);
 
     internal LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data, ulong? expectedGeneration)
     {
@@ -835,8 +840,8 @@ public sealed class UsbTransport : IDspTransport
     /// <summary>The chunked read, as one exclusive section: the firmware
     /// reaps the chunk session if any other request interleaves.</summary>
     public byte[]? ReadBulkParams() => Exclusive(() =>
-        _channel == null ? null : BulkRead.Chunked((request, value, length) =>
-            ControlIn(request, value, VendorInterfaceNumber, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
+        _channel == null ? null : BulkRead.Chunked((command, value, length) =>
+            ControlIn(command, value, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
 
     public void MarkDisconnected() => _deviceLost = true;
 

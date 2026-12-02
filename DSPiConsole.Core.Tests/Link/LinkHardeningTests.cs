@@ -99,7 +99,7 @@ public class LinkHardeningTests
     public void AnUndefinedRolePermitsNothing()
     {
         Assert.False(((LinkRole)99).Permits(LinkCommandClass.Read));
-        Assert.False(LinkPolicy.Embedded!.IsAllowed((LinkRole)99, 0x50, LinkDirection.Get));
+        Assert.False(LinkPolicy.Embedded!.IsAllowed((LinkRole)99, 0x0140, LinkDirection.Get));
         Assert.Throws<ArgumentOutOfRangeException>(() => ((LinkRole)99).WireName());
     }
 

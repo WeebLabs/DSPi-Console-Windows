@@ -225,7 +225,8 @@ public sealed record LinkLimits(
 /// <summary>The session's effective denial list: [bRequest, dir] pairs, so a
 /// client can grey out controls instead of guessing the hub's table.</summary>
 public sealed record LinkPolicyDescriptor(
-    [property: JsonPropertyName("denied")] IReadOnlyList<IReadOnlyList<int>>? Denied = null)
+    [property: JsonPropertyName("denied")] IReadOnlyList<IReadOnlyList<int>>? Denied = null,
+    [property: JsonPropertyName("denied_ids"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IReadOnlyList<int>>? DeniedIds = null)
 {
     [JsonIgnore]
     public IReadOnlyList<(byte BRequest, LinkDirection Direction)> DeniedCommands =>
@@ -234,8 +235,19 @@ public sealed record LinkPolicyDescriptor(
             .Select(p => ((byte)p[0], (LinkDirection)p[1]))
             .ToList();
 
+    [JsonIgnore]
+    public IReadOnlyList<(ushort Id, LinkDirection Direction)> DeniedCommandIds =>
+        (DeniedIds ?? Array.Empty<IReadOnlyList<int>>())
+            .Where(p => p != null && p.Count >= 2 && p[0] is >= 0 and <= 65535 && p[1] is 0 or 1)
+            .Select(p => ((ushort)p[0], (LinkDirection)p[1]))
+            .ToList();
+
     public static LinkPolicyDescriptor From(IEnumerable<(byte Code, LinkDirection Direction)> denied) =>
         new(denied.Select(d => (IReadOnlyList<int>)new[] { (int)d.Code, (int)d.Direction }).ToList());
+
+    public static LinkPolicyDescriptor From(IEnumerable<(ushort Id, LinkDirection Direction)> denied) =>
+        new(Array.Empty<IReadOnlyList<int>>(),
+            denied.Select(d => (IReadOnlyList<int>)new[] { (int)d.Id, (int)d.Direction }).ToList());
 }
 
 public sealed record LinkDeviceInfo(

@@ -476,12 +476,6 @@ public sealed class CompositeTransport : IDspTransport
     public void Disconnect() => Active.Disconnect();
     public void MarkDisconnected() => Active.MarkDisconnected();
 
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data) =>
-        Active.ControlOut(request, value, index, data);
-
-    public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data) =>
-        Active.ControlIn(request, value, index, length, out data);
-
     public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
         Active.ControlOut(command, value, data);
 

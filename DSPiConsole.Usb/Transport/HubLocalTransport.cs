@@ -183,17 +183,11 @@ public sealed class HubLocalTransport : IDspTransport
 
     // ── Transfers, through the hub's router ──
 
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data) =>
-        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Set, request, value, index, payload: data.ToArray()), out _);
-
-    public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data) =>
-        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, request, value, index, (ushort)Math.Clamp(length, 0, ushort.MaxValue)), out data);
-
     public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
-        ControlOut(command.Number, value, command.UsbIndex, data);
+        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Set, command.Number, value, command.UsbIndex, payload: data.ToArray()), out _);
 
     public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
-        ControlIn(command.Number, value, command.UsbIndex, length, out data);
+        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, command.Number, value, command.UsbIndex, (ushort)Math.Clamp(length, 0, ushort.MaxValue)), out data);
 
     public LinkStatus EnterLegacyBootloader() => _usb.EnterLegacyBootloader();
 
@@ -221,7 +215,7 @@ public sealed class HubLocalTransport : IDspTransport
     /// <summary>One REQ_GET_ALL_PARAMS through the router, which the USB
     /// device serves as a chunked read held for its whole length.</summary>
     public byte[]? ReadBulkParams() =>
-        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, VendorCommands.GetAllParams, 0, 2, ushort.MaxValue), out var blob) == LinkStatus.Ok
+        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.UsbIndex, ushort.MaxValue), out var blob) == LinkStatus.Ok
         && BulkRead.IsComplete(blob)
             ? blob
             : null;

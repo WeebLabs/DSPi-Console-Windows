@@ -53,17 +53,11 @@ public interface IDspTransport : IDisposable
     void Reconnect();
     void Disconnect();
 
-    /// <summary>A vendor SET (host to device).</summary>
-    LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data);
-
-    /// <summary>A vendor GET (device to host): the bytes the device returned
-    /// (possibly fewer than asked) with <see cref="LinkStatus.Ok"/>, or a failure.</summary>
-    LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data);
-
     /// <summary>A 16-bit paged vendor SET (host to device).</summary>
     LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data);
 
-    /// <summary>A 16-bit paged vendor GET (device to host).</summary>
+    /// <summary>A 16-bit paged vendor GET (device to host): the bytes the device
+    /// returned (possibly fewer than asked) with <see cref="LinkStatus.Ok"/>, or a failure.</summary>
     LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data);
 
     /// <summary>Enters the USB bootloader on a Legacy device (0xF0). Returns

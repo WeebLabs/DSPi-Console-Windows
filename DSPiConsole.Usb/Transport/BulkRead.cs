@@ -1,3 +1,5 @@
+using DSPiConsole.Core.Protocol;
+
 namespace DSPiConsole.Usb.Transport;
 
 /// <summary>How the WireBulkParams blob is read on each kind of link.</summary>
@@ -7,20 +9,20 @@ public static class BulkRead
     public const int ChunkSize = 2048;
 
     /// <summary>
-    /// The chunked read over USB: REQ_GET_ALL_PARAMS_CHUNK (0xA2) at offset 0
+    /// The chunked read over USB: <c>STORE.ALL_PARAMS_CHUNK</c> at offset 0
     /// makes the device snapshot the whole struct and returns its start, whose
     /// header gives the length; the rest follows in order. The firmware reaps
     /// the chunk session if any other vendor request interleaves, so the
     /// caller runs this as one exclusive section of the link. A STALL or empty
     /// read aborts with null; the caller retries the whole fetch.
-    /// <paramref name="read"/> is a GET (request, wValue, length) returning
+    /// <paramref name="read"/> is a GET (command, wValue, length) returning
     /// null on failure.
     /// </summary>
-    public static byte[]? Chunked(Func<byte, ushort, int, byte[]?> read)
+    public static byte[]? Chunked(Func<VendorCommand, ushort, int, byte[]?> read)
     {
         // First chunk (offset 0) opens the session and carries the header,
         // from which we read the authoritative payload length.
-        var first = read(VendorCommands.GetAllParamsChunk, 0, ChunkSize);
+        var first = read(VC.STORE.ALL_PARAMS_CHUNK, 0, ChunkSize);
         if (first == null || first.Length < 16)
             return null;
 
@@ -35,7 +37,7 @@ public static class BulkRead
         while (offset < total)
         {
             int want = Math.Min(ChunkSize, total - offset);
-            var chunk = read(VendorCommands.GetAllParamsChunk, (ushort)offset, want);
+            var chunk = read(VC.STORE.ALL_PARAMS_CHUNK, (ushort)offset, want);
             if (chunk == null || chunk.Length == 0)
                 return null; // STALL/short → session lost; caller re-fetches
             int n = Math.Min(chunk.Length, total - offset);

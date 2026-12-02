@@ -93,7 +93,7 @@ public sealed class LegacyFirmwareUpdateTests : IDisposable
         Assert.True(local.IsConnected);
         Assert.True(_hub.IsDeviceAttached);
         Assert.Contains(usb.Ins, i => i.Request == VC.SYS.PLATFORM.Number && i.Index == VC.SYS.PLATFORM.UsbIndex);
-        Assert.DoesNotContain(usb.Ins, i => i.Request == VendorCommands.GetPlatform);
+        Assert.DoesNotContain(usb.Ins, i => i.Request == LegacyOpcode.GetPlatform && i.Index == 2);
         var d = Assert.Single(_hub.Registry.Devices);
         Assert.Equal("1.1.7", d.Info.Firmware);
         Assert.Equal(2, d.Info.FirmwareBeta);
@@ -209,6 +209,6 @@ public sealed class LegacyFirmwareUpdateTests : IDisposable
         Assert.Equal("RP2350", info!.Value.Platform);
         Assert.Equal(new FirmwareVersion(1, 1, 7, 2), info.Value.Version);
         Assert.Contains(transport.Ins, i => i.Request == VC.SYS.PLATFORM.Number && i.Index == VC.SYS.PLATFORM.UsbIndex);
-        Assert.DoesNotContain(transport.Ins, i => i.Request == VendorCommands.GetPlatform);
+        Assert.DoesNotContain(transport.Ins, i => i.Request == LegacyOpcode.GetPlatform && i.Index == 2);
     }
 }

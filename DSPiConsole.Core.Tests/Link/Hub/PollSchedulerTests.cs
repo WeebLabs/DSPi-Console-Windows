@@ -1,5 +1,6 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
+using DSPiConsole.Core.Protocol;
 using static DSPiConsole.Core.Link.Hub.PollScheduler;
 
 namespace DSPiConsole.Core.Tests.Link.Hub;
@@ -13,16 +14,17 @@ public class PollSchedulerTests
     private static readonly TimeSpan TickLength = TimeSpan.FromMilliseconds(50);
     private static LinkPolicy Policy => LinkPolicy.Embedded ?? throw new InvalidOperationException("commands.json is not embedded");
 
-    // 0x50 GET_STATUS wValue 9: a read. 0xD2 SET_MASTER_VOLUME: control, SET only.
-    // 0x51 SAVE_PARAMS: a write-as-read GET, config.
-    private static readonly PollSpec Status = new(0, 0x50, 9, 2, 27);
+    private static PollSpec PagedSpec(VendorCommand cmd, ushort wValue = 0, ushort len = 27) =>
+        new(0, cmd.Number, wValue, cmd.UsbIndex, len);
+
+    private static readonly PollSpec Status = PagedSpec(VC.SYS.SYSTEM_STATUS, 0, 27);
 
     /// <summary>The router as the scheduler sees it: counts reads, answers a
     /// fixed status and payload.</summary>
     private sealed class FakeRouter
     {
         private readonly object _lock = new();
-        private readonly Dictionary<byte, int> _counts = new();
+        private readonly Dictionary<ushort, int> _counts = new();
         public LinkStatus Status { get; set; } = LinkStatus.Ok;
         public byte[] Payload { get; set; } = [0xAA, 0xBB, 0xCC];
         public Action<LinkCmdRequest>? During { get; set; }
@@ -32,7 +34,7 @@ public class PollSchedulerTests
         {
             lock (_lock)
             {
-                _counts[request.BRequest] = _counts.GetValueOrDefault(request.BRequest) + 1;
+                _counts[request.CommandId] = _counts.GetValueOrDefault(request.CommandId) + 1;
                 Requests.Add(request);
             }
             During?.Invoke(request);
@@ -41,7 +43,7 @@ public class PollSchedulerTests
                 : new LinkCmdResponse(request.Tag, Status);
         }
 
-        public int Count(byte req) { lock (_lock) return _counts.GetValueOrDefault(req); }
+        public int Count(VendorCommand cmd) { lock (_lock) return _counts.GetValueOrDefault(cmd.Id); }
     }
 
     private sealed class Harness
@@ -90,25 +92,26 @@ public class PollSchedulerTests
         // The read went out as the subscribed GET.
         var request = h.Router.Requests[0];
         Assert.Equal(LinkDirection.Get, request.Direction);
-        Assert.Equal(((byte)0x50, (ushort)9, (ushort)2, (ushort)27),
+        Assert.Equal((VC.SYS.SYSTEM_STATUS.Number, (ushort)0, VC.SYS.SYSTEM_STATUS.UsbIndex, (ushort)27),
             (request.BRequest, request.WValue, request.WIndex, request.WLength));
     }
 
     [Theory]
-    [InlineData(0xD2, LinkRole.Admin)]   // control, and SET only: never a read
-    [InlineData(0x51, LinkRole.Admin)]   // a GET, but write-as-read config: never pollable
-    [InlineData(0x4F, LinkRole.Admin)]   // not in the table: fails safe
-    public void NonReadPollIsRefusedAndNeverExecuted(byte req, LinkRole role)
+    [InlineData(0x0244, LinkRole.Admin)]   // STORE.FACTORY_RESET: SET only, never a read
+    [InlineData(0x0240, LinkRole.Admin)]   // STORE.ALL_PARAMS: BULK flag, never pollable
+    [InlineData(0x004F, LinkRole.Admin)]   // not in the table: fails safe
+    public void NonReadPollIsRefusedAndNeverExecuted(ushort commandId, LinkRole role)
     {
         var h = new Harness();
-        var spec = new PollSpec(0, req, 0, 2, 4);
+        var cmd = new VendorCommand(commandId);
+        var spec = PagedSpec(cmd, 0, 4);
         var granted = h.Scheduler.Subscribe(2, role, One(0, spec, 10));
         Assert.Equal(0, Assert.Single(granted).Hz);
         Assert.Equal(0, h.Scheduler.ActiveSpecCount);
         Assert.Null(h.Scheduler.GrantedHz(2, 0));
 
         h.Ticks(20);
-        Assert.Equal(0, h.Router.Count(req));
+        Assert.Equal(0, h.Router.Count(cmd));
         Assert.Empty(h.Polls);
     }
 
@@ -130,7 +133,7 @@ public class PollSchedulerTests
     {
         var h = new Harness();
         h.Scheduler.Subscribe(2, LinkRole.Control, One(0, Status, 10));
-        var granted = h.Scheduler.Subscribe(2, LinkRole.Control, One(0, new PollSpec(0, 0xD2, 0, 2, 4), 10));
+        var granted = h.Scheduler.Subscribe(2, LinkRole.Control, One(0, PagedSpec(VC.STORE.FACTORY_RESET, 0, 4), 10));
         Assert.Equal(0, Assert.Single(granted).Hz);
         Assert.Equal(0, h.Scheduler.ActiveSpecCount);
         h.Ticks(20);
@@ -142,12 +145,12 @@ public class PollSchedulerTests
     {
         var h = new Harness();
         h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 10));
-        var meters = new PollSpec(0, 0x0B, 0, 2, 64);
+        var meters = PagedSpec(VC.MEAS.RTA_BANDS, 0, 64);
         h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, meters, 20));
         Assert.Equal(1, h.Scheduler.ActiveSpecCount);
         h.Ticks(5);
-        Assert.Equal(0, h.Router.Count(0x50));
-        Assert.Equal(5, h.Router.Count(0x0B));
+        Assert.Equal(0, h.Router.Count(VC.SYS.SYSTEM_STATUS));
+        Assert.Equal(5, h.Router.Count(VC.MEAS.RTA_BANDS));
     }
 
     [Fact]
@@ -156,7 +159,7 @@ public class PollSchedulerTests
         var h = new Harness();
         Assert.Equal(20, Assert.Single(h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 100))).Hz);
         h.Ticks(40); // two seconds
-        Assert.Equal(40, h.Router.Count(0x50));
+        Assert.Equal(40, h.Router.Count(VC.SYS.SYSTEM_STATUS));
     }
 
     [Fact]
@@ -165,7 +168,7 @@ public class PollSchedulerTests
         var h = new Harness();
         h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 12));
         h.Ticks(100); // five seconds
-        Assert.InRange(h.Router.Count(0x50), 59, 60);
+        Assert.InRange(h.Router.Count(VC.SYS.SYSTEM_STATUS), 59, 60);
     }
 
     [Fact]
@@ -175,11 +178,11 @@ public class PollSchedulerTests
         h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 5));
         // A timer running late (every 100 ms): 5 Hz still holds...
         for (int i = 0; i < 20; i++) { h.Clock.Advance(TimeSpan.FromMilliseconds(100)); h.Scheduler.Tick(); }
-        Assert.Equal(10, h.Router.Count(0x50));
+        Assert.Equal(10, h.Router.Count(VC.SYS.SYSTEM_STATUS));
         // ...and a 3 s stall costs one read, not fifteen at once.
         h.Clock.Advance(TimeSpan.FromSeconds(3));
         h.Scheduler.Tick();
-        Assert.Equal(11, h.Router.Count(0x50));
+        Assert.Equal(11, h.Router.Count(VC.SYS.SYSTEM_STATUS));
     }
 
     [Fact]
@@ -191,7 +194,7 @@ public class PollSchedulerTests
         Assert.Equal(1, h.Scheduler.ActiveSpecCount);
 
         h.Ticks(40);
-        Assert.Equal(40, h.Router.Count(0x50)); // one read per tick, not per session
+        Assert.Equal(40, h.Router.Count(VC.SYS.SYSTEM_STATUS)); // one read per tick, not per session
         Assert.Equal(40, h.PollsFor(2));
         Assert.Equal(40, h.PollsFor(3));
         Assert.All(h.Polls.Where(p => p.Session == 3), p => Assert.Equal(3, p.Slot));
@@ -204,7 +207,7 @@ public class PollSchedulerTests
         h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 20));
         h.Scheduler.Subscribe(3, LinkRole.Viewer, One(0, Status, 10));
         h.Ticks(40);
-        Assert.Equal(40, h.Router.Count(0x50));
+        Assert.Equal(40, h.Router.Count(VC.SYS.SYSTEM_STATUS));
         Assert.Equal(40, h.PollsFor(2));
         Assert.Equal(20, h.PollsFor(3));
     }
@@ -217,7 +220,7 @@ public class PollSchedulerTests
         h.Scheduler.Subscribe(3, LinkRole.Viewer, One(0, Status with { Len = 41 }, 20));
         Assert.Equal(2, h.Scheduler.ActiveSpecCount);
         h.Ticks(10);
-        Assert.Equal(20, h.Router.Count(0x50));
+        Assert.Equal(20, h.Router.Count(VC.SYS.SYSTEM_STATUS));
     }
 
     [Fact]
@@ -226,7 +229,7 @@ public class PollSchedulerTests
         var h = new Harness();
         // Ten 2000-byte polls at the cap: 400000 B/s, twice the budget.
         var requests = Enumerable.Range(0, 10)
-            .Select(i => new PollRequest(i, new PollSpec(0, 0x50, (ushort)i, 2, 2000), 20))
+            .Select(i => new PollRequest(i, PagedSpec(VC.SYS.SYSTEM_STATUS, (ushort)i, 2000), 20))
             .ToArray();
         var granted = h.Scheduler.Subscribe(2, LinkRole.Viewer, requests);
 
@@ -235,7 +238,7 @@ public class PollSchedulerTests
 
         // Another session's budget is its own.
         Assert.Equal(20, Assert.Single(h.Scheduler.Subscribe(3, LinkRole.Viewer,
-            One(0, new PollSpec(0, 0x50, 0, 2, 2000), 20))).Hz);
+            One(0, PagedSpec(VC.SYS.SYSTEM_STATUS, 0, 2000), 20))).Hz);
 
         // Dropping half the load restores the rest to full rate.
         h.Scheduler.Unsubscribe(2, Enumerable.Range(5, 5));
@@ -262,17 +265,17 @@ public class PollSchedulerTests
     {
         var h = new Harness();
         h.Scheduler.Subscribe(2, LinkRole.Viewer,
-            [new PollRequest(0, Status, 20), new PollRequest(1, new PollSpec(0, 0x0B, 0, 2, 64), 20)]);
+            [new PollRequest(0, Status, 20), new PollRequest(1, PagedSpec(VC.MEAS.RTA_BANDS, 0, 64), 20)]);
         h.Ticks(5);
-        int executed = h.Router.Count(0x50);
+        int executed = h.Router.Count(VC.SYS.SYSTEM_STATUS);
         Assert.Equal(5, executed);
 
         h.Scheduler.UnsubscribeAll(2);
         Assert.Equal(0, h.Scheduler.ActiveSpecCount);
         Assert.Null(h.Scheduler.GrantedHz(2, 0));
         h.Ticks(10);
-        Assert.Equal(executed, h.Router.Count(0x50));
-        Assert.Equal(5, h.Router.Count(0x0B));
+        Assert.Equal(executed, h.Router.Count(VC.SYS.SYSTEM_STATUS));
+        Assert.Equal(5, h.Router.Count(VC.MEAS.RTA_BANDS));
     }
 
     [Fact]
@@ -284,7 +287,7 @@ public class PollSchedulerTests
         h.Scheduler.Subscribe(3, LinkRole.Viewer, One(4, Status, 20));
 
         h.Ticks(3);
-        Assert.Equal(3, h.Router.Count(0x50));
+        Assert.Equal(3, h.Router.Count(VC.SYS.SYSTEM_STATUS));
         // One poll.error per subscriber, carrying the device's status.
         Assert.Equal(new[] { (2, 0, LinkStatus.Busy), (3, 4, LinkStatus.Busy) },
             h.Errors.Select(e => ((int)e.Session, e.Slot, e.Status)).Order());
@@ -292,14 +295,14 @@ public class PollSchedulerTests
 
         h.Ticks(20);
         Assert.Equal(2, h.Errors.Count); // once per episode, not every tick
-        Assert.Equal(3 + 10, h.Router.Count(0x50)); // half rate
+        Assert.Equal(3 + 10, h.Router.Count(VC.SYS.SYSTEM_STATUS)); // half rate
 
         // The device recovers: full rate and delivery resume.
         h.Router.Status = LinkStatus.Ok;
         h.Ticks(2); // the next half-rate read succeeds
-        int before = h.Router.Count(0x50);
+        int before = h.Router.Count(VC.SYS.SYSTEM_STATUS);
         h.Ticks(10);
-        Assert.Equal(before + 10, h.Router.Count(0x50));
+        Assert.Equal(before + 10, h.Router.Count(VC.SYS.SYSTEM_STATUS));
         Assert.NotEmpty(h.Polls);
 
         // A fresh episode reports again.
@@ -323,13 +326,13 @@ public class PollSchedulerTests
     public void SessionsSubscribedSeesOtherSessionsOnly()
     {
         var h = new Harness();
-        var rtaReads = new HashSet<byte> { 0x0B, 0x0C, 0x0F };
+        var rtaReads = new HashSet<ushort> { VC.MEAS.RTA_BANDS.Id, VC.MEAS.RTA_BINS.Id, VC.MEAS.RTA_BANDS_ALL.Id };
         Assert.False(h.Scheduler.SessionsSubscribed(rtaReads, 2));
 
-        h.Scheduler.Subscribe(3, LinkRole.Viewer, One(0, new PollSpec(0, 0x0F, 0, 2, 200), 10));
+        h.Scheduler.Subscribe(3, LinkRole.Viewer, One(0, new PollSpec(0, VC.MEAS.RTA_BANDS_ALL.Number, 0, VC.MEAS.RTA_BANDS_ALL.UsbIndex, 200), 10));
         Assert.True(h.Scheduler.SessionsSubscribed(rtaReads, 2));
         Assert.False(h.Scheduler.SessionsSubscribed(rtaReads, 3));     // its own poll doesn't count
-        Assert.False(h.Scheduler.SessionsSubscribed(new HashSet<byte> { 0x50 }, 2));
+        Assert.False(h.Scheduler.SessionsSubscribed(new HashSet<ushort> { VC.SYS.SYSTEM_STATUS.Id }, 2));
 
         h.Scheduler.UnsubscribeAll(3);
         Assert.False(h.Scheduler.SessionsSubscribed(rtaReads, 2));
@@ -348,7 +351,7 @@ public class PollSchedulerTests
         {
             var other = new Thread(() =>
             {
-                answered = h.Scheduler.SessionsSubscribed(new HashSet<byte> { 0x50 }, 9);
+                answered = h.Scheduler.SessionsSubscribed(new HashSet<ushort> { VC.SYS.SYSTEM_STATUS.Id }, 9);
                 grants = h.Scheduler.Subscribe(4, LinkRole.Viewer, One(1, Status, 5));
             });
             other.Start();
@@ -368,7 +371,7 @@ public class PollSchedulerTests
         h.Router.During = _ => h.Scheduler.UnsubscribeAll(2);
         h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 20));
         h.Ticks(1);
-        Assert.Equal(1, h.Router.Count(0x50));
+        Assert.Equal(1, h.Router.Count(VC.SYS.SYSTEM_STATUS));
         Assert.Empty(h.Polls);
     }
 
@@ -381,7 +384,7 @@ public class PollSchedulerTests
         Assert.Equal(0, h.Scheduler.ActiveSpecCount);
         Assert.Equal(0, Assert.Single(h.Scheduler.Subscribe(2, LinkRole.Viewer, One(0, Status, 20))).Hz);
         h.Ticks(5);
-        Assert.Equal(0, h.Router.Count(0x50));
+        Assert.Equal(0, h.Router.Count(VC.SYS.SYSTEM_STATUS));
     }
 
     [Fact]

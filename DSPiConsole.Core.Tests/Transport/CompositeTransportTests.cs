@@ -1,4 +1,5 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Core.Tests.Link;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Transport;
@@ -130,7 +131,7 @@ public class CompositeTransportTests : IDisposable
 
         var name = Task.Run(() => rig.Device.GetChannelNameFromDevice(0));
         var req = await rig.Hub.ExpectAsync<LinkCmdRequest>();
-        Assert.Equal(VendorCommands.GetChannelName, req.BRequest);
+        Assert.Equal(VC.ROUTE.CHANNEL_NAME.Id, req.CommandId);
         await rig.Hub.SendAsync(new LinkCmdResponse(req.Tag, LinkStatus.Ok, "Remote L"u8.ToArray()));
         Assert.Equal("Remote L", await name);
         Assert.Empty(rig.Local.Ins);
