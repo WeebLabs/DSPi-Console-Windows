@@ -90,11 +90,20 @@ internal sealed class SoftwareUpdatePanel : UserControl
             AppSettings.Instance.Save();
         };
 
+        var includeBetas = new ToggleSwitch { IsOn = AppSettings.Instance.UpdateIncludeBetas, OnContent = "On", OffContent = "Off" };
+        includeBetas.Toggled += (_, _) =>
+        {
+            AppSettings.Instance.UpdateIncludeBetas = includeBetas.IsOn;
+            AppSettings.Instance.Save();
+            _updater.IncludeBetasChanged();
+        };
+
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(Section("Status", top: 0));
         root.Children.Add(statusCard);
         root.Children.Add(Section("Automatic checks", top: 16));
         root.Children.Add(new SettingsCard { Header = "Check for updates automatically", Content = auto });
+        root.Children.Add(new SettingsCard { Header = "Include beta releases", Content = includeBetas });
         root.Children.Add(_note);
         Content = root;
 
@@ -172,7 +181,7 @@ internal sealed class SoftwareUpdatePanel : UserControl
         _check.IsEnabled = !_updater.IsChecking && !_updater.IsInstalling;
 
         _note.Text = _replaceable
-            ? "DSPi Console checks GitHub for new releases at launch and once a day. Each release includes matching DSPi firmware, which the app offers to install when your device is connected. A download is checked against the release signature before it is installed."
+            ? "DSPi Console checks GitHub for new releases at launch and once a day. Each release includes matching DSPi firmware, which the app offers to install when your device is connected. A download is checked against the release signature before it is installed. Betas bring new features first and may have rough edges."
             : "DSPi Console can't update itself from where it is running: its folder can't be written to, or it isn't a release folder. Move the release folder somewhere you can write to, such as your Documents folder, to install updates from here; until then, updates open the release page.";
     }
 

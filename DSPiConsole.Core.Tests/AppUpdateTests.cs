@@ -7,7 +7,8 @@ using Org.BouncyCastle.Math.EC.Rfc8032;
 namespace DSPiConsole.Core.Tests;
 
 /// <summary>Which GitHub release the update check offers. Betas are told
-/// apart by tag alone, since Windows betas were published as full releases.
+/// apart by tag alone, since Windows betas were published as full releases,
+/// and are offered only while the user includes them (on by default).
 /// Ported from the macOS Console's AppUpdateCheckerTests.</summary>
 public class UpdateFeedTests
 {
@@ -15,14 +16,25 @@ public class UpdateFeedTests
         new(tag, $"https://github.com/WeebLabs/DSPi-Console-Windows/releases/tag/{tag}", draft,
             assets.Select(a => new ReleaseAsset(a, $"https://example.invalid/{a}")).ToList());
 
-    private static string? Offered(string[] tags, string current) =>
-        UpdateFeed.NewestUpdate(tags.Select(t => Release(t)), FirmwareVersion.Parse(current)!.Value)?.TagName;
+    private static string? Offered(string[] tags, string current, bool includeBetas = true) =>
+        UpdateFeed.NewestUpdate(tags.Select(t => Release(t)), FirmwareVersion.Parse(current)!.Value, includeBetas)?.TagName;
 
     [Fact]
-    public void AFinalUserIsNotOfferedBetas()
+    public void IncludingBetasOffersTheNewestOfEither()
     {
-        Assert.Null(Offered(new[] { "v1.1.6-beta4", "v1.1.5" }, "1.1.5"));
-        Assert.Equal("v1.1.6", Offered(new[] { "v1.1.7-beta1", "v1.1.6", "v1.1.5" }, "1.1.5"));
+        Assert.Equal("v1.1.6-beta4", Offered(new[] { "v1.1.6-beta4", "v1.1.5" }, "1.1.5"));
+        Assert.Equal("v1.1.7-beta1", Offered(new[] { "v1.1.7-beta1", "v1.1.6", "v1.1.5" }, "1.1.5"));
+        Assert.Equal("v1.1.7-beta1", Offered(new[] { "v1.1.7-beta1", "v1.1.6" }, "1.1.6"));
+    }
+
+    [Fact]
+    public void WithoutBetasOnlyFinalsAreOffered()
+    {
+        Assert.Null(Offered(new[] { "v1.1.6-beta4", "v1.1.5" }, "1.1.5", includeBetas: false));
+        Assert.Equal("v1.1.6", Offered(new[] { "v1.1.7-beta1", "v1.1.6", "v1.1.5" }, "1.1.5", includeBetas: false));
+        // Someone already on a beta who turns betas off waits for the final.
+        Assert.Null(Offered(new[] { "v1.1.7-beta2", "v1.1.7-beta1" }, "1.1.7-beta1", includeBetas: false));
+        Assert.Equal("v1.1.7", Offered(new[] { "v1.1.7", "v1.1.7-beta2" }, "1.1.7-beta1", includeBetas: false));
     }
 
     [Fact]

@@ -44,6 +44,9 @@ public sealed class AppUpdater : ObservableObject
     private CancellationTokenSource? _installCts;
     private bool _isChecking;
     private AppRelease? _available;
+    /// <summary>The release list the last check fetched, so a change to the
+    /// beta setting can be judged again without going back to the network.</summary>
+    private IReadOnlyList<AppRelease>? _lastReleases;
     private UpdateInstallState _installState;
     private double _progress;
     private string? _failure;
@@ -156,7 +159,8 @@ public sealed class AppUpdater : ObservableObject
                     : $"GitHub answered {(int)response.StatusCode} {response.ReasonPhrase}.");
             var releases = UpdateFeed.Parse(await response.Content.ReadAsStringAsync());
 
-            Available = UpdateFeed.NewestUpdate(releases, current);
+            _lastReleases = releases;
+            Available = UpdateFeed.NewestUpdate(releases, current, AppSettings.Instance.UpdateIncludeBetas);
             AppSettings.Instance.UpdateLastChecked = DateTime.Now;
             AppSettings.Instance.Save();
             OnPropertyChanged(nameof(LastChecked));
@@ -172,6 +176,14 @@ public sealed class AppUpdater : ObservableObject
         {
             IsChecking = false;
         }
+    }
+
+    /// <summary>The beta setting changed: judge the last fetched list again,
+    /// so the offer matches it at once. Nothing to do before the first check.</summary>
+    public void IncludeBetasChanged()
+    {
+        if (_lastReleases is { } releases && CurrentVersion is { } current)
+            Available = UpdateFeed.NewestUpdate(releases, current, AppSettings.Instance.UpdateIncludeBetas);
     }
 
     public void Skip(AppRelease release)
