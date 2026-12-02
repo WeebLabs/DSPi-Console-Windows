@@ -113,6 +113,16 @@ public partial class MainViewModel
             // rather than being hard-coded.
             int tail = BulkParamsParser.InputCfgTailOffset(_device.WireFormatVersion);
             if (sub == tail + 1) Task.Run(FetchI2sClockConfig);             // i2s clock mode
+            else if (sub == tail + 3 && _device.WireFormatVersion >= 34)
+            {
+                // V34+: tail+3 is the combined input_enable_p1 mask (SPDIF/I2S/ADAT).
+                Task.Run(() =>
+                {
+                    FetchSpdifInputConfig();
+                    FetchI2sInputEnable();
+                    FetchAdatInputConfig();
+                });
+            }
             else if (sub >= tail + 2 && sub <= tail + 4) Task.Run(FetchAdatInputConfig);
             else if (sub == 1 || (sub >= 8 && sub <= tail)) Task.Run(FetchSpdifInputConfig);
             else switch (sub)

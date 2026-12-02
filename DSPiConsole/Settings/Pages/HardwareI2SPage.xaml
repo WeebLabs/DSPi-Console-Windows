@@ -82,6 +82,14 @@
         <TextBlock x:Name="InputHeading" Text="Input" FontWeight="SemiBold"
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
+        <controls:SettingsCard x:Name="I2sInputEnableCard" Header="I2S Input"
+                               Description="Enable the I2S receiver and claim its clock and data pins."
+                               Visibility="Collapsed">
+            <ToggleSwitch x:Name="I2sInputEnableToggle"
+                          OnContent="On" OffContent="Off"
+                          Toggled="OnI2sInputEnableToggled"/>
+        </controls:SettingsCard>
+
         <controls:SettingsCard x:Name="ChannelsCard" Header="Channels"
                                Description="Number of input channels. Each stereo pair uses its own serial-data GPIO sharing one bit clock."
                                Visibility="Collapsed">

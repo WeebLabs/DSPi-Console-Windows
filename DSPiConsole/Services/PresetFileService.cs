@@ -294,15 +294,19 @@ public static class PresetFileService
         for (int i = 0; i < io.SpdifRxPins.Length; i++)
             io.SpdifRxPins[i] = vm.SpdifRxPinAt(i);
         io.SpdifRxPin4 = vm.SpdifRxPinAt(3);
+        io.SpdifInputEnabled = vm.SpdifRxEnabled;
+        io.SpdifInputCount = vm.SpdifRxCount;
         byte spdifMask = 0;
-        for (int i = 1; i < 4; i++)
-            if (vm.SpdifInputEnabled(i)) spdifMask |= (byte)(1 << (i - 1));
+        if (vm.SpdifRxEnabled)
+            for (int i = 1; i < Math.Min(vm.SpdifRxCount, 4); i++)
+                spdifMask |= (byte)(1 << (i - 1));
         io.SpdifEnabledExt = spdifMask;
 
         for (int pair = 0; pair < io.I2sRxPins.Length; pair++)
             io.I2sRxPins[pair] = vm.I2sRxPinAt(pair);
         io.I2sInputChannels = vm.I2sInputChannels;
         io.I2sInputRateHz = vm.I2sInputRateHz;
+        io.I2sInputEnabled = vm.I2sInputEnabled;
 
         io.AdatEnabled = vm.AdatEnabled;
         io.AdatPin = vm.AdatPin;
@@ -897,7 +901,7 @@ public static class PresetFileService
         // marshal their own change notifications, and the Hardware settings
         // page calls them from a background task for exactly this reason:
         // running the block on the UI thread would freeze the window.
-        await Task.Run(() => ApplyIoPins(vm, io, rejections));
+        await Task.Run(() => ApplyIoPins(vm, io, doc.Global?.InputSource ?? 0, rejections));
         report.Skipped.AddRange(rejections);
 
         if (io.DacHwMute is { } dm)
@@ -925,7 +929,7 @@ public static class PresetFileService
     /// call it from a background task. Refusals are collected rather than
     /// thrown: the setters answer with a <see cref="PinConfigResult"/>.
     /// </summary>
-    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, List<string> rejections)
+    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, int docInputSource, List<string> rejections)
     {
         // The pin setters answer with a PinConfigResult rather than throwing —
         // a GPIO that is already in use, or invalid on this board, is refused
@@ -991,28 +995,25 @@ public static class PresetFileService
             Try("S/PDIF RX pin", () => vm.SetSpdifRxPin(io.SpdifRxPinAt(0)));
         if (vm.MultiSpdifSupported)
         {
-            // A file may carry fewer inputs than the device has (written before
-            // the fourth input) or more than it has (written on newer firmware);
-            // apply only the overlap and report the rest as rejected.
             int applied = Math.Min(io.SpdifRxPinCount, vm.SpdifInputCount);
             for (int i = 1; i < applied; i++)
             {
                 int idx = i;
                 Try($"S/PDIF {idx + 1} RX pin", () => vm.SetSpdifRxPin(io.SpdifRxPinAt(idx), idx));
-                Try($"S/PDIF input {idx + 1}",
-                    () => vm.SetSpdifInputEnable(idx, (io.SpdifEnabledExt & (1 << (idx - 1))) != 0));
             }
-            int extraBits = io.SpdifEnabledExt >> Math.Max(applied - 1, 0);
-            if (extraBits != 0)
+            int wantCount = io.ResolvedSpdifCount;
+            Try("S/PDIF input count", () => vm.SetSpdifInputCount(Math.Min(wantCount, vm.SpdifInputCount)));
+            Try("S/PDIF input enable", () => vm.SetSpdifRxEnable(io.ResolvedSpdifEnabled));
+            if (wantCount > vm.SpdifInputCount)
                 rejections.Add("S/PDIF inputs beyond this firmware's count");
         }
-        else if (io.SpdifEnabledExt != 0)
+        else if (io.SpdifEnabledExt != 0 || io.ResolvedSpdifCount > 1)
         {
             rejections.Add("Additional S/PDIF inputs (not supported by this firmware)");
         }
 
         // I2S input: pins, then the channel count that decides how many pairs
-        // are live, then the master rate.
+        // are live, then the master rate and block enable.
         for (int pair = 0; pair < Math.Min(io.I2sRxPins.Length, vm.I2sMaxPairs); pair++)
         {
             int p = pair;
@@ -1022,6 +1023,8 @@ public static class PresetFileService
             Try("I2S input channels",
                 () => vm.SetI2sInputChannels(Math.Min(io.I2sInputChannels, vm.I2sMaxInputChannels)));
         vm.SetI2sInputRate(io.I2sInputRateHz);
+        if (vm.InputI2sSupported)
+            Try("I2S input enable", () => vm.SetI2sRxEnable(io.ResolvedI2sEnabled(docInputSource)));
 
         if (vm.AdatSupported)
         {

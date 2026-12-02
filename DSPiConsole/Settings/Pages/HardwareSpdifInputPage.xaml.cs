@@ -82,6 +82,8 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MainViewModel.SpdifRxPin)
+            || e.PropertyName == nameof(MainViewModel.SpdifRxEnabled)
+            || e.PropertyName == nameof(MainViewModel.SpdifRxCount)
             || e.PropertyName == nameof(MainViewModel.SpdifInputCount)
             || e.PropertyName == nameof(MainViewModel.MultiSpdifSupported)
             || e.PropertyName == nameof(MainViewModel.LgSoundSyncEnabled)
@@ -112,14 +114,18 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         if (Vm == null) return;
 
         bool multi = Vm.MultiSpdifSupported;
-        int count = multi ? Vm.SpdifEnabledCount : 1;
         int available = multi ? Vm.SpdifInputCount : 1;
+        int count = multi ? System.Math.Clamp(Vm.SpdifRxCount, 1, available) : 1;
 
         InstancesCard.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
         // The fourth instance only exists on firmware that reports four inputs.
         Instances4Item.Visibility = available >= 4 ? Visibility.Visible : Visibility.Collapsed;
         _suppress = true;
-        try { InstancesCombo.SelectedIndex = System.Math.Clamp(count - 1, 0, available - 1); }
+        try
+        {
+            SpdifEnableToggle.IsOn = Vm.SpdifRxEnabled;
+            InstancesCombo.SelectedIndex = System.Math.Clamp(count - 1, 0, available - 1);
+        }
         finally { _suppress = false; }
 
         RxPinCard0.Header = multi ? "S/PDIF 1 Input" : "S/PDIF Input";
@@ -178,6 +184,34 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         }
     }
 
+    private async void OnSpdifEnableToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        bool on = SpdifEnableToggle.IsOn;
+        if (on == Vm.SpdifRxEnabled) return;
+
+        ClearStatus();
+        var status = await Task.Run(() => Vm.SetSpdifRxEnable(on));
+        HardwarePins.RaisePinAssignmentsChanged();
+        if (status == PinConfigResult.Success)
+        {
+            ShowStatus($"S/PDIF input {(on ? "enabled" : "disabled")}", false);
+        }
+        else
+        {
+            _suppress = true;
+            SpdifEnableToggle.IsOn = Vm.SpdifRxEnabled;
+            _suppress = false;
+            if (status == PinConfigResult.OutputActive)
+                ShowStatus("Switch the input source away from S/PDIF first.", true);
+            else if (status == PinConfigResult.PinInUse)
+                ShowStatus("A pin conflict blocked enabling the S/PDIF input — assign different GPIOs.", true);
+            else
+                ShowStatus($"Failed to {(on ? "enable" : "disable")} S/PDIF input (0x{status:X2})", true);
+        }
+        DispatcherQueue.TryEnqueue(Refresh);
+    }
+
     private async void OnInstancesChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
@@ -185,36 +219,29 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         if (item.Tag is not string s || !int.TryParse(s, out int target)) return;
 
         ClearStatus();
-        // Ask before touching the device. The raise applies input by input, so
-        // a clash the device discovered mid-raise left every input after the
-        // blocked one already on - cancelling the prompt then walked away from
-        // a half-applied raise. The claims map knows every pin the firmware
-        // would refuse on, so a clean check here means the raise goes through
-        // whole, and a dirty one prompts with nothing yet changed.
-        var claims = HardwarePins.BuildAssignmentMap(Vm);
-        bool wouldClash = false;
-        for (int i = 1; i < target && !wouldClash; i++)
-            wouldClash = !Vm.SpdifInputEnabled(i) && claims.ContainsKey(Vm.SpdifRxPinAt(i));
-        if (wouldClash)
+        // When the block is on, check whether any newly claimed input pin clashes.
+        if (Vm.SpdifRxEnabled)
         {
-            await PromptForInputPinAsync(target);
-            DispatcherQueue.TryEnqueue(Refresh);
-            return;
+            var claims = HardwarePins.BuildAssignmentMap(Vm);
+            bool wouldClash = false;
+            for (int i = 1; i < target && !wouldClash; i++)
+                wouldClash = !Vm.SpdifInputEnabled(i) && claims.ContainsKey(Vm.SpdifRxPinAt(i));
+            if (wouldClash)
+            {
+                await PromptForInputPinAsync(target);
+                DispatcherQueue.TryEnqueue(Refresh);
+                return;
+            }
         }
 
-        int before = Vm.SpdifEnabledCount;
         var status = await Task.Run(() => Vm.SetSpdifInputCount(target));
         HardwarePins.RaisePinAssignmentsChanged();
         if (status == PinConfigResult.Success)
-            ShowStatus($"{target} S/PDIF input{(target == 1 ? "" : "s")} active", false);
+            ShowStatus($"{target} S/PDIF input{(target == 1 ? "" : "s")} configured", false);
+        else if (status == PinConfigResult.OutputActive)
+            ShowStatus("Switch the input source away from that S/PDIF input first.", true);
         else if (status == PinConfigResult.PinInUse)
-        {
-            // The map said clear, so this is a rule it does not model. Put the
-            // count back rather than leave the raise half-applied.
-            await Task.Run(() => Vm.SetSpdifInputCount(before));
-            HardwarePins.RaisePinAssignmentsChanged();
             ShowStatus("A pin conflict blocked enabling an input — assign different GPIOs.", true);
-        }
         else
             ShowStatus($"Failed to change instance count (0x{status:X2})", true);
         DispatcherQueue.TryEnqueue(Refresh);

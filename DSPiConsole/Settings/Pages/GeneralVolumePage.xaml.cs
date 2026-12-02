@@ -75,9 +75,10 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             case nameof(MainViewModel.InputSourceNamesSupported):
             case nameof(MainViewModel.MultiSpdifSupported):
             case nameof(MainViewModel.InputI2sSupported):
-            // S/PDIF pins and enables (SpdifRxPin doubles as that signal) and
-            // ADAT selectability change which source rows exist and their details.
             case nameof(MainViewModel.SpdifRxPin):
+            case nameof(MainViewModel.SpdifRxCount):
+            case nameof(MainViewModel.AdatInputSupported):
+            case nameof(MainViewModel.AdatInputPin):
             case nameof(MainViewModel.AdatInputSelectable):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
@@ -386,7 +387,7 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
         SourceNamesSection.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (!supported) return;
 
-        var sources = Vm.InputSourceOptions;
+        var sources = Vm.AllInputSources;
         string layout = string.Join(",", sources);
         if (layout != _sourceRowsLayout)
         {

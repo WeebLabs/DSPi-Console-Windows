@@ -1946,40 +1946,44 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     public const int MaxSpdifInputs = 4;
 
-    public (byte count, byte enableMask, byte[] pins)? GetSpdifInputConfig()
+    public (byte limit, bool enabled, byte count, byte[] pins)? GetSpdifInputConfig()
     {
         var r = ControlTransferIn(VC.INPUT.SPDIF_RX_CONFIG, 0, 3 + MaxSpdifInputs);
         if (r == null || r.Length < 4) return null;
-        int count = Math.Min(r[0], r.Length - 3);
-        var pins = new byte[count];
-        Array.Copy(r, 3, pins, 0, count);
-        byte enableMask = 1;
-        if (r[1] != 0)
-        {
-            for (int i = 1; i < Math.Min((int)r[2], count); i++)
-                enableMask |= (byte)(1 << i);
-        }
-        return (r[0], enableMask, pins);
+        byte limit = (byte)Math.Clamp(Math.Min(r[0], r.Length - 3), 1, MaxSpdifInputs);
+        bool enabled = r[1] != 0;
+        byte count = (byte)Math.Clamp((int)r[2], 1, (int)limit);
+        var pins = new byte[limit];
+        Array.Copy(r, 3, pins, 0, limit);
+        return (limit, enabled, count, pins);
     }
 
-    public byte SetSpdifInputEnable(int index, bool enable)
+    public bool? GetSpdifRxEnable()
     {
-        if (index <= 0) return PinConfigResult.InvalidOutput;
-        var countBytes = ControlTransferIn(VC.INPUT.SPDIF_RX_COUNT, 0, 1);
-        byte currentCount = countBytes != null && countBytes.Length >= 1 ? countBytes[0] : (byte)1;
-        if (enable)
-        {
-            if (currentCount < index + 1)
-            {
-                var st = LegacyAction(VC.INPUT.SPDIF_RX_COUNT, 0, new[] { (byte)(index + 1) });
-                if (st != PinConfigResult.Success) return st;
-            }
-            return LegacyAction(VC.INPUT.SPDIF_RX_ENABLE, 0, new byte[] { 1 });
-        }
-        if (currentCount > index)
-            return LegacyAction(VC.INPUT.SPDIF_RX_COUNT, 0, new[] { (byte)index });
-        return PinConfigResult.Success;
+        var r = ControlTransferIn(VC.INPUT.SPDIF_RX_ENABLE, 0, 1);
+        return r != null && r.Length >= 1 ? r[0] != 0 : (bool?)null;
     }
+
+    public byte SetSpdifRxEnable(bool enable) =>
+        LegacyAction(VC.INPUT.SPDIF_RX_ENABLE, 0, new[] { (byte)(enable ? 1 : 0) });
+
+    public byte? GetSpdifRxCount()
+    {
+        var r = ControlTransferIn(VC.INPUT.SPDIF_RX_COUNT, 0, 1);
+        return r != null && r.Length >= 1 ? r[0] : (byte?)null;
+    }
+
+    public byte SetSpdifRxCount(int count) =>
+        LegacyAction(VC.INPUT.SPDIF_RX_COUNT, 0, new[] { (byte)Math.Clamp(count, 1, MaxSpdifInputs) });
+
+    public bool? GetI2sRxEnable()
+    {
+        var r = ControlTransferIn(VC.INPUT.I2S_RX_ENABLE, 0, 1);
+        return r != null && r.Length >= 1 ? r[0] != 0 : (bool?)null;
+    }
+
+    public byte SetI2sRxEnable(bool enable) =>
+        LegacyAction(VC.INPUT.I2S_RX_ENABLE, 0, new[] { (byte)(enable ? 1 : 0) });
 
     public byte SetSpdifRxPin(byte pin, int index = 0) =>
         LegacyAction(VC.INPUT.SPDIF_RX_PIN, (ushort)(index & 0xFF), new[] { pin });
