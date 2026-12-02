@@ -2,6 +2,7 @@ using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Usb.Transport;
 using LibUsbDotNet.LibUsb;
 using LibUsbDotNet.Main;
@@ -773,6 +774,9 @@ public partial class DspDevice : ObservableObject, IDisposable
     public event EventHandler? DeviceConnected;
     public event EventHandler? DeviceDisconnected;
     public event EventHandler? AvailableDevicesChanged;
+    public event EventHandler<ProtocolState>? ProtocolStateChanged;
+
+    public ProtocolState ProtocolState => _transport.ProtocolState;
 
     /// <summary>Fired when the device pushes a channel-name update via the
     /// bulk IN notification endpoint. Channel index is in [0, 10].</summary>
@@ -888,6 +892,7 @@ public partial class DspDevice : ObservableObject, IDisposable
         _transport.AvailableDevicesChanged += (_, _) => AvailableDevicesChanged?.Invoke(this, EventArgs.Empty);
         _transport.ErrorMessageChanged += (_, _) => ErrorMessage = _transport.ErrorMessage;
         _transport.SelectedDeviceChanged += (_, _) => SelectedDeviceInfo = _transport.SelectedDevice;
+        _transport.ProtocolStateChanged += (_, state) => ProtocolStateChanged?.Invoke(this, state);
         _transport.NotificationReceived += OnTransportNotification;
     }
 
@@ -899,6 +904,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     // (set quietly), IsConnected, the cleared error, then DeviceConnected.
     private void OnTransportConnected(object? sender, DSPiDeviceInfo device)
     {
+        if (_transport.ProtocolState.IsSettledUnattachable) return;
         _selectedDeviceInfo = device;
         IsConnected = true;
         ErrorMessage = _transport.ErrorMessage;
@@ -984,10 +990,31 @@ public partial class DspDevice : ObservableObject, IDisposable
     public void Reconnect() => _transport.Reconnect();
 
     /// <summary>
+    /// Send a paged vendor SET (host to device). Posts reportable refusals to
+    /// <see cref="DeviceRefusalNotice"/> so the UI can surface the reason and
+    /// resync controls to the device's confirmed state.
+    /// </summary>
+    public bool Send(VendorCommand command, ushort value, ReadOnlySpan<byte> data)
+    {
+        var status = _transport.ControlOut(command, value, data);
+        if (status == LinkStatus.Ok) return true;
+        DeviceRefusalNotice.Post(new VendorRefusal(command, value, status));
+        return false;
+    }
+
+    /// <summary>
     /// Send a vendor control OUT transfer (host to device). False on any failure.
     /// </summary>
-    private bool ControlTransferOut(byte request, ushort value = 0, byte[]? data = null) =>
-        _transport.ControlOut(request, value, VendorIndex, data ?? Array.Empty<byte>()) == LinkStatus.Ok;
+    private bool ControlTransferOut(byte request, ushort value = 0, byte[]? data = null)
+    {
+        var status = _transport.ControlOut(request, value, VendorIndex, data ?? Array.Empty<byte>());
+        if (status == LinkStatus.Ok) return true;
+        DeviceRefusalNotice.Post(new VendorRefusal(
+            new VendorCommand((ushort)((VendorIndex & 0xFF00) | request)),
+            value,
+            status));
+        return false;
+    }
 
     /// <summary>
     /// Send a vendor control IN transfer (device to host). Null on any failure
@@ -1693,7 +1720,11 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// </summary>
     public (string Platform, FirmwareVersion Version)? GetPlatformInfo()
     {
-        var response = ControlTransferIn(VendorCommands.GetPlatform, 0, 7);
+        byte[]? response;
+        if (_transport.ProtocolState.IsPaged)
+            response = _transport.ControlIn(VC.SYS.PLATFORM, 0, 7, out var d) == LinkStatus.Ok && d.Length > 0 ? d : null;
+        else
+            response = ControlTransferIn(VendorCommands.GetPlatform, 0, 7);
         if (response == null || FirmwareVersion.FromPlatformReply(response) is not { } reply) return null;
         var platform = reply.Platform switch { 1 => "RP2350", 2 => "STM32H723", _ => "RP2040" };
         return (platform, reply.Version);
@@ -2055,15 +2086,26 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     /// <summary>
     /// Reboot the device into UF2 bootloader mode. Device disconnects immediately.
+    /// Returns true if a bootloader request was sent to a local board.
     /// </summary>
-    public void EnterBootloaderMode()
+    public bool EnterBootloaderMode()
     {
         // Never over DSPi Link: the installer needs the UF2 drive here (N6).
-        if (IsRemote) return;
+        if (IsRemote) return false;
+        if (_transport.ProtocolState.IsLegacy)
+        {
+            var status = _transport.EnterLegacyBootloader();
+            return status is LinkStatus.Ok or LinkStatus.Error or LinkStatus.Timeout;
+        }
+        if (!_transport.IsConnected) return false;
         // The lock ends with the device, which drops off the bus at once, so
         // it is never released here (spec 7.7); the disconnect clears it.
-        if (!AcquireLock(LinkLockFlow.InstallingFirmware)) return;
-        ControlTransferIn(VendorCommands.EnterBootloader, 0, 1);
+        if (!AcquireLock(LinkLockFlow.InstallingFirmware)) return false;
+        if (_transport.ProtocolState.IsPaged)
+            _transport.ControlOut(VC.SYS.ENTER_BOOTLOADER, 0, ReadOnlySpan<byte>.Empty);
+        else
+            ControlTransferIn(VendorCommands.EnterBootloader, 0, 1);
+        return true;
     }
 
     #region Notification Endpoint (Bulk IN, V7+ firmware)

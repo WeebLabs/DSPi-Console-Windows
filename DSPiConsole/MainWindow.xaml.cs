@@ -3209,6 +3209,7 @@ public sealed partial class MainWindow : Window
                     UpdateLimiterCell();
                     break;
                 case nameof(MainViewModel.FirmwareMatch):
+                case nameof(MainViewModel.EffectiveFirmwareVersion):
                     UpdateFirmwareMismatchBar();
                     break;
                 case nameof(MainViewModel.ActiveInputChannelCount):

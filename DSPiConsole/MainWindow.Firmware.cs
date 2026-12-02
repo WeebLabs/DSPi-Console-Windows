@@ -23,7 +23,7 @@ public sealed partial class MainWindow
             FirmwareMismatchBar.IsOpen = false;
             return;
         }
-        string device = ViewModel.DeviceFirmwareVersion?.ToString() ?? "unknown";
+        string device = ViewModel.EffectiveFirmwareVersion?.ToString() ?? "unknown";
         string expected = AppInfo.ExpectedFirmware?.ToString() ?? "unknown";
         bool newer = match == FirmwareMatch.DeviceNewer;
         FirmwareMismatchBar.Title = newer ? "Newer firmware" : "Firmware update needed";

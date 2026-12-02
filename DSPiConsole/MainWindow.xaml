@@ -496,11 +496,19 @@
                         <controls:CpuMeter x:Name="Cpu0Meter" Core="0" Label="CPU" VerticalAlignment="Center" />
                         <controls:CpuMeter x:Name="Cpu1Meter" Core="1" Visibility="Collapsed" />
 
-                        <!-- DSPi Link: shown for a few seconds when another console holds the device lock. -->
-                        <TextBlock x:Name="LockNoticeText" Grid.Column="1" FontSize="11" Margin="8,0"
-                                   HorizontalAlignment="Right" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" Visibility="Collapsed"
-                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        <!-- DSPi Link: shown for a few seconds when another console holds the device lock,
+                             or when the device refuses a write. -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0">
+                            <TextBlock x:Name="RefusalNoticeText" FontSize="11"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                       Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                            <TextBlock x:Name="LockNoticeText" FontSize="11"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                       Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        </StackPanel>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
                                     VerticalAlignment="Center">

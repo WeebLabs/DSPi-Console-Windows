@@ -108,10 +108,13 @@ public sealed class HubLocalTransport : IDspTransport
         {
             if (delay > TimeSpan.Zero) Thread.Sleep(delay);
             if (!StillCurrent(generation)) return;
+            if (_usb.ProtocolState.IsSettledUnattachable) return;
             try { hubDevice = DeviceFactory(_usb); }
             catch (Exception ex) { LinkLog.Write($"hub: identity read threw {ex.GetType().Name}"); }
             if (hubDevice != null) break;
+            if (_usb.ProtocolState.IsSettledUnattachable) return;
         }
+        if (_usb.ProtocolState.IsSettledUnattachable) return;
         // A board that never answered its platform request is still the
         // local UI's to use; it is shared with what little is known.
         hubDevice ??= new UsbHubDevice(_usb, new HubDeviceInfo(device.Serial, 0, "0.0.0", 0));

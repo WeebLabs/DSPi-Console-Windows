@@ -1,3 +1,4 @@
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Services;
 using DSPiConsole.Usb.Transport;
 using Microsoft.UI.Xaml;
@@ -15,12 +16,33 @@ public sealed partial class MainWindow
     private static extern IntPtr GetForegroundWindow();
 
     private DispatcherTimer? _lockNoticeTimer;
+    private DispatcherTimer? _refusalNoticeTimer;
     private readonly SemaphoreSlim _pairingPromptGate = new(1, 1);
 
     private void InitializeLink()
     {
         LinkLockNotice.Posted += (_, _) => DispatcherQueue.TryEnqueue(ShowLockNotice);
+        DeviceRefusalNotice.Posted += (_, refusal) => DispatcherQueue.TryEnqueue(() => ShowRefusalNotice(refusal));
         LinkNetwork.Shared.Start(PromptForHubPinAsync);
+    }
+
+    /// <summary>Shows a firmware write refusal reason in the status bar for 5 s.</summary>
+    private void ShowRefusalNotice(VendorRefusal refusal)
+    {
+        RefusalNoticeText.Text = refusal.Message;
+        ToolTipService.SetToolTip(RefusalNoticeText, refusal.Detail);
+        RefusalNoticeText.Visibility = Visibility.Visible;
+        _refusalNoticeTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _refusalNoticeTimer.Tick -= HideRefusalNotice;
+        _refusalNoticeTimer.Tick += HideRefusalNotice;
+        _refusalNoticeTimer.Stop();
+        _refusalNoticeTimer.Start();
+    }
+
+    private void HideRefusalNotice(object? sender, object e)
+    {
+        _refusalNoticeTimer?.Stop();
+        RefusalNoticeText.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>"Another console is applying changes", for 4 s after the last
