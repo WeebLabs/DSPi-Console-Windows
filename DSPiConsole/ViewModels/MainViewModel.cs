@@ -537,8 +537,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // Channel name overrides: Dictionary<ChannelId, string>
     private readonly Dictionary<int, string> _channelNames = new();
 
-    public string GetChannelName(Channel channel) =>
-        _channelNames.TryGetValue((int)channel.Id, out var n) ? n : channel.Name;
+    public string GetChannelName(Channel channel)
+    {
+        string stored = _channelNames.TryGetValue((int)channel.Id, out var n) ? n : channel.Name;
+        // The firmware's S/PDIF defaults alternate "SPDIF L" / "SPDIF R" across
+        // every input, which reads wrong once a decoded 5.1 stream fills inputs
+        // 0-5. Relabel only those defaults; a name the user chose is kept.
+        if (SpdifDecodeActive && !channel.IsOutput)
+        {
+            int idx = -1;
+            for (int i = 0; i < BitstreamDecodeWire.DecodedInputChannels && i < Channel.AllInputs.Count; i++)
+            {
+                if (ReferenceEquals(Channel.AllInputs[i], channel)) { idx = i; break; }
+            }
+            if (idx >= 0 && SpdifBitstreamStatus.TryGetSpdifDefaultNamePrefix(stored, out var prefix))
+                return $"{prefix} {BitstreamDecodeWire.DecodedChannelLabels[idx]}";
+        }
+        return stored;
+    }
 
     public void SetChannelName(Channel channel, string name)
     {
@@ -703,6 +719,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             FetchPresetInfo();
                             FetchInputSource();
                             FetchBandBypassCapability();
+                            FetchDecodeConfig();
                             // The analyser's caps read is its whole feature
                             // gate: it is transient and absent from the bulk
                             // blob. Firmware without it STALLs the read.
@@ -743,6 +760,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         OutputConfigDirty = false;
                         _savedSnapshot = null;
                         ClearIoUndoLog();
+                        // Otherwise the next device inherits a 6-input layout
+                        // and stream badge until its own reads land.
+                        BitstreamStatus = new SpdifBitstreamStatus();
+                        DecodeConfigSupported = false;
                         // Drop any staged output-config changes — fire the event so
                         // the settings window discards its pending entries (they'd
                         // otherwise linger past a reconnect where CheckDirty is
@@ -1014,6 +1035,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             _audioPollCounter = 0;
             System.Threading.Tasks.Task.Run(RefreshUsbInputChannelCount);
+        }
+
+        // Decode state fallback: NOTIFY_EVT_SPDIF_FORMAT drives it, but a lost
+        // event would leave the 2/6 input layout stuck, and layout/dialnorm
+        // changes inside a stream (e.g. 2.0 advert in a 5.1 programme) don't emit.
+        if (DecodeConfigSupported && IsSpdifSource(ActiveInputSource))
+        {
+            bool mismatch = (ActiveInputChannelCount >= BitstreamDecodeWire.DecodedInputChannels) != BitstreamStatus.IsDecoding;
+            if ((mismatch && (_audioPollCounter & 3) == 0) || (BitstreamStatus.IsDecoding && _audioPollCounter == 0))
+                System.Threading.Tasks.Task.Run(FetchBitstreamStatus);
         }
     }
 
@@ -2052,6 +2083,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             if (bp.HasI2SConfig)
                 UpdateDynamicChannelNames();
+
+            if (bp.HasDecode)
+            {
+                DecodeConfigSupported = true;
+                if (DecodeConfig != bp.Decode) DecodeConfig = bp.Decode;
+            }
 
             // Bulk parse updated I²S / SPDIF / sample-rate fields silently;
             // notify the Settings UI in one call. Re-notifying an unchanged
@@ -4013,7 +4050,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             bool prev = _suppressDirtyCheck;
             _suppressDirtyCheck = true;
-            try { RevertLimiterTo(baseline.Limiter); }
+            try
+            {
+                RevertLimiterTo(baseline.Limiter);
+                RevertDecodeTo(baseline.DecodeConfig);
+            }
             finally { _suppressDirtyCheck = prev; }
         }
 

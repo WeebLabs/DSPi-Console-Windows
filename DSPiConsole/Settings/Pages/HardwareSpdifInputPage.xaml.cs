@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
@@ -55,6 +56,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         {
             fetchVm.FetchSpdifInputConfig();
             fetchVm.FetchLgSoundSync();
+            fetchVm.FetchBitstreamStatus();
         }).ContinueWith(_ => DispatcherQueue.TryEnqueue(Refresh));
     }
 
@@ -85,7 +87,11 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
             || e.PropertyName == nameof(MainViewModel.SpdifInputCount)
             || e.PropertyName == nameof(MainViewModel.MultiSpdifSupported)
             || e.PropertyName == nameof(MainViewModel.LgSoundSyncEnabled)
-            || e.PropertyName == nameof(MainViewModel.LgSoundSyncSupported))
+            || e.PropertyName == nameof(MainViewModel.LgSoundSyncSupported)
+            || e.PropertyName == nameof(MainViewModel.DecodeConfigSupported)
+            || e.PropertyName == nameof(MainViewModel.DecodeConfig)
+            || e.PropertyName == nameof(MainViewModel.BitstreamStatus)
+            || e.PropertyName == nameof(MainViewModel.Platform))
         {
             DispatcherQueue.TryEnqueue(Refresh);
         }
@@ -129,6 +135,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
 
         RefreshConflicts();
         RefreshLgSoundSync();
+        RefreshBitstreamDecode();
     }
 
     /// <summary>Refresh per-item enablement + selection on every RX pin combo so
@@ -322,6 +329,86 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     {
         if (_suppress || Vm == null) return;
         Vm.LgSoundSyncEnabled = LgSoundSyncToggle.IsOn;
+    }
+
+    private void RefreshBitstreamDecode()
+    {
+        if (Vm == null) return;
+        bool supported = Vm.DecodeConfigSupported;
+        DecodeSection.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        if (!supported) return;
+
+        bool capable = Vm.BitstreamDecodeCapable;
+        var config = Vm.DecodeConfig;
+        var status = Vm.BitstreamStatus;
+
+        DecodeStreamBadge.Text = status.Badge;
+        DecodeStreamCard.Description = BitstreamStatusDetail(status, config, capable);
+
+        var capVis = capable ? Visibility.Visible : Visibility.Collapsed;
+        DecodeEnabledCard.Visibility = capVis;
+        DecodeDrcCard.Visibility = capVis;
+        DecodeDialnormCard.Visibility = capVis;
+
+        DecodeDrcCard.IsEnabled = config.Enabled;
+        DecodeDialnormCard.IsEnabled = config.Enabled;
+
+        _suppress = true;
+        try
+        {
+            DecodeEnabledToggle.IsOn = config.Enabled;
+            DecodeDrcCombo.SelectedIndex = config.DrcMode switch
+            {
+                DecodeDrcMode.Off => 0,
+                DecodeDrcMode.Half => 1,
+                _ => 2, // Full
+            };
+            DecodeDialnormCombo.SelectedIndex = config.DialnormMode == DecodeDialnormMode.Ignore ? 0 : 1;
+        }
+        finally { _suppress = false; }
+
+        DecodeFooterText.Text = capable
+            ? "Decoding adds a delay inherent to each format: 32 ms for AC-3 and 16 ms for DTS. Output latency below 4 ms runs as 4 ms while decoding."
+            : "This device detects AC-3 and DTS on the S/PDIF input and mutes them so they never play as noise. Decoding needs an RP2350 device.";
+    }
+
+    private static string BitstreamStatusDetail(SpdifBitstreamStatus status, DecodeConfig config, bool capable)
+    {
+        if (status.IsDecoding)
+        {
+            var text = $"Decoding {status.CodecName}";
+            if (status.LayoutString is { } layout) text += $" {layout}";
+            text += " into inputs 1-6.";
+            if (config.DialnormMode == DecodeDialnormMode.Apply && status.Dialnorm > 0)
+            {
+                int db = status.Format == SpdifStreamFormat.Ac3 ? 31 - status.Dialnorm : status.Dialnorm;
+                if (db > 0) text += $" Dialogue normalisation: -{db} dB.";
+            }
+            return text;
+        }
+        if (status.MuteReason(config.Enabled, capable) is { } reason)
+            return reason;
+        return "No encoded stream on the S/PDIF input.";
+    }
+
+    private void OnDecodeEnabledToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        Vm.SetDecodeConfig(Vm.DecodeConfig with { Enabled = DecodeEnabledToggle.IsOn });
+    }
+
+    private void OnDecodeDrcChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        if (DecodeDrcCombo.SelectedItem is ComboBoxItem { Tag: string tag } && byte.TryParse(tag, out byte mode))
+            Vm.SetDecodeConfig(Vm.DecodeConfig with { DrcMode = mode });
+    }
+
+    private void OnDecodeDialnormChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        if (DecodeDialnormCombo.SelectedItem is ComboBoxItem { Tag: string tag } && byte.TryParse(tag, out byte mode))
+            Vm.SetDecodeConfig(Vm.DecodeConfig with { DialnormMode = mode });
     }
 
     private void ShowStatus(string msg, bool isError)

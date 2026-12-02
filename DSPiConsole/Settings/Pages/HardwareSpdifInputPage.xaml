@@ -63,6 +63,57 @@
                           Toggled="OnLgSoundSyncToggled"/>
         </controls:SettingsCard>
 
+        <StackPanel x:Name="DecodeSection" Spacing="4" Margin="0,12,0,0" Visibility="Collapsed">
+            <TextBlock Text="AC-3 / DTS Decoding"
+                       Style="{StaticResource BodyStrongTextBlockStyle}"
+                       Margin="2,0,0,2"/>
+
+            <controls:SettingsCard x:Name="DecodeStreamCard"
+                                   Header="Stream"
+                                   Description="No encoded stream on the S/PDIF input.">
+                <TextBlock x:Name="DecodeStreamBadge"
+                           Text="PCM"
+                           VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard x:Name="DecodeEnabledCard"
+                                   Header="Decode AC-3 and DTS"
+                                   Description="Decode incoming AC-3 and DTS streams into 6 channels."
+                                   Visibility="Collapsed">
+                <ToggleSwitch x:Name="DecodeEnabledToggle"
+                              OnContent="On" OffContent="Off"
+                              Toggled="OnDecodeEnabledToggled"/>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard x:Name="DecodeDrcCard"
+                                   Header="Dynamic Range Control"
+                                   Description="AC-3 only. Applies the stream's built-in compression. Off keeps full dynamic range."
+                                   Visibility="Collapsed">
+                <ComboBox x:Name="DecodeDrcCombo" MinWidth="120" SelectionChanged="OnDecodeDrcChanged">
+                    <ComboBoxItem Content="Off" Tag="0"/>
+                    <ComboBoxItem Content="Half" Tag="2"/>
+                    <ComboBoxItem Content="Full" Tag="1"/>
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <controls:SettingsCard x:Name="DecodeDialnormCard"
+                                   Header="Dialogue Normalisation"
+                                   Description="Apply levels dialogue across programmes, like an AV receiver. Ignore plays the stream as coded."
+                                   Visibility="Collapsed">
+                <ComboBox x:Name="DecodeDialnormCombo" MinWidth="120" SelectionChanged="OnDecodeDialnormChanged">
+                    <ComboBoxItem Content="Ignore" Tag="0"/>
+                    <ComboBoxItem Content="Apply" Tag="1"/>
+                </ComboBox>
+            </controls:SettingsCard>
+
+            <TextBlock x:Name="DecodeFooterText"
+                       FontSize="11"
+                       TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Margin="2,2,2,0"/>
+        </StackPanel>
+
         <StackPanel Orientation="Horizontal" Spacing="6">
             <TextBlock x:Name="StatusText"
                        FontSize="11"

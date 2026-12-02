@@ -79,6 +79,7 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             // ADAT selectability change which source rows exist and their details.
             case nameof(MainViewModel.SpdifRxPin):
             case nameof(MainViewModel.AdatInputSelectable):
+            case nameof(MainViewModel.BitstreamStatus):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
         }
@@ -352,7 +353,10 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
         {
             text += $" At the current sample rate the output buffer is smaller than this, so it runs as {OutputLatency.FormatMs(option.EffectiveUs)}.";
         }
-        return text + " Values less than 2ms have no effect upon USB Audio.";
+        text += " Values less than 2ms have no effect upon USB Audio.";
+        if (Vm.BitstreamStatus.IsDecoding)
+            text += " While an AC-3 or DTS stream decodes, values below 4 ms run as 4 ms.";
+        return text;
     }
 
     private void OnLatencyChanged(object sender, SelectionChangedEventArgs e)
