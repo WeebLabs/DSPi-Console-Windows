@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Core.Tests.Link.Hub;
 
@@ -153,14 +154,14 @@ public sealed class HubAuditTests : IDisposable
     public void AFirmwareSeqGapDropsTheSnapshot()
     {
         var blob = new byte[64];
-        _device.Answer = r => r.BRequest == 0xA0 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
+        _device.Answer = r => r.CommandId == VC.STORE.ALL_PARAMS.Id ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
         var (_, _) = Open();
         _hub.AttachDevice(_device);
         Assert.True(SpinWait.SpinUntil(() => _hub.CurrentSnapshot() != null, 3000));
-        int reads = _device.Executed.Count(r => r.BRequest == 0xA0);
+        int reads = _device.Executed.Count(r => r.CommandId == VC.STORE.ALL_PARAMS.Id);
         _hub.Ingest(new LinkNotification(ParamChanged(1, 4, 1), 0, DateTime.Now));
         _hub.Ingest(new LinkNotification(ParamChanged(5, 4, 2), 0, DateTime.Now));   // 2-4 lost
-        Assert.True(SpinWait.SpinUntil(() => _device.Executed.Count(r => r.BRequest == 0xA0) > reads, 3000));
+        Assert.True(SpinWait.SpinUntil(() => _device.Executed.Count(r => r.CommandId == VC.STORE.ALL_PARAMS.Id) > reads, 3000));
     }
 
     // ── Polls ──
@@ -170,7 +171,7 @@ public sealed class HubAuditTests : IDisposable
     {
         _hub.AttachDevice(_device);
         var (h, output) = Open();
-        h.ReceiveText(new LinkPollSubscribe(3, 0, new[] { new LinkPollSpec(0, 0xA0, 0, 2, 8192, 10) }).Encode());
+        h.ReceiveText(new LinkPollSubscribe(3, 0, new[] { new LinkPollSpec(0, VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.UsbIndex, 8192, 10) }).Encode());
         LinkOk? ok = null;
         var deadline = DateTime.UtcNow.AddSeconds(2);
         while (ok == null && DateTime.UtcNow < deadline)
@@ -188,12 +189,12 @@ public sealed class HubAuditTests : IDisposable
         var session = new RouterSession(2, LinkRole.Admin);
         var first = new TaskCompletionSource<RoutedResult>();
         var second = new TaskCompletionSource<RoutedResult>();
-        router.Submit(new LinkCmdRequest(1, 0, LinkDirection.Get, 0x7F, 0, 2, 7), session, r => first.TrySetResult(r));
-        router.Submit(new LinkCmdRequest(2, 0, LinkDirection.Set, 0xD2, 0, 2, payload: new byte[] { 1, 2, 3, 4 }), session, r => second.TrySetResult(r));
+        router.Submit(new LinkCmdRequest(1, 0, LinkDirection.Get, VC.SYS.PLATFORM.Number, 0, VC.SYS.PLATFORM.UsbIndex, 7), session, r => first.TrySetResult(r));
+        router.Submit(new LinkCmdRequest(2, 0, LinkDirection.Set, VC.ROUTE.MASTER_VOLUME.Number, 0, VC.ROUTE.MASTER_VOLUME.UsbIndex, payload: new byte[] { 1, 2, 3, 4 }), session, r => second.TrySetResult(r));
         Assert.Equal(LinkStatus.Timeout, first.Task.Result.Response.Status);
         Assert.Equal(LinkStatus.Timeout, second.Task.Result.Response.Status);
         device.Gate.Set();
         Thread.Sleep(200);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0xD2);
+        Assert.DoesNotContain(device.Executed, r => r.CommandId == VC.ROUTE.MASTER_VOLUME.Id);
     }
 }

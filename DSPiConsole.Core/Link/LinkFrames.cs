@@ -256,6 +256,12 @@ public sealed record LinkCmdRequest : LinkFrame
     public ushort WValue { get; init; }
     public ushort WIndex { get; init; }
 
+    /// <summary>16-bit paged command ID <c>(wIndex &amp; 0xFF00) | bRequest</c>.</summary>
+    public ushort CommandId => (ushort)((WIndex & 0xFF00) | BRequest);
+
+    /// <summary>True when <see cref="WIndex"/> carries a non-zero command page.</summary>
+    public bool IsPaged => (WIndex >> 8) != 0;
+
     /// <summary>SET: the payload's length, always (a value set by hand is
     /// ignored). GET: the number of bytes requested.</summary>
     public ushort WLength

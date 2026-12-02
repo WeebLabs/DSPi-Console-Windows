@@ -62,11 +62,11 @@ public class UsbTransportProtocolTests
 
         Assert.Equal(ProtocolState.Unprobed, transport.ProtocolState);
         Assert.Equal(LinkStatus.NoDevice, transport.ControlOut(VC.STORE.FACTORY_RESET, 0, ReadOnlySpan<byte>.Empty));
-        Assert.Equal(LinkStatus.NoDevice, transport.ControlIn(LegacyOpcode.EnterBootloader, 0, 2, 1, out _));
+        Assert.Equal(LinkStatus.NoDevice, transport.ControlIn(LegacyOpcode.EnterBootloader, 0, 2, 1, out _, expectedGeneration: null));
         Assert.Empty(channel.Calls);
 
         // 0x7F is admitted in Unprobed and uses 1500 ms timeout.
-        Assert.Equal(LinkStatus.Ok, transport.ControlIn(LegacyOpcode.GetPlatform, 0, 2, 7, out var platform));
+        Assert.Equal(LinkStatus.Ok, transport.ControlIn(LegacyOpcode.GetPlatform, 0, 2, 7, out var platform, expectedGeneration: null));
         Assert.Equal(7, platform.Length);
         Assert.Single(channel.Calls);
         Assert.Equal(1500u, channel.Calls[0].TimeoutMs);
@@ -101,7 +101,7 @@ public class UsbTransportProtocolTests
 
         channel.Calls.Clear();
         Assert.Equal(LinkStatus.Unsupported, transport.ControlOut(VC.STORE.FACTORY_RESET, 0, ReadOnlySpan<byte>.Empty));
-        Assert.Equal(LinkStatus.Unsupported, transport.ControlIn(0xA0, 0, 2, 16, out _));
+        Assert.Equal(LinkStatus.Unsupported, transport.ControlIn(0xA0, 0, 2, 16, out _, expectedGeneration: null));
         Assert.Empty(channel.Calls);
 
         Assert.Equal(LinkStatus.Ok, transport.EnterLegacyBootloader());
@@ -158,7 +158,7 @@ public class UsbTransportProtocolTests
         Assert.False(transport.Implements(VC.STORE.PRESET_LOAD, set: true));
 
         channel.Calls.Clear();
-        Assert.Equal(LinkStatus.VcUnknown, transport.ControlIn(LegacyOpcode.GetPlatform, 0, 2, 7, out _));
+        Assert.Equal(LinkStatus.VcUnknown, transport.ControlIn(LegacyOpcode.GetPlatform, 0, 2, 7, out _, expectedGeneration: null));
         Assert.Equal(LinkStatus.VcUnknown, transport.EnterLegacyBootloader());
         Assert.Empty(channel.Calls);
 

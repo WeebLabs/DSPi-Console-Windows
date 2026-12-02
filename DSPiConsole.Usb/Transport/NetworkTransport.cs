@@ -498,21 +498,15 @@ public sealed class NetworkTransport : IDspTransport
     /// <summary>A SET goes out in order and isn't waited for (as on the Mac):
     /// the view model has already applied the value. A refusal shows only as
     /// the lock notice; the hub's notifications keep the UI honest.</summary>
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+    public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data)
     {
         if (BoundHandle is not { } handle || _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
-        var req = new LinkCmdRequest(0, handle, LinkDirection.Set, request, value, index, payload: data.ToArray());
+        var req = new LinkCmdRequest(0, handle, LinkDirection.Set, command.Number, value, command.UsbIndex, payload: data.ToArray());
         _ = Submit(req);
         return LinkStatus.Ok;
     }
 
-    public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
-        ControlOut(command.Number, value, command.UsbIndex, data);
-
-    public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
-        ControlIn(command.Number, value, command.UsbIndex, length, out data);
-
-    public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data)
+    public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data)
     {
         data = Array.Empty<byte>();
         if (BoundHandle is not { } handle) return LinkStatus.NoDevice;
@@ -520,7 +514,7 @@ public sealed class NetworkTransport : IDspTransport
         // A UI-thread caller can't be left waiting on the network.
         if (ui && _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
 
-        var req = new LinkCmdRequest(0, handle, LinkDirection.Get, request, value, index, (ushort)Math.Clamp(length, 0, ushort.MaxValue));
+        var req = new LinkCmdRequest(0, handle, LinkDirection.Get, command.Number, value, command.UsbIndex, (ushort)Math.Clamp(length, 0, ushort.MaxValue));
         var task = Submit(req);
         if (!task.Wait(ui ? UiThreadWait : BackgroundWait)) return LinkStatus.Timeout;
         var response = task.Result;
@@ -548,7 +542,7 @@ public sealed class NetworkTransport : IDspTransport
             catch (AggregateException) { /* fall through to a direct read */ }
             catch (System.Text.Json.JsonException) { }
         }
-        return ControlIn(VendorCommands.GetAllParams, 0, 2, BulkRead.SingleShotLength, out var blob) == LinkStatus.Ok
+        return ControlIn(VC.STORE.ALL_PARAMS, 0, BulkRead.SingleShotLength, out var blob) == LinkStatus.Ok
                && BulkRead.IsComplete(blob)
             ? blob
             : null;

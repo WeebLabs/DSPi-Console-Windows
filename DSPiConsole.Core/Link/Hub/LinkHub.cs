@@ -1,3 +1,5 @@
+using DSPiConsole.Core.Protocol;
+
 namespace DSPiConsole.Core.Link.Hub;
 
 /// <summary>A session on the hub: an id, a live role, and where its
@@ -337,12 +339,12 @@ public sealed class LinkHub : IDisposable
         completion(Registry.Rename(handle, name) == DeviceRenameOutcome.Renamed ? LinkStatus.Ok : LinkStatus.NoDevice);
     }
 
-    /// <summary>REQ_SET_DEVICE_NAME through the router, as a session or as
+    /// <summary>SYS.DEVICE_NAME SET through the router, as a session or as
     /// the hub itself (null) for adoption.</summary>
     private void WriteBoardName(string ascii, ushort? sessionId, Action<LinkStatus> completion)
     {
-        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Set, SetDeviceName, 0, 2,
-            payload: Models.DeviceNameText.Encode(ascii));
+        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Set, VC.SYS.DEVICE_NAME.Number, 0,
+            VC.SYS.DEVICE_NAME.UsbIndex, payload: Models.DeviceNameText.Encode(ascii));
         if (sessionId is { } id)
         {
             Submit(request, id, r => completion(r.Status));
@@ -356,9 +358,6 @@ public sealed class LinkHub : IDisposable
         router.Submit(request, InternalSession, r => completion(r.Response.Status));
     }
 
-    private const byte SetDeviceName = 0x56;
-    private const byte GetAllParams = 0xA0;
-
     // ── Snapshot (spec 7.5) ──
 
     /// <summary>Reads the bulk blob through the router as the hub's own
@@ -368,7 +367,8 @@ public sealed class LinkHub : IDisposable
         // Only clients read it: with none, the local UI isn't made to wait
         // behind a whole-blob read nobody will use.
         if (RemoteSessionCount == 0 || CurrentRouter is not { } router) return;
-        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, GetAllParams, 0, 2, ushort.MaxValue);
+        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0,
+            VC.STORE.ALL_PARAMS.UsbIndex, ushort.MaxValue);
         // Changes landing while the (chunked) read runs are replayed onto it;
         // only an invalidation in between throws it away.
         var started = _snapshot.BeginRead();

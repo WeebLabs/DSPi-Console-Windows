@@ -1,13 +1,14 @@
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Core.Rta;
 
 namespace DSPiConsole.Usb;
 
-/// <summary>The spectrum analyser's vendor requests (0x08-0x0F): plain
+/// <summary>The spectrum analyser's vendor requests (VC.MEAS.RTA_*): plain
 /// control transfers, so the engine in Core drives them through
 /// <see cref="IRtaTransport"/>.</summary>
 public partial class DspDevice : IRtaTransport
 {
-    public byte[]? RtaIn(byte request, ushort value, int length) => ControlTransferIn(request, value, length);
+    public byte[]? RtaIn(VendorCommand command, ushort value, int length) => ControlTransferIn(command, value, length);
 
-    public bool RtaOut(byte request, ushort value, byte[] data) => ControlTransferOut(request, value, data);
+    public bool RtaOut(VendorCommand command, ushort value, byte[] data) => ControlTransferOut(command, value, data);
 }

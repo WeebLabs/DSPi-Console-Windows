@@ -10,15 +10,6 @@ namespace DSPiConsole.Core.Rta;
 /// </summary>
 public static class RtaWire
 {
-    public const byte SetConfig = 0x08;
-    public const byte GetConfig = 0x09;
-    public const byte GetCaps = 0x0A;
-    public const byte GetBands = 0x0B;
-    public const byte GetBins = 0x0C;
-    public const byte GetStatus = 0x0D;
-    public const byte Control = 0x0E;
-    public const byte GetBandsAll = 0x0F;
-
     public const byte Version = 3;
     public const int ConfigSize = 12;
     public const int CapsSize = 16;
@@ -40,10 +31,6 @@ public static class RtaWire
     public const byte StateIdle = 0;
     public const byte StateCapturing = 1;
     public const byte StateTransforming = 2;
-
-    public const ushort CtlStop = 0;
-    public const ushort CtlStart = 1;
-    public const ushort CtlResetAvg = 2;
 
     public const byte LevelZeroDbfs = 243;
     public const double LevelStepDb = 0.5;

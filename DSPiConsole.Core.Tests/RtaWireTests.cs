@@ -1,3 +1,4 @@
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Core.Rta;
 
 namespace DSPiConsole.Core.Tests;
@@ -12,10 +13,13 @@ public class RtaWireTests
     [Fact]
     public void RequestCodesAreTheSpecsAndDistinct()
     {
-        byte[] codes = { RtaWire.SetConfig, RtaWire.GetConfig, RtaWire.GetCaps, RtaWire.GetBands,
-                         RtaWire.GetBins, RtaWire.GetStatus, RtaWire.Control, RtaWire.GetBandsAll };
-        Assert.Equal(new byte[] { 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F }, codes);
-        Assert.Equal(8, codes.Distinct().Count());
+        VendorCommand[] cmds = {
+            VC.MEAS.RTA_CONFIG, VC.MEAS.RTA_CAPS, VC.MEAS.RTA_BAND_CENTRES, VC.MEAS.RTA_BANDS,
+            VC.MEAS.RTA_BINS, VC.MEAS.RTA_STATUS, VC.MEAS.RTA_START, VC.MEAS.RTA_STOP,
+            VC.MEAS.RTA_RESET, VC.MEAS.RTA_BANDS_ALL
+        };
+        Assert.Equal(10, cmds.Distinct().Count());
+        Assert.All(cmds, c => Assert.Equal(VC.MEAS.Page, c.Page));
         Assert.Equal(529, RtaWire.BinFrameMax);
         Assert.Equal(82, 8 + 2 * RtaWire.MaxBands);
     }

@@ -1,5 +1,6 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Core.Tests.Link.Hub;
 
@@ -39,9 +40,10 @@ public sealed class HubRtaSharingTests : IDisposable
         return done.Task.Result;
     }
 
-    private static LinkCmdRequest Control(ushort op) => new(7, 0, LinkDirection.Get, 0x0E, op, 2, 1);
+    private static LinkCmdRequest RtaStart() => new(7, 0, LinkDirection.Set, VC.MEAS.RTA_START.Number, 0, VC.MEAS.RTA_START.UsbIndex);
+    private static LinkCmdRequest RtaStop() => new(7, 0, LinkDirection.Set, VC.MEAS.RTA_STOP.Number, 0, VC.MEAS.RTA_STOP.UsbIndex);
     private static LinkCmdRequest SetConfig(byte mask) =>
-        new(8, 0, LinkDirection.Set, 0x08, 0, 2, payload: new byte[] { 1, 0, mask, 0, 10, 0, 0, 0, 0, 0, 0, 0 });
+        new(8, 0, LinkDirection.Set, VC.MEAS.RTA_CONFIG.Number, 0, VC.MEAS.RTA_CONFIG.UsbIndex, payload: new byte[] { 1, 0, mask, 0, 10, 0, 0, 0, 0, 0, 0, 0 });
 
     /// <summary>NOTIFY_EVT_RTA_CONFIG: the 12-byte config at 4, the source at 16.</summary>
     private static LinkNotification RtaConfigNote(byte seq, byte mask, byte source = 1)
@@ -53,21 +55,21 @@ public sealed class HubRtaSharingTests : IDisposable
         return new LinkNotification(p, 0, DateTime.Now);
     }
 
-    private int StopsReachingDevice() => _device.Executed.Count(r => r.BRequest == 0x0E && r.WValue == 0);
+    private int StopsReachingDevice() => _device.Executed.Count(r => r.CommandId == VC.MEAS.RTA_STOP.Id);
 
     [Fact]
     public void TheLocalUisStopWaitsForARemoteBandPoll()
     {
         var remote = _hub.OpenSession(LinkRole.Control);
-        var grants = _hub.SubscribePolls(remote.Id, _hub.CurrentHandle, new[] { new LinkPollSpec(0, 0x0B, 0, 2, 82, 10) });
+        var grants = _hub.SubscribePolls(remote.Id, _hub.CurrentHandle, new[] { new LinkPollSpec(0, VC.MEAS.RTA_BANDS.Number, 0, VC.MEAS.RTA_BANDS.UsbIndex, 82, 10) });
         Assert.True(Assert.Single(grants).Hz > 0);
 
-        var stop = Submit(Control(0), LinkSessionIds.Local);
-        Assert.Equal(new byte[] { 1 }, stop.Payload);
+        var stop = Submit(RtaStop(), LinkSessionIds.Local);
+        Assert.Empty(stop.Payload);
         Assert.Equal(0, StopsReachingDevice());
 
         _hub.CloseSession(remote.Id);
-        Submit(Control(0), LinkSessionIds.Local);
+        Submit(RtaStop(), LinkSessionIds.Local);
         Assert.Equal(1, StopsReachingDevice());
     }
 
@@ -75,8 +77,8 @@ public sealed class HubRtaSharingTests : IDisposable
     public void ARemoteStopWaitsForTheLocalUiWatching()
     {
         var remote = _hub.OpenSession(LinkRole.Control);
-        Submit(new LinkCmdRequest(1, 0, LinkDirection.Get, 0x0B, 0, 2, 82), LinkSessionIds.Local);
-        Submit(Control(0), remote.Id);
+        Submit(new LinkCmdRequest(1, 0, LinkDirection.Get, VC.MEAS.RTA_BANDS.Number, 0, VC.MEAS.RTA_BANDS.UsbIndex, 82), LinkSessionIds.Local);
+        Submit(RtaStop(), remote.Id);
         Assert.Equal(0, StopsReachingDevice());
     }
 
@@ -85,7 +87,7 @@ public sealed class HubRtaSharingTests : IDisposable
     {
         var remote = _hub.OpenSession(LinkRole.Control);
         // The local UI starts the analyser, then the other console picks channels.
-        Submit(Control(1), LinkSessionIds.Local);
+        Submit(RtaStart(), LinkSessionIds.Local);
         Assert.Equal(LinkStatus.Ok, Submit(SetConfig(0b01), remote.Id).Status);
         Assert.Equal(remote.Id, _hub.Ingest(RtaConfigNote(1, 0b01)));
     }
@@ -112,7 +114,7 @@ public sealed class HubRtaSharingTests : IDisposable
     {
         var viewer = _hub.OpenSession(LinkRole.Viewer);
         Assert.Equal(LinkStatus.Denied, Submit(SetConfig(0b01), viewer.Id).Status);
-        Assert.Equal(LinkStatus.Denied, Submit(Control(1), viewer.Id).Status);
-        Assert.Equal(LinkStatus.Ok, Submit(new LinkCmdRequest(1, 0, LinkDirection.Get, 0x0B, 0, 2, 82), viewer.Id).Status);
+        Assert.Equal(LinkStatus.Denied, Submit(RtaStart(), viewer.Id).Status);
+        Assert.Equal(LinkStatus.Ok, Submit(new LinkCmdRequest(1, 0, LinkDirection.Get, VC.MEAS.RTA_BANDS.Number, 0, VC.MEAS.RTA_BANDS.UsbIndex, 82), viewer.Id).Status);
     }
 }
