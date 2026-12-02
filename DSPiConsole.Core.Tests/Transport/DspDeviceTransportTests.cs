@@ -35,6 +35,7 @@ public class DspDeviceTransportTests
         public event EventHandler<LinkNotification>? NotificationReceived;
 
         public Func<byte, ushort, int, (LinkStatus, byte[])> OnIn = (_, _, _) => (LinkStatus.Error, Array.Empty<byte>());
+        public Func<byte, ushort, ushort, byte[], LinkStatus>? OnOut;
         public List<(byte Request, ushort Value, ushort Index, byte[] Data)> Outs = new();
         public List<(byte Request, ushort Value, ushort Index, int Length, bool Exclusive)> Ins = new();
         public bool InExclusive;
@@ -48,7 +49,9 @@ public class DspDeviceTransportTests
 
         public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
         {
-            Outs.Add((request, value, index, data.ToArray()));
+            var copy = data.ToArray();
+            Outs.Add((request, value, index, copy));
+            if (OnOut != null) return OnOut(request, value, index, copy);
             return IsConnected ? LinkStatus.Ok : LinkStatus.NoDevice;
         }
 
@@ -67,7 +70,12 @@ public class DspDeviceTransportTests
             ControlIn(command.Number, value, command.UsbIndex, length, out data);
 
         public LinkStatus LegacyBootloaderStatus { get; set; } = LinkStatus.Unsupported;
-        public LinkStatus EnterLegacyBootloader() => LegacyBootloaderStatus;
+        public int LegacyBootloaderCalls { get; private set; }
+        public LinkStatus EnterLegacyBootloader()
+        {
+            LegacyBootloaderCalls++;
+            return LegacyBootloaderStatus;
+        }
         public Func<VendorCommand, bool, bool?>? OnImplements { get; set; }
         public bool? Implements(VendorCommand command, bool set = false) => OnImplements?.Invoke(command, set);
 

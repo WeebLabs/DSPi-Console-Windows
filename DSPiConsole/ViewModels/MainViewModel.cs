@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DSPiConsole.Core;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Core.Rta;
 using DSPiConsole.Services;
 using DSPiConsole.Usb;
@@ -916,6 +917,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // sent before the deferred apply lands, leaving the bulk fetch with
         // stale active_input_source.
         SubscribeDeviceGlobals();
+        UpdateProtocolState(_device.ProtocolState);
+        _device.ProtocolStateChanged += (_, state) => _dispatcher.TryEnqueue(() => UpdateProtocolState(state));
+        DeviceRefusalNotice.Posted += OnDeviceRefusalPosted;
 
         _device.InputSourceNotified += (_, newSource) =>
         {
@@ -4317,10 +4321,41 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     #endregion
 
+    private int _refusalResyncPending;
+
+    private void OnDeviceRefusalPosted(object? sender, VendorRefusal refusal)
+    {
+        if (_disposed || !IsDeviceConnected) return;
+        if (Interlocked.Exchange(ref _refusalResyncPending, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(75).ConfigureAwait(false);
+                Interlocked.Exchange(ref _refusalResyncPending, 0);
+                if (_disposed || !IsDeviceConnected) return;
+                _suppressDirtyCheck = true;
+                FetchAll();
+                _dispatcher.TryEnqueue(() =>
+                {
+                    _suppressDirtyCheck = false;
+                    CheckDirty();
+                });
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _refusalResyncPending, 0);
+                _dispatcher.TryEnqueue(() => _suppressDirtyCheck = false);
+            }
+        });
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+
+        DeviceRefusalNotice.Posted -= OnDeviceRefusalPosted;
 
         _pollTimer.Stop();
         _pollTimer.Dispose();

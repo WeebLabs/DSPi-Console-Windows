@@ -1,6 +1,7 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -109,8 +110,13 @@ public sealed class UsbHubDevice : IHubDevice
     /// doesn't answer yet (still booting); the caller probes again.</summary>
     public static HubDeviceInfo? ReadInfo(IDspTransport usb, string serial)
     {
-        if (usb.ControlIn(VendorCommands.GetPlatform, 0, VendorInterface, 7, out var p) != LinkStatus.Ok
-            || FirmwareVersion.FromPlatformReply(p) is not { } reply)
+        if (usb.ProtocolState.IsSettledUnattachable) return null;
+
+        byte[] p;
+        LinkStatus platformStatus = usb.ProtocolState.IsPaged
+            ? usb.ControlIn(VC.SYS.PLATFORM, 0, 7, out p)
+            : usb.ControlIn(VendorCommands.GetPlatform, 0, VendorInterface, 7, out p);
+        if (platformStatus != LinkStatus.Ok || FirmwareVersion.FromPlatformReply(p) is not { } reply)
             return null;
         var v = reply.Version;
         // A STALL or a short reply (older firmware) means no board name; one
@@ -118,8 +124,11 @@ public sealed class UsbHubDevice : IHubDevice
         string? boardName = null;
         for (int attempt = 0; attempt < 2 && boardName == null; attempt++)
         {
-            if (usb.ControlIn(VendorCommands.GetDeviceName, 0, VendorInterface, DeviceNameText.FieldLength, out var n) == LinkStatus.Ok
-                && n.Length == DeviceNameText.FieldLength)
+            byte[] n;
+            LinkStatus nameStatus = usb.ProtocolState.IsPaged
+                ? usb.ControlIn(VC.SYS.DEVICE_NAME, 0, DeviceNameText.FieldLength, out n)
+                : usb.ControlIn(VendorCommands.GetDeviceName, 0, VendorInterface, DeviceNameText.FieldLength, out n);
+            if (nameStatus == LinkStatus.Ok && n.Length == DeviceNameText.FieldLength)
                 boardName = DeviceNameText.Decode(n);
         }
         return new HubDeviceInfo(

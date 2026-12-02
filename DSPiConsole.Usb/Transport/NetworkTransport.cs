@@ -710,6 +710,13 @@ public sealed class NetworkTransport : IDspTransport
                 }
             }
             if (response.Status == LinkStatus.Locked) LinkLockNotice.Post();
+            else if (pending.Request.Direction == LinkDirection.Set && response.Status != LinkStatus.Ok)
+            {
+                DeviceRefusalNotice.Post(new VendorRefusal(
+                    new VendorCommand((ushort)((pending.Request.WIndex & 0xFF00) | pending.Request.BRequest)),
+                    pending.Request.WValue,
+                    response.Status));
+            }
             pending.Done.TrySetResult(response);
         }
         catch (Exception)
