@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -449,12 +450,15 @@ public sealed class NetworkTransport : IDspTransport
     public string? ErrorMessage { get { lock (_lock) return _errorMessage; } }
     public DSPiDeviceInfo? SelectedDevice { get { lock (_lock) return _selected; } }
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get { lock (_lock) return _devices; } }
+    public ProtocolState ProtocolState => ProtocolState.Unprobed;
+    public ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;
     public event EventHandler? AvailableDevicesChanged;
     public event EventHandler? ErrorMessageChanged;
     public event EventHandler? SelectedDeviceChanged;
+    event EventHandler<ProtocolState>? IDspTransport.ProtocolStateChanged { add { } remove { } }
     public event EventHandler<LinkNotification>? NotificationReceived;
 
     public void Start() { }
@@ -501,6 +505,12 @@ public sealed class NetworkTransport : IDspTransport
         _ = Submit(req);
         return LinkStatus.Ok;
     }
+
+    public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
+        ControlOut(command.Number, value, command.UsbIndex, data);
+
+    public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
+        ControlIn(command.Number, value, command.UsbIndex, length, out data);
 
     public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data)
     {

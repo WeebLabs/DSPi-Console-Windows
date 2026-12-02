@@ -1,4 +1,5 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -294,7 +295,13 @@ public sealed class CompositeTransport : IDspTransport
         t.Disconnected += OnDisconnected;
         t.ErrorMessageChanged += OnError;
         t.SelectedDeviceChanged += OnSelected;
+        t.ProtocolStateChanged += OnProtocolStateChanged;
         t.NotificationReceived += OnNotification;
+    }
+
+    private void OnProtocolStateChanged(object? sender, ProtocolState state)
+    {
+        if (IsActive(sender)) ProtocolStateChanged?.Invoke(this, state);
     }
 
     private bool IsActive(object? sender)
@@ -369,6 +376,7 @@ public sealed class CompositeTransport : IDspTransport
         SetConnected(false, null);
         ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
         SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
+        ProtocolStateChanged?.Invoke(this, transport.ProtocolState);
         if (transport.IsConnected && transport.SelectedDevice is { } device) SetConnected(true, device);
         Recompute();
     }
@@ -385,6 +393,8 @@ public sealed class CompositeTransport : IDspTransport
     public string? ErrorMessage => Active.ErrorMessage;
     public DSPiDeviceInfo? SelectedDevice => Active.SelectedDevice;
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get { lock (_lock) return _devices; } }
+    public ProtocolState ProtocolState => Active.ProtocolState;
+    public ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
     /// <summary>
     /// The hubs a listed device can be reached through, one entry each, when
@@ -404,6 +414,7 @@ public sealed class CompositeTransport : IDspTransport
     public event EventHandler? AvailableDevicesChanged;
     public event EventHandler? ErrorMessageChanged;
     public event EventHandler? SelectedDeviceChanged;
+    public event EventHandler<ProtocolState>? ProtocolStateChanged;
     public event EventHandler<LinkNotification>? NotificationReceived;
 
     public void Start() => _local.Start();
@@ -470,6 +481,16 @@ public sealed class CompositeTransport : IDspTransport
 
     public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data) =>
         Active.ControlIn(request, value, index, length, out data);
+
+    public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
+        Active.ControlOut(command, value, data);
+
+    public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
+        Active.ControlIn(command, value, length, out data);
+
+    public LinkStatus EnterLegacyBootloader() => Active.EnterLegacyBootloader();
+
+    public bool? Implements(VendorCommand command, bool set = false) => Active.Implements(command, set);
 
     public T Exclusive<T>(Func<T> body) => Active.Exclusive(body);
 

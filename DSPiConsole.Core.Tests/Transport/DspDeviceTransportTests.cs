@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using DSPiConsole.Core;
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Transport;
 
@@ -22,12 +23,15 @@ public class DspDeviceTransportTests
         public string? ErrorMessage { get; set; }
         public DSPiDeviceInfo? SelectedDevice { get; set; }
         public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get; set; } = Array.Empty<DSPiDeviceInfo>();
+        public ProtocolState ProtocolState { get; set; } = ProtocolState.Unprobed;
+        public ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
         public event EventHandler<DSPiDeviceInfo>? Connected;
         public event EventHandler? Disconnected;
         public event EventHandler? AvailableDevicesChanged;
         public event EventHandler? ErrorMessageChanged;
         public event EventHandler? SelectedDeviceChanged;
+        public event EventHandler<ProtocolState>? ProtocolStateChanged;
         public event EventHandler<LinkNotification>? NotificationReceived;
 
         public Func<byte, ushort, int, (LinkStatus, byte[])> OnIn = (_, _, _) => (LinkStatus.Error, Array.Empty<byte>());
@@ -54,6 +58,23 @@ public class DspDeviceTransportTests
             var (status, bytes) = OnIn(request, value, length);
             data = bytes;
             return status;
+        }
+
+        public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
+            ControlOut(command.Number, value, command.UsbIndex, data);
+
+        public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
+            ControlIn(command.Number, value, command.UsbIndex, length, out data);
+
+        public LinkStatus LegacyBootloaderStatus { get; set; } = LinkStatus.Unsupported;
+        public LinkStatus EnterLegacyBootloader() => LegacyBootloaderStatus;
+        public Func<VendorCommand, bool, bool?>? OnImplements { get; set; }
+        public bool? Implements(VendorCommand command, bool set = false) => OnImplements?.Invoke(command, set);
+
+        public void SetProtocolState(ProtocolState state)
+        {
+            ProtocolState = state;
+            ProtocolStateChanged?.Invoke(this, state);
         }
 
         public T Exclusive<T>(Func<T> body)
