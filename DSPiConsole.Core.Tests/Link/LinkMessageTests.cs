@@ -390,12 +390,12 @@ public class LinkMessageTests
     // ── Spec 1.2 ──
 
     [Fact]
-    public void ThisBuildSpeaksOnePointTwo()
+    public void ThisBuildSpeaksOnePointThree()
     {
-        var hello = new LinkHelloClient(new LinkClientInfo("PC", "DSPi Console", "1.1.6"), new LinkProtoVersion());
+        var hello = new LinkHelloClient(new LinkClientInfo("PC", "DSPi Console", "1.1.7"), new LinkProtoVersion());
         var proto = Object(hello)["proto"]!;
         Assert.Equal(1, proto["major"]!.GetValue<int>());
-        Assert.Equal(2, proto["minor"]!.GetValue<int>());
+        Assert.Equal(3, proto["minor"]!.GetValue<int>());
         // Built without one, a hello still says which version it speaks.
         Assert.True(Object(new LinkHelloHub(new LinkHubInfo("u", "h", LinkHubKind.Console), LinkAuthMode.None, ["cmd"])).ContainsKey("proto"));
         Assert.True(Object(new LinkHelloClient(new LinkClientInfo("x"))).ContainsKey("proto"));
@@ -404,6 +404,50 @@ public class LinkMessageTests
         Assert.ThrowsAny<JsonException>(() => LinkMessage.Decode("""{"t":"hello","client":{"name":"x"}}"""));
         Assert.ThrowsAny<JsonException>(() => LinkMessage.Decode("""{"t":"hello","proto":{"major":1},"client":{"name":"x"}}"""));
         Assert.ThrowsAny<JsonException>(() => LinkMessage.Decode("""{"t":"hello","proto":{},"client":{"name":"x"}}"""));
+    }
+
+    // ── Spec 1.3 ──
+
+    [Fact]
+    public void DeviceInfoCarriesOptionalProtocolVersion()
+    {
+        var ok = Decode<LinkOk>("""
+            {"t":"ok","id":5,"devices":[
+              {"handle":0,"serial":"PAGED","protocol":{"major":1,"minor":0},"state":"online","link":"usb"},
+              {"handle":1,"serial":"LEGACY","state":"online","link":"usb"}]}
+            """);
+        var list = ok.DecodeBody<LinkDeviceListBody>();
+        Assert.Equal(2, list.Devices.Count);
+        Assert.Equal(new LinkDeviceProtocol(1, 0), list.Devices[0].Protocol);
+        Assert.Null(list.Devices[1].Protocol);
+        Assert.Contains("\"protocol\":{\"major\":1,\"minor\":0}", LinkOk.WithBody(5, list).Encode());
+    }
+
+    [Fact]
+    public void UnknownHelloAndAuthAndDeviceVocabularyDecodesLeniently()
+    {
+        var hello = Decode<LinkHelloHub>("""
+            {"t":"hello","proto":{"major":1,"minor":9},
+             "hub":{"id":"u","name":"h","kind":"satellite"},
+             "auth":"passkey","caps":["cmd",42,null,"notify"]}
+            """);
+        Assert.Equal(LinkHubKind.Unknown, hello.Hub.Kind);
+        Assert.Equal(LinkAuthMode.Pin, hello.Auth);
+        Assert.Equal(["cmd", "notify"], hello.Caps);
+
+        var auth = Decode<LinkOk>("""{"t":"ok","id":1,"session":3,"role":"auditor"}""").DecodeBody<LinkAuthOkBody>();
+        Assert.Equal(LinkRole.Viewer, auth.Role);
+
+        var list = Decode<LinkOk>("""
+            {"t":"ok","id":5,"devices":[
+              {"handle":0,"serial":"GOOD","state":"online","link":"usb"},
+              {"handle":1,"bad":true},
+              null,
+              {"handle":2,"serial":"ALSO_GOOD","state":"offline","link":"uart"}]}
+            """).DecodeBody<LinkDeviceListBody>();
+        Assert.Equal(2, list.Devices.Count);
+        Assert.Equal("GOOD", list.Devices[0].Serial);
+        Assert.Equal("ALSO_GOOD", list.Devices[1].Serial);
     }
 
     [Fact]

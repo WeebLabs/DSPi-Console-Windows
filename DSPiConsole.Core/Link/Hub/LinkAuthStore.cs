@@ -258,9 +258,8 @@ public sealed class LinkAuthStore
     }
 
     /// <summary><c>none</c> (every session is admin) or <c>pin</c>. Starts
-    /// <c>none</c> (spec 6.1). Switching to <c>none</c> closes any open pairing
-    /// window. Tokens survive a switch: spec 6.2 revokes them only when a
-    /// <em>fixed</em> PIN or its mode changes, and this hub uses window PINs.</summary>
+    /// <c>none</c> (spec 6.1). Every mode change revokes every paired client's
+    /// token (spec 6.2, 7.12) and closes any open pairing window.</summary>
     public LinkAuthMode AuthMode
     {
         get { lock (_lock) return _state.AuthMode; }
@@ -270,6 +269,7 @@ public sealed class LinkAuthStore
             {
                 if (value == _state.AuthMode) return;
                 _state.AuthMode = value;
+                _state.Clients.Clear();
                 if (value == LinkAuthMode.None) ClearPinLocked();
                 SaveLocked();
                 _events.Post(() => AuthModeChanged?.Invoke(this, value));

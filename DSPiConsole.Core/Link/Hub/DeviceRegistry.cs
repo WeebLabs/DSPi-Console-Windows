@@ -29,7 +29,8 @@ public sealed record RegisteredDevice(
         WireVersion: Info.WireVersion,
         State: State,
         Link: Info.Link,
-        LockedBy: LockedBy);
+        LockedBy: LockedBy,
+        Protocol: Info.Protocol);
 }
 
 /// <summary>What changed in the inventory; each maps to one spec 7.4 event.</summary>
