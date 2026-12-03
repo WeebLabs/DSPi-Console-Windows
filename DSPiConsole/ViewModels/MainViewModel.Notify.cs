@@ -67,6 +67,10 @@ public partial class MainViewModel
         { Task.Run(FetchCrossfeed); return; }
         // The appended sections are matched from the last one down: each range
         // is open-ended, so an earlier one would swallow every later section.
+        if (off >= BulkParamsParser.OffsetSpatial)
+        { Task.Run(FetchSpatial); return; }
+        if (off >= BulkParamsParser.OffsetUpmix2)
+        { Task.Run(FetchUpmix); return; }
         if (off >= BulkParamsParser.OffsetLimiter)
         { Task.Run(FetchLimiter); return; }
         if (off >= BulkParamsParser.OffsetTube)

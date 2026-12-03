@@ -2298,10 +2298,16 @@ public partial class DspDevice : ObservableObject, IDisposable
         VC.FX.UPMIX_ATTACK, VC.FX.UPMIX_RELEASE, VC.FX.UPMIX_DET_HPF,
         VC.FX.UPMIX_SUR_DELAY, VC.FX.UPMIX_SUR_HPF, VC.FX.UPMIX_SUR_LPF,
         VC.FX.UPMIX_DECORR, VC.FX.UPMIX_PRESENCE,
+        VC.FX.UPMIX_SOURCE_A, VC.FX.UPMIX_SOURCE_B,
+        VC.FX.UPMIX_ACTIVE_COUNTS, VC.FX.UPMIX_BACK_OFFSET,
     };
 
     public bool SetUpmixConfig(UpmixConfig cfg) =>
         ControlTransferOut(VC.FX.UPMIX_CONFIG, 0, cfg.ToBytes());
+
+    public bool SetUpmixConfig(int profile, UpmixProfile p) =>
+        profile >= 0 && profile < UpmixLimits.NumProfiles &&
+        ControlTransferOut(VC.FX.UPMIX_CONFIG, (ushort)profile, p.BaseToBytes());
 
     public UpmixConfig? GetUpmixConfig()
     {
@@ -2309,14 +2315,41 @@ public partial class DspDevice : ObservableObject, IDisposable
         return r == null ? null : UpmixConfig.FromBytes(r);
     }
 
-    public bool SetUpmixParam(ushort paramId, float value) =>
-        paramId < UpmixParamCommands.Length &&
-        ControlTransferOut(UpmixParamCommands[paramId], 0, BitConverter.GetBytes(value));
-
-    public float? GetUpmixParam(ushort paramId)
+    public bool GetUpmixProfile(int profile, out UpmixProfile result)
     {
-        if (paramId >= UpmixParamCommands.Length) return null;
-        var r = ControlTransferIn(UpmixParamCommands[paramId], 0, 4);
+        result = new UpmixProfile();
+        if (profile < 0 || profile >= UpmixLimits.NumProfiles) return false;
+        var baseBytes = ControlTransferIn(VC.FX.UPMIX_CONFIG, (ushort)profile, UpmixProfile.BaseWireSize);
+        if (baseBytes == null || baseBytes.Length < UpmixProfile.BaseWireSize) return false;
+        var extBytes = ControlTransferIn(VC.FX.UPMIX_CONFIG_EXT, (ushort)profile, UpmixProfile.ExtWireSize);
+        if (extBytes == null || extBytes.Length < UpmixProfile.ExtWireSize) return false;
+        result.DecodeBase(baseBytes);
+        result.DecodeExt(extBytes);
+        return true;
+    }
+
+    public bool SetUpmixConfigExt(int profile, UpmixProfile p) =>
+        profile >= 0 && profile < UpmixLimits.NumProfiles &&
+        ControlTransferOut(VC.FX.UPMIX_CONFIG_EXT, (ushort)profile, p.ExtToBytes());
+
+    public bool SetUpmixRoute(int profile, int gen, UpmixRoute route) =>
+        profile >= 0 && profile < UpmixLimits.NumProfiles &&
+        gen >= 0 && gen < UpmixLimits.NumGen &&
+        ControlTransferOut(VC.FX.UPMIX_ROUTE, (ushort)((profile << 8) | gen), route.ToBytes());
+
+    public bool SetUpmixParam(ushort paramId, float value) => SetUpmixParam(0, paramId, value);
+
+    public bool SetUpmixParam(int profile, ushort paramId, float value) =>
+        profile >= 0 && profile < UpmixLimits.NumProfiles &&
+        paramId < UpmixParamCommands.Length &&
+        ControlTransferOut(UpmixParamCommands[paramId], (ushort)profile, BitConverter.GetBytes(value));
+
+    public float? GetUpmixParam(ushort paramId) => GetUpmixParam(0, paramId);
+
+    public float? GetUpmixParam(int profile, ushort paramId)
+    {
+        if (profile < 0 || profile >= UpmixLimits.NumProfiles || paramId >= UpmixParamCommands.Length) return null;
+        var r = ControlTransferIn(UpmixParamCommands[paramId], (ushort)profile, 4);
         return r != null && r.Length >= 4 ? BitConverter.ToSingle(r, 0) : (float?)null;
     }
 
@@ -2325,6 +2358,34 @@ public partial class DspDevice : ObservableObject, IDisposable
         var r = ControlTransferIn(VC.FX.UPMIX_STATUS, 0, UpmixStatus.WireSize);
         return r == null ? null : UpmixStatus.FromBytes(r);
     }
+
+    // ── Stereo Spatializer (wire V36, FX 0x08B0-0x08BA) ─────────
+
+    public bool SetSpatialConfig(SpatialConfig cfg) =>
+        ControlTransferOut(VC.FX.SPATIAL_CONFIG, 0, cfg.ToBytes());
+
+    public SpatialConfig? GetSpatialConfig()
+    {
+        var r = ControlTransferIn(VC.FX.SPATIAL_CONFIG, 0, SpatialConfig.WireSize);
+        return r == null ? null : SpatialConfig.FromBytes(r);
+    }
+
+    public bool SetSpatialEnabled(bool on) =>
+        ControlTransferOut(VC.FX.SPATIAL_ENABLE, 0, new[] { on ? (byte)1 : (byte)0 });
+
+    public bool SetSpatialMode(byte mode) =>
+        ControlTransferOut(VC.FX.SPATIAL_MODE, 0, new[] { mode });
+
+    public bool SetSpatialPairs(byte pairMask) =>
+        ControlTransferOut(VC.FX.SPATIAL_PAIRS, 0, new[] { pairMask });
+
+    public bool SetSpatialWidth(float pct) => ControlTransferOut(VC.FX.SPATIAL_WIDTH, 0, BitConverter.GetBytes(pct));
+    public bool SetSpatialBassWidth(float pct) => ControlTransferOut(VC.FX.SPATIAL_BASS_WIDTH, 0, BitConverter.GetBytes(pct));
+    public bool SetSpatialShelf(float hz) => ControlTransferOut(VC.FX.SPATIAL_SHELF, 0, BitConverter.GetBytes(hz));
+    public bool SetSpatialSpan(float deg) => ControlTransferOut(VC.FX.SPATIAL_SPAN, 0, BitConverter.GetBytes(deg));
+    public bool SetSpatialAtten(float db) => ControlTransferOut(VC.FX.SPATIAL_ATTEN, 0, BitConverter.GetBytes(db));
+    public bool SetSpatialMid(float pct) => ControlTransferOut(VC.FX.SPATIAL_MID, 0, BitConverter.GetBytes(pct));
+    public bool SetSpatialTrim(float db) => ControlTransferOut(VC.FX.SPATIAL_TRIM, 0, BitConverter.GetBytes(db));
 
     // ── Psychoacoustic bass ──────────────────────────────────────
 

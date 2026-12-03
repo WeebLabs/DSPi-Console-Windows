@@ -143,24 +143,16 @@ public static class PresetFileService
 
         if (vm.UpmixSupported)
         {
-            doc.Upmix = new PresetUpmixBlock
+            var block = PresetUpmixBlock.FromProfile(vm.GetUpmixProfile(0));
+            block.AdditionalProfiles = new List<PresetUpmixBlock>
             {
-                Enabled = vm.UpmixEnabled,
-                CenterMode = vm.UpmixCenterMode,
-                SurroundMode = vm.UpmixSurroundMode,
-                StrengthPct = vm.UpmixStrengthPct,
-                CenterWidthPct = vm.UpmixCenterWidthPct,
-                ThresholdPct = vm.UpmixThresholdPct,
-                AttackMs = vm.UpmixAttackMs,
-                ReleaseMs = vm.UpmixReleaseMs,
-                DetectorHpfHz = vm.UpmixDetectorHpfHz,
-                SurroundDelayMs = vm.UpmixSurroundDelayMs,
-                SurroundHpfHz = vm.UpmixSurroundHpfHz,
-                SurroundLpfHz = vm.UpmixSurroundLpfHz,
-                DecorrPct = vm.UpmixDecorrPct,
-                PresenceDb = vm.UpmixPresenceDb,
+                PresetUpmixBlock.FromProfile(vm.GetUpmixProfile(1)),
             };
+            doc.Upmix = block;
         }
+
+        if (vm.SpatialSupported)
+            doc.Spatial = PresetSpatialBlock.FromConfig(vm.CaptureSpatialConfig());
 
         if (vm.SubharmSupported)
         {
@@ -848,30 +840,40 @@ public static class PresetFileService
             }
         }
 
-        // Stereo upmixer
+        // Stereo upmixer v2
         if (doc.Upmix is { } um)
         {
             if (vm.UpmixSupported)
             {
-                vm.UpmixCenterMode = um.CenterMode;
-                vm.UpmixSurroundMode = um.SurroundMode;
-                vm.UpmixStrengthPct = um.StrengthPct;
-                vm.UpmixCenterWidthPct = um.CenterWidthPct;
-                vm.UpmixThresholdPct = um.ThresholdPct;
-                vm.UpmixAttackMs = um.AttackMs;
-                vm.UpmixReleaseMs = um.ReleaseMs;
-                vm.UpmixDetectorHpfHz = um.DetectorHpfHz;
-                vm.UpmixSurroundDelayMs = um.SurroundDelayMs;
-                vm.UpmixSurroundHpfHz = um.SurroundHpfHz;
-                vm.UpmixSurroundLpfHz = um.SurroundLpfHz;
-                vm.UpmixDecorrPct = um.DecorrPct;
-                vm.UpmixPresenceDb = um.PresenceDb;
-                vm.UpmixEnabled = um.Enabled;
+                var p0 = um.ToProfile();
+                if (um.IsV1)
+                {
+                    // A v1 device routed through matrix rows 0-4; derive the routes
+                    // from the document's matrix as the firmware does (v2 spec §8.1).
+                    p0.Routes = UpmixProfile.MigratedRoutes(
+                        doc.Matrix.Select(cp => new UpmixMigrationCrosspoint(
+                            cp.Input, cp.Output, cp.Enabled, cp.GainDb, cp.Invert)),
+                        vm.NumOutputChannels);
+                }
+                vm.ApplyUpmixProfile(0, p0);
+                var p1 = um.AdditionalProfiles is { Count: > 0 } extra
+                    ? extra[0].ToProfile()
+                    : new UpmixProfile();
+                vm.ApplyUpmixProfile(1, p1);
             }
             else
             {
                 report.Skipped.Add("Stereo upmixer (not supported by this device)");
             }
+        }
+
+        // Stereo spatializer
+        if (doc.Spatial is { } sp)
+        {
+            if (vm.SpatialSupported)
+                vm.ApplySpatialConfig(sp.ToConfig());
+            else
+                report.Skipped.Add("Stereo spatializer (not supported by this firmware)");
         }
     }
 

@@ -19,7 +19,9 @@ public static class NotifyDecoder
     private const int ChannelNames = 4088, I2s = 4632, Leveller = 4648, Preamp = 4668, MasterVolume = 4700;
     private const int InputConfig = 4716, Lg = 4732, UserVolume = 4748, DacMute = 4764, Crossover = 4780;
     private const int Adat = 5868, Psybass = 5876, Upmix = 5900, Subharm = 5944, Tube = 5980, Limiter = 6028;
-    private const int UpmixSize = 44, SubharmSize = 36, TubeSize = 48, LimiterOutputSize = 12, LimiterSize = 9 * 12;
+    private const int Upmix2 = 6136, Spatial = 6252;
+    private const int UpmixSize = 44, UpmixExtSize = 36, Upmix2Size = 116, SpatialSize = 32;
+    private const int SubharmSize = 36, TubeSize = 48, LimiterOutputSize = 12, LimiterSize = 9 * 12;
 
     /// <summary>The packet, decoded; without a timestamp.</summary>
     public static string Decode(byte[] b)
@@ -329,6 +331,55 @@ public static class NotifyDecoder
                 case 1: return ($"limiter[{output}].link_group", Byte(p) == 0 ? "Unlinked" : $"Group {Byte(p)}");
                 case 4: return ($"limiter[{output}].threshold_db", F(p, " dBFS"));
                 case 8: return ($"limiter[{output}].release_ms", F(p, " ms"));
+            }
+        }
+
+        // Upmixer v2 (6136..6251): profile 0's extension, then profile 1 whole.
+        if (off >= Upmix2 && off < Upmix2 + Upmix2Size)
+        {
+            int rel = off - Upmix2;
+            int profile;
+            bool isExt = true;
+            if (rel < UpmixExtSize)
+            {
+                profile = 0;
+            }
+            else
+            {
+                profile = 1;
+                rel -= UpmixExtSize;
+                if (rel < UpmixSize) isExt = false;
+                else rel -= UpmixSize;
+            }
+            string pfx = $"upmix.p{profile}";
+            if (!isExt) return ($"{pfx}.base+{rel}", Hex(p));
+            switch (rel)
+            {
+                case 0: return ($"{pfx}.src_a", Hex(p));
+                case 1: return ($"{pfx}.src_b", Hex(p));
+                case 2: return ($"{pfx}.active_counts", Hex(p));
+                case 4: return ($"{pfx}.back_offset_ms", F(p, " ms"));
+                default:
+                    if (rel >= 8) return ($"{pfx}.route[{(rel - 8) / 4}]+{(rel - 8) % 4}", Hex(p));
+                    break;
+            }
+        }
+
+        // Stereo spatializer (6252..6283).
+        if (off >= Spatial && off < Spatial + SpatialSize)
+        {
+            switch (off - Spatial)
+            {
+                case 0: return ("spatial.enabled", B(p));
+                case 1: return ("spatial.mode", Byte(p) == SpatialMode.Xtc ? "XTC" : "width");
+                case 2: return ("spatial.pair_mask", Hex(p));
+                case 4: return ("spatial.width_pct", F(p, "%"));
+                case 8: return ("spatial.bass_width_pct", F(p, "%"));
+                case 12: return ("spatial.shelf_hz", F(p, " Hz"));
+                case 16: return ("spatial.span_deg", F(p, "°"));
+                case 20: return ("spatial.atten_db", F(p, " dB"));
+                case 24: return ("spatial.mid_pct", F(p, "%"));
+                case 28: return ("spatial.trim_db", F(p, " dB"));
             }
         }
 
