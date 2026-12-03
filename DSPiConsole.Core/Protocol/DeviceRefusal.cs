@@ -3,14 +3,19 @@ using DSPiConsole.Core.Link;
 namespace DSPiConsole.Core.Protocol;
 
 /// <summary>
-/// A non-retryable Refused write outcome: a SET request that was rejected by
-/// firmware (with a <c>VC_ERR_*</c> status) or turned away at the protocol
-/// boundary. Lost links (<see cref="LinkStatus.NoDevice"/>) and device locks
+/// A non-retryable write failure outcome: either a <b>Refused write</b> (a SET
+/// request rejected by firmware with a <c>VC_ERR_*</c> status or turned away at
+/// the protocol boundary) or a <b>Transport error</b> (a USB or network link
+/// failure where no firmware status was returned). Lost links
+/// (<see cref="LinkStatus.NoDevice"/>) and device locks
 /// (<see cref="LinkStatus.Locked"/>) have their own notices and are excluded.
 /// </summary>
 public readonly record struct VendorRefusal(VendorCommand Command, ushort Value, LinkStatus Status)
 {
     public bool IsReportable => Status is not (LinkStatus.Ok or LinkStatus.NoDevice or LinkStatus.Locked);
+
+    public bool IsTransportError => Status is LinkStatus.Timeout or LinkStatus.CrcError
+        or LinkStatus.FrameError or LinkStatus.BadFrame or LinkStatus.Error;
 
     public string CommandName =>
         VendorCommandRegistry.Info(Command) is { } info
@@ -39,11 +44,13 @@ public readonly record struct VendorRefusal(VendorCommand Command, ushort Value,
         LinkStatus.Timeout => "device did not respond",
         LinkStatus.CrcError => "checksum mismatch",
         LinkStatus.FrameError or LinkStatus.BadFrame => "malformed frame",
-        LinkStatus.Error => "device refused the request",
+        LinkStatus.Error => "transfer error",
         _ => $"status 0x{(byte)Status:X2}",
     };
 
-    public string Message => $"Device refused a change: {Reason}";
+    public string Message => IsTransportError
+        ? $"Transport error: {Reason}"
+        : $"Device refused a change: {Reason}";
 
     public string Detail => $"{CommandName} (wValue {Value}): {Reason}";
 }

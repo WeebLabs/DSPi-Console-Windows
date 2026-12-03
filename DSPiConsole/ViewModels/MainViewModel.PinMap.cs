@@ -140,163 +140,149 @@ public partial class MainViewModel
             PinMap.Snapshot.Claims, PinNamingOpts, PinFunction.I2sRx, 0, needed);
     }
 
-    private void ReportPinSubstitutions()
-    {
-        if (_device.PinMapTransport.ControlIn(VC.SYS.PIN_STATE, 0, PinStateReply.WireSize, out var data) != LinkStatus.Ok)
-            return;
-        var state = PinStateReply.Decode(data);
-        if (state == null) return;
-        if (PinOwnership.FormatSubstitutedNotice(state) is { } msg)
+    public PinIOConfig CapturePinIOConfig() => BuildPinIOConfig(
+        getSlotType: s => (byte)GetOutputSlotType(s),
+        getOutputPin: pin => GetOutputPinValue(pin.Id),
+        getPdmEnabled: idx => idx >= 0 ? IsOutputEnabled(idx) : null,
+        inputSource: InputSourceSupported ? (int)ActiveInputSource : null,
+        bckPins: new[] { I2SBckPin, I2sBckPinSlave },
+        mckEnabled: MckEnabled,
+        mckPin: MckPin,
+        mckMultiplier: MckMultiplier,
+        clockPinMode: I2sClockPinMode,
+        clockMode: I2sClockMode,
+        getSpdifPin: i => SpdifRxPinAt(i),
+        spdifEnabled: true,
+        getSpdifCount: limit => limit,
+        i2sEnabled: true,
+        i2sChannels: I2sInputChannels,
+        getI2sRxPin: p => I2sRxPinAt(p),
+        i2sRate: I2sInputRateHz,
+        adatPin: AdatPin,
+        adatEnabled: AdatEnabled,
+        adatInPin: AdatInputPin,
+        adatInClockMode: AdatInputClockMode,
+        adatInEnabled: AdatInputEnabled);
+
+    public PinIOConfig TargetFromSnapshot(PresetSnapshot snap) => BuildPinIOConfig(
+        getSlotType: s => s < snap.OutputSlotTypes.Length ? snap.OutputSlotTypes[s] : (byte)0,
+        getOutputPin: pin => snap.OutputPins.TryGetValue(pin.Id, out var p) ? p : pin.DefaultPin,
+        getPdmEnabled: idx => idx >= 0 && snap.OutputEnabled.TryGetValue(idx, out var en) ? en : null,
+        inputSource: null, // Revert leaves the active input source untouched
+        bckPins: new[] { snap.I2SBckPin, snap.I2sBckPinSlave },
+        mckEnabled: snap.MckEnabled,
+        mckPin: snap.MckPin,
+        mckMultiplier: snap.MckMultiplier,
+        clockPinMode: snap.I2sClockPinMode,
+        clockMode: snap.I2sClockMode,
+        getSpdifPin: i => i == 0
+            ? snap.SpdifRxPin
+            : (i - 1 < snap.SpdifRxPinsExt.Length ? snap.SpdifRxPinsExt[i - 1] : (byte)0),
+        spdifEnabled: null,
+        getSpdifCount: limit =>
         {
-            _dispatcher.TryEnqueue(() =>
-                DeviceRefusalNotice.Post(new VendorRefusal(VC.SYS.PIN_STATE, 0, LinkStatus.VcPinInUse)));
-            System.Diagnostics.Debug.WriteLine(msg);
-        }
-    }
-
-    public PinIOConfig CapturePinIOConfig()
-    {
-        int slots = NumOutputSlots;
-        var slotTypes = new byte[slots];
-        for (int s = 0; s < slots; s++) slotTypes[s] = (byte)GetOutputSlotType(s);
-
-        var pinOutputs = HardwarePins.AllPinOutputs(Platform);
-        var outPins = new byte[pinOutputs.Count];
-        for (int i = 0; i < pinOutputs.Count; i++) outPins[i] = GetOutputPinValue(pinOutputs[i].Id);
-
-        int pdmMatrixIdx = ActiveOutputs.Count - 1;
-        bool? pdmOn = pdmMatrixIdx >= 0 ? IsOutputEnabled(pdmMatrixIdx) : null;
-
-        var c = new PinIOConfig
-        {
-            SlotTypes = slotTypes,
-            OutputPins = outPins,
-            PdmEnabled = pdmOn,
-            InputSource = InputSourceSupported ? (int)ActiveInputSource : null,
-        };
-
-        if (!Platform.StartsWith("STM32", StringComparison.Ordinal))
-        {
-            c.BckPins = new[] { I2SBckPin, I2sBckPinSlave };
-            c.MckEnabled = MckEnabled;
-            c.MckPin = MckPin;
-            c.MckMultiplier = MckMultiplier;
-        }
-        if (I2sClockPinModeSupported) c.ClockPinMode = I2sClockPinMode;
-        if (I2sClockModeSupported) c.ClockMode = I2sClockMode;
-
-        if (InputSourceSupported)
-        {
-            int limit = MultiSpdifSupported ? SpdifInputCount : 1;
-            var spdifPins = new byte[limit];
-            for (int i = 0; i < limit; i++) spdifPins[i] = SpdifRxPinAt(i);
-            c.SpdifPins = spdifPins;
-            c.SpdifEnabled = true;
-            if (MultiSpdifSupported) c.SpdifCount = limit;
-        }
-
-        if (InputI2sSupported)
-        {
-            int maxPairs = I2sMaxPairs;
-            var rxPins = new byte[maxPairs];
-            for (int p = 0; p < maxPairs; p++) rxPins[p] = I2sRxPinAt(p);
-            c.I2sEnabled = true;
-            c.I2sChannels = I2sInputChannels;
-            c.I2sRxPins = rxPins;
-            c.I2sRate = I2sInputRateHz;
-        }
-
-        if (AdatSupported)
-        {
-            c.AdatPin = AdatPin;
-            c.AdatEnabled = AdatEnabled;
-        }
-
-        if (AdatInputSupported)
-        {
-            c.AdatInPin = AdatInputPin;
-            c.AdatInClockMode = AdatInputClockMode;
-            c.AdatInEnabled = AdatInputEnabled;
-        }
-
-        return c;
-    }
-
-    public PinIOConfig TargetFromSnapshot(PresetSnapshot snap)
-    {
-        int slots = NumOutputSlots;
-        var slotTypes = new byte[slots];
-        for (int s = 0; s < slots; s++)
-            slotTypes[s] = s < snap.OutputSlotTypes.Length ? snap.OutputSlotTypes[s] : (byte)0;
-
-        var pinOutputs = HardwarePins.AllPinOutputs(Platform);
-        var outPins = new byte[pinOutputs.Count];
-        for (int i = 0; i < pinOutputs.Count; i++)
-            outPins[i] = snap.OutputPins.TryGetValue(pinOutputs[i].Id, out var p) ? p : pinOutputs[i].DefaultPin;
-
-        int pdmMatrixIdx = ActiveOutputs.Count - 1;
-        bool? pdmOn = pdmMatrixIdx >= 0 && snap.OutputEnabled.TryGetValue(pdmMatrixIdx, out var en) ? en : null;
-
-        var c = new PinIOConfig
-        {
-            SlotTypes = slotTypes,
-            OutputPins = outPins,
-            PdmEnabled = pdmOn,
-            InputSource = null, // Revert leaves the active input source untouched
-        };
-
-        if (!Platform.StartsWith("STM32", StringComparison.Ordinal))
-        {
-            c.BckPins = new[] { snap.I2SBckPin, snap.I2sBckPinSlave };
-            c.MckEnabled = snap.MckEnabled;
-            c.MckPin = snap.MckPin;
-            c.MckMultiplier = snap.MckMultiplier;
-        }
-        if (I2sClockPinModeSupported) c.ClockPinMode = snap.I2sClockPinMode;
-        if (I2sClockModeSupported) c.ClockMode = snap.I2sClockMode;
-
-        if (InputSourceSupported)
-        {
-            int limit = MultiSpdifSupported ? SpdifInputCount : 1;
-            var spdifPins = new byte[limit];
-            spdifPins[0] = snap.SpdifRxPin;
+            int count = 1;
             for (int i = 1; i < limit; i++)
-                spdifPins[i] = i - 1 < snap.SpdifRxPinsExt.Length ? snap.SpdifRxPinsExt[i - 1] : (byte)0;
-            c.SpdifPins = spdifPins;
-            if (MultiSpdifSupported)
             {
-                int count = 1;
-                for (int i = 1; i < limit; i++)
-                {
-                    if ((snap.SpdifEnabledExt & (1 << (i - 1))) != 0) count = i + 1;
-                }
-                c.SpdifCount = count;
+                if ((snap.SpdifEnabledExt & (1 << (i - 1))) != 0) count = i + 1;
             }
+            return count;
+        },
+        i2sEnabled: null,
+        i2sChannels: snap.I2sInputChannels,
+        getI2sRxPin: p => p == 0
+            ? snap.I2sRxPin
+            : (p - 1 < snap.I2sRxPinsExt.Length ? snap.I2sRxPinsExt[p - 1] : (byte)0),
+        i2sRate: snap.I2sInputRateHz,
+        adatPin: snap.AdatPin,
+        adatEnabled: snap.AdatEnabled,
+        adatInPin: snap.AdatInputPin,
+        adatInClockMode: snap.AdatInputClockMode,
+        adatInEnabled: snap.AdatInputEnabled);
+
+    private PinIOConfig BuildPinIOConfig(
+        Func<int, byte> getSlotType,
+        Func<HardwarePins.PinOutput, byte> getOutputPin,
+        Func<int, bool?> getPdmEnabled,
+        int? inputSource,
+        byte[] bckPins,
+        bool mckEnabled,
+        byte mckPin,
+        int mckMultiplier,
+        byte clockPinMode,
+        byte clockMode,
+        Func<int, byte> getSpdifPin,
+        bool? spdifEnabled,
+        Func<int, int?> getSpdifCount,
+        bool? i2sEnabled,
+        int i2sChannels,
+        Func<int, byte> getI2sRxPin,
+        uint i2sRate,
+        byte adatPin,
+        bool adatEnabled,
+        byte adatInPin,
+        byte adatInClockMode,
+        bool adatInEnabled)
+    {
+        int slots = NumOutputSlots;
+        var slotTypes = new byte[slots];
+        for (int s = 0; s < slots; s++) slotTypes[s] = getSlotType(s);
+
+        var pinOutputs = HardwarePins.AllPinOutputs(Platform);
+        var outPins = new byte[pinOutputs.Count];
+        for (int i = 0; i < pinOutputs.Count; i++) outPins[i] = getOutputPin(pinOutputs[i]);
+
+        int pdmMatrixIdx = ActiveOutputs.Count - 1;
+        var c = new PinIOConfig
+        {
+            SlotTypes = slotTypes,
+            OutputPins = outPins,
+            PdmEnabled = getPdmEnabled(pdmMatrixIdx),
+            InputSource = inputSource,
+        };
+
+        if (!Platform.StartsWith("STM32", StringComparison.Ordinal))
+        {
+            c.BckPins = bckPins;
+            c.MckEnabled = mckEnabled;
+            c.MckPin = mckPin;
+            c.MckMultiplier = mckMultiplier;
+        }
+        if (I2sClockPinModeSupported) c.ClockPinMode = clockPinMode;
+        if (I2sClockModeSupported) c.ClockMode = clockMode;
+
+        if (InputSourceSupported)
+        {
+            int limit = MultiSpdifSupported ? SpdifInputCount : 1;
+            var spdifPins = new byte[limit];
+            for (int i = 0; i < limit; i++) spdifPins[i] = getSpdifPin(i);
+            c.SpdifPins = spdifPins;
+            c.SpdifEnabled = spdifEnabled;
+            if (MultiSpdifSupported) c.SpdifCount = getSpdifCount(limit);
         }
 
         if (InputI2sSupported)
         {
             int maxPairs = I2sMaxPairs;
             var rxPins = new byte[maxPairs];
-            rxPins[0] = snap.I2sRxPin;
-            for (int p = 1; p < maxPairs; p++)
-                rxPins[p] = p - 1 < snap.I2sRxPinsExt.Length ? snap.I2sRxPinsExt[p - 1] : (byte)0;
-            c.I2sChannels = snap.I2sInputChannels;
+            for (int p = 0; p < maxPairs; p++) rxPins[p] = getI2sRxPin(p);
+            c.I2sEnabled = i2sEnabled;
+            c.I2sChannels = i2sChannels;
             c.I2sRxPins = rxPins;
-            c.I2sRate = snap.I2sInputRateHz;
+            c.I2sRate = i2sRate;
         }
 
         if (AdatSupported)
         {
-            c.AdatPin = snap.AdatPin;
-            c.AdatEnabled = snap.AdatEnabled;
+            c.AdatPin = adatPin;
+            c.AdatEnabled = adatEnabled;
         }
 
         if (AdatInputSupported)
         {
-            c.AdatInPin = snap.AdatInputPin;
-            c.AdatInClockMode = snap.AdatInputClockMode;
-            c.AdatInEnabled = snap.AdatInputEnabled;
+            c.AdatInPin = adatInPin;
+            c.AdatInClockMode = adatInClockMode;
+            c.AdatInEnabled = adatInEnabled;
         }
 
         return c;

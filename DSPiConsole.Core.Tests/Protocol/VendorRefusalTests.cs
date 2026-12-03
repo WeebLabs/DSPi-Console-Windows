@@ -6,8 +6,12 @@ using FakeTransport = DSPiConsole.Core.Tests.Transport.DspDeviceTransportTests.F
 namespace DSPiConsole.Core.Tests.Protocol;
 
 /// <summary>
-/// Refused write classification, notice posting, and reason formatting.
+/// Refused write and Transport error classification, notice posting, and reason formatting.
 /// </summary>
+[CollectionDefinition("DeviceRefusalNotice", DisableParallelization = true)]
+public sealed class DeviceRefusalNoticeCollection { }
+
+[Collection("DeviceRefusalNotice")]
 public sealed class VendorRefusalTests
 {
     [Fact]
@@ -44,6 +48,50 @@ public sealed class VendorRefusalTests
         Assert.Contains("ROUTE.OUTPUT_ENABLE", refusal.Detail);
         Assert.Contains("3", refusal.Detail);
         Assert.Contains("not allowed in the current state", refusal.Detail);
+    }
+
+    [Theory]
+    [InlineData(LinkStatus.VcUnknown)]
+    [InlineData(LinkStatus.VcDirection)]
+    [InlineData(LinkStatus.VcLength)]
+    [InlineData(LinkStatus.VcAddress)]
+    [InlineData(LinkStatus.VcValue)]
+    [InlineData(LinkStatus.VcUnsupported)]
+    [InlineData(LinkStatus.VcBlocked)]
+    [InlineData(LinkStatus.VcBusy)]
+    [InlineData(LinkStatus.VcState)]
+    [InlineData(LinkStatus.VcPinInvalid)]
+    [InlineData(LinkStatus.VcPinInUse)]
+    [InlineData(LinkStatus.Denied)]
+    [InlineData(LinkStatus.Unsupported)]
+    [InlineData(LinkStatus.TooLarge)]
+    [InlineData(LinkStatus.Oversize)]
+    [InlineData(LinkStatus.RateLimited)]
+    [InlineData(LinkStatus.Busy)]
+    [InlineData(LinkStatus.BulkLocked)]
+    [InlineData(LinkStatus.Blocked)]
+    public void RefusedWriteStatusesAreNotTransportErrorsAndUseRefusedMessage(LinkStatus status)
+    {
+        var refusal = new VendorRefusal(VC.ROUTE.OUTPUT_ENABLE, 1, status);
+        Assert.True(refusal.IsReportable);
+        Assert.False(refusal.IsTransportError);
+        Assert.StartsWith("Device refused a change: ", refusal.Message);
+    }
+
+    [Theory]
+    [InlineData(LinkStatus.Timeout)]
+    [InlineData(LinkStatus.CrcError)]
+    [InlineData(LinkStatus.FrameError)]
+    [InlineData(LinkStatus.BadFrame)]
+    [InlineData(LinkStatus.Error)]
+    public void TransportErrorStatusesAreDistinguishedFromRefusedWrites(LinkStatus status)
+    {
+        var refusal = new VendorRefusal(VC.ROUTE.OUTPUT_ENABLE, 1, status);
+        Assert.True(refusal.IsReportable);
+        Assert.True(refusal.IsTransportError);
+        Assert.StartsWith("Transport error: ", refusal.Message);
+        Assert.DoesNotContain("Device refused", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("refused", refusal.Reason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -242,11 +242,4 @@ public static class PinOwnership
         PinFunction.ControlSurface => "control surfaces",
         _ => $"function {(byte)fn}",
     };
-
-    public static string? FormatSubstitutedNotice(PinStateReply state)
-    {
-        var fns = state.SubstitutedFunctions;
-        if (fns.Count == 0) return null;
-        return "Pins changed on load: " + string.Join(", ", fns.Select(FunctionTitle));
-    }
 }

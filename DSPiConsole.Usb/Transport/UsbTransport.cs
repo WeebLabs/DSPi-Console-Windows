@@ -192,7 +192,7 @@ public sealed class UsbTransport : IDspTransport
         }
         if (transferred <= 0)
         {
-            // Fallback for Legacy 1.1.6 devices so they can still be opened and identified.
+            // Fallback for Legacy devices so they can still be opened and identified.
             try
             {
                 const byte legacyGetSerial = 0x7E;

@@ -57,13 +57,19 @@ public partial class MainViewModel
         CheckDirty();
     }
 
-    public void SendSpatialWidthLive(float pct) => DeviceWrite(() => _device.SetSpatialWidth(Math.Clamp(pct, SpatialLimits.WidthMinPct, SpatialLimits.WidthMaxPct)));
-    public void SendSpatialBassWidthLive(float pct) => DeviceWrite(() => _device.SetSpatialBassWidth(Math.Clamp(pct, SpatialLimits.BassWidthMinPct, SpatialLimits.BassWidthMaxPct)));
-    public void SendSpatialShelfLive(float hz) => DeviceWrite(() => _device.SetSpatialShelf(Math.Clamp(hz, SpatialLimits.ShelfMinHz, SpatialLimits.ShelfMaxHz)));
-    public void SendSpatialSpanLive(float deg) => DeviceWrite(() => _device.SetSpatialSpan(Math.Clamp(deg, SpatialLimits.SpanMinDeg, SpatialLimits.SpanMaxDeg)));
-    public void SendSpatialAttenLive(float db) => DeviceWrite(() => _device.SetSpatialAtten(Math.Clamp(db, SpatialLimits.AttenMinDb, SpatialLimits.AttenMaxDb)));
-    public void SendSpatialMidLive(float pct) => DeviceWrite(() => _device.SetSpatialMid(Math.Clamp(pct, SpatialLimits.MidMinPct, SpatialLimits.MidMaxPct)));
-    public void SendSpatialTrimLive(float db) => DeviceWrite(() => _device.SetSpatialTrim(Math.Clamp(db, SpatialLimits.TrimMinDb, SpatialLimits.TrimMaxDb)));
+    private void SendSpatialLive(float value, float min, float max, Func<float, bool> send) =>
+        DeviceWrite(() => send(Math.Clamp(value, min, max)));
+
+    private void PushSpatialClamped(float value, float min, float max, Func<float, bool> send) =>
+        PushSpatial(() => send(Math.Clamp(value, min, max)));
+
+    public void SendSpatialWidthLive(float pct) => SendSpatialLive(pct, SpatialLimits.WidthMinPct, SpatialLimits.WidthMaxPct, _device.SetSpatialWidth);
+    public void SendSpatialBassWidthLive(float pct) => SendSpatialLive(pct, SpatialLimits.BassWidthMinPct, SpatialLimits.BassWidthMaxPct, _device.SetSpatialBassWidth);
+    public void SendSpatialShelfLive(float hz) => SendSpatialLive(hz, SpatialLimits.ShelfMinHz, SpatialLimits.ShelfMaxHz, _device.SetSpatialShelf);
+    public void SendSpatialSpanLive(float deg) => SendSpatialLive(deg, SpatialLimits.SpanMinDeg, SpatialLimits.SpanMaxDeg, _device.SetSpatialSpan);
+    public void SendSpatialAttenLive(float db) => SendSpatialLive(db, SpatialLimits.AttenMinDb, SpatialLimits.AttenMaxDb, _device.SetSpatialAtten);
+    public void SendSpatialMidLive(float pct) => SendSpatialLive(pct, SpatialLimits.MidMinPct, SpatialLimits.MidMaxPct, _device.SetSpatialMid);
+    public void SendSpatialTrimLive(float db) => SendSpatialLive(db, SpatialLimits.TrimMinDb, SpatialLimits.TrimMaxDb, _device.SetSpatialTrim);
 
     partial void OnSpatialEnabledChanged(bool value) => PushSpatial(() => _device.SetSpatialEnabled(value));
     partial void OnSpatialModeChanged(int value) => PushSpatial(() => _device.SetSpatialMode((byte)Math.Clamp(value, 0, 1)));
@@ -75,25 +81,25 @@ public partial class MainViewModel
     }
 
     partial void OnSpatialWidthPctChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialWidth(Math.Clamp(value, SpatialLimits.WidthMinPct, SpatialLimits.WidthMaxPct)));
+        PushSpatialClamped(value, SpatialLimits.WidthMinPct, SpatialLimits.WidthMaxPct, _device.SetSpatialWidth);
 
     partial void OnSpatialBassWidthPctChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialBassWidth(Math.Clamp(value, SpatialLimits.BassWidthMinPct, SpatialLimits.BassWidthMaxPct)));
+        PushSpatialClamped(value, SpatialLimits.BassWidthMinPct, SpatialLimits.BassWidthMaxPct, _device.SetSpatialBassWidth);
 
     partial void OnSpatialShelfHzChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialShelf(Math.Clamp(value, SpatialLimits.ShelfMinHz, SpatialLimits.ShelfMaxHz)));
+        PushSpatialClamped(value, SpatialLimits.ShelfMinHz, SpatialLimits.ShelfMaxHz, _device.SetSpatialShelf);
 
     partial void OnSpatialSpanDegChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialSpan(Math.Clamp(value, SpatialLimits.SpanMinDeg, SpatialLimits.SpanMaxDeg)));
+        PushSpatialClamped(value, SpatialLimits.SpanMinDeg, SpatialLimits.SpanMaxDeg, _device.SetSpatialSpan);
 
     partial void OnSpatialAttenDbChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialAtten(Math.Clamp(value, SpatialLimits.AttenMinDb, SpatialLimits.AttenMaxDb)));
+        PushSpatialClamped(value, SpatialLimits.AttenMinDb, SpatialLimits.AttenMaxDb, _device.SetSpatialAtten);
 
     partial void OnSpatialMidPctChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialMid(Math.Clamp(value, SpatialLimits.MidMinPct, SpatialLimits.MidMaxPct)));
+        PushSpatialClamped(value, SpatialLimits.MidMinPct, SpatialLimits.MidMaxPct, _device.SetSpatialMid);
 
     partial void OnSpatialTrimDbChanged(float value) =>
-        PushSpatial(() => _device.SetSpatialTrim(Math.Clamp(value, SpatialLimits.TrimMinDb, SpatialLimits.TrimMaxDb)));
+        PushSpatialClamped(value, SpatialLimits.TrimMinDb, SpatialLimits.TrimMaxDb, _device.SetSpatialTrim);
 
     public void SetSpatialPair(int pair, bool enabled)
     {
