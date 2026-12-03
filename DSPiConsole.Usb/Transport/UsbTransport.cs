@@ -26,18 +26,7 @@ internal sealed class LibUsbControlChannel : IUsbControlChannel
 
     public LibUsbControlChannel(IUsbDevice device) => _device = device;
 
-    [DllImport("libusb-1.0", CallingConvention = CallingConvention.Cdecl)]
-    private static extern unsafe int libusb_control_transfer(
-        DeviceHandle devHandle,
-        byte bmRequestType,
-        byte bRequest,
-        ushort wValue,
-        ushort wIndex,
-        byte* data,
-        ushort wLength,
-        uint timeout);
-
-    public unsafe (int Transferred, Error? Error) ControlTransfer(
+    public (int Transferred, Error? Error) ControlTransfer(
         byte requestType,
         byte request,
         ushort value,
@@ -46,23 +35,6 @@ internal sealed class LibUsbControlChannel : IUsbControlChannel
         int length,
         uint timeoutMs)
     {
-        if (_device is UsbDevice ud && !ud.DeviceHandle.IsInvalid)
-        {
-            fixed (byte* ptr = buffer)
-            {
-                int rc = libusb_control_transfer(
-                    ud.DeviceHandle,
-                    requestType,
-                    request,
-                    value,
-                    index,
-                    ptr,
-                    (ushort)length,
-                    timeoutMs);
-                return rc < 0 ? (rc, (Error)rc) : (rc, null);
-            }
-        }
-
         var setupPacket = new UsbSetupPacket(requestType, request, value, index, length);
         int transferred = _device.ControlTransfer(setupPacket, buffer, 0, length);
         return transferred < 0 ? (transferred, (Error)transferred) : (transferred, null);
@@ -793,9 +765,10 @@ public sealed class UsbTransport : IDspTransport
         {
             return Fail(ex.ErrorCode);
         }
-        catch
+        catch (Exception ex)
         {
             // Never fake a STALL on an unknown transport exception.
+            LinkLog.Write($"usb: control transfer exception: {ex.GetType().Name}: {ex.Message}");
             return LinkStatus.Timeout;
         }
     }
