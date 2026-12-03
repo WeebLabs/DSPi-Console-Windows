@@ -476,6 +476,12 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>NOTIFY_EVT_DEVICE_NAME (0x10), after a board rename lands.</summary>
     public event EventHandler<DeviceNameNotification>? DeviceNameNotified;
 
+    /// <summary>NOTIFY_EVT_PIN_MAP_CHANGED (0x11), carrying the new pin generation.</summary>
+    public event EventHandler<uint>? PinMapChangedNotified;
+
+    /// <summary>Exposes the underlying transport for <see cref="PinMapStore"/>.</summary>
+    public IPinMapTransport PinMapTransport => _transport;
+
     /// <summary>NOTIFY_EVT_RTA_CONFIG (0x0D), each time the device applies an
     /// analyser configuration from any host.</summary>
     public event EventHandler<RtaConfigNotification>? RtaConfigNotified;
@@ -1839,6 +1845,11 @@ public partial class DspDevice : ObservableObject, IDisposable
                 if (len < 8 + DeviceNameText.FieldLength) return;
                 DeviceNameNotified?.Invoke(this, new DeviceNameNotification(
                     DeviceNameText.Decode(buf.AsSpan(8, DeviceNameText.FieldLength)), (ParamSource)buf[5], origin));
+                break;
+
+            case 0x11: // PIN_MAP_CHANGED: [ver, evt, flags, seq, gen(u32 LE)]
+                if (len < 8) return;
+                PinMapChangedNotified?.Invoke(this, BitConverter.ToUInt32(buf, 4));
                 break;
 
             case 0x07: // SIGGEN_STATE

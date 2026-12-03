@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using DSPiConsole.Core.Models;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -165,16 +166,43 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
         BodyPanel.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         if (!connected) return;
 
-        var rows = HardwarePins.ActiveAssignments(Vm);
-        var claims = rows.ToDictionary(r => r.Pin);
-        int total = HardwarePins.ValidPins.Length;
-        int free = total - rows.Count;
+        List<PinAssignment> rows;
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            rows = new List<PinAssignment>();
+            foreach (byte pin in HardwarePins.ValidPins)
+            {
+                foreach (var claim in Vm.PinClaimsForDisplay(pin))
+                {
+                    rows.Add(new PinAssignment(
+                        pin,
+                        claim.Name,
+                        claim.Role,
+                        HardwarePins.PageForFunction(claim.Function, Vm, claim.Index),
+                        claim.IsHeld));
+                }
+            }
+        }
+        else
+        {
+            rows = HardwarePins.ActiveAssignments(Vm).ToList();
+        }
 
-        UsageText.Text = $"{rows.Count} of {total} GPIOs in use";
+        var heldRows = rows.Where(r => r.IsHeld).ToList();
+        var heldClaims = new Dictionary<byte, PinAssignment>();
+        foreach (var r in heldRows) heldClaims.TryAdd(r.Pin, r);
+        var storedClaims = new Dictionary<byte, PinAssignment>();
+        foreach (var r in rows.Where(r => !r.IsHeld)) storedClaims.TryAdd(r.Pin, r);
+
+        int total = HardwarePins.ValidPins.Length;
+        int heldPinCount = heldClaims.Count;
+        int free = total - heldPinCount;
+
+        UsageText.Text = $"{heldPinCount} of {total} GPIOs in use";
         FreeText.Text = free == 0 ? "none free" : $"{free} free";
 
-        BuildMap(claims);
-        BuildLegend(rows);
+        BuildMap(heldClaims, storedClaims);
+        BuildLegend(heldRows);
         BuildGroups(rows);
         EmptyHint.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -183,7 +211,9 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
 
     /// <summary>Every valid GPIO in pin order, tinted by what holds it and muted
     /// where free, so occupancy reads as colour rather than by parsing numbers.</summary>
-    private void BuildMap(IReadOnlyDictionary<byte, PinAssignment> claims)
+    private void BuildMap(
+        IReadOnlyDictionary<byte, PinAssignment> heldClaims,
+        IReadOnlyDictionary<byte, PinAssignment> storedClaims)
     {
         MapGrid.Children.Clear();
         MapGrid.ColumnDefinitions.Clear();
@@ -202,8 +232,9 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
         for (int i = 0; i < pins.Length; i++)
         {
             byte pin = pins[i];
-            claims.TryGetValue(pin, out var claim);
-            bool held = claims.ContainsKey(pin);
+            bool held = heldClaims.TryGetValue(pin, out var claim);
+            bool stored = !held && storedClaims.TryGetValue(pin, out claim);
+
             var chip = new Border
             {
                 CornerRadius = new CornerRadius(5),
@@ -211,6 +242,8 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
                 Background = new SolidColorBrush(held
                     ? RoleTint(claim.Role)
                     : Color.FromArgb(0x20, 0x88, 0x88, 0x88)),
+                BorderBrush = stored ? new SolidColorBrush(RoleTint(claim.Role)) : null,
+                BorderThickness = stored ? new Thickness(1) : new Thickness(0),
                 Child = new TextBlock
                 {
                     Text = pin.ToString(),
@@ -223,8 +256,12 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
                         : SecondaryBrush,
                 },
             };
-            ToolTipService.SetToolTip(chip, held ? $"GPIO {pin} — {claim.Label}" : $"GPIO {pin} — available");
-            if (held) MakeClickable(chip, claim);
+            ToolTipService.SetToolTip(chip, held
+                ? $"GPIO {pin} — {claim.Label}"
+                : stored
+                    ? $"GPIO {pin} — {claim.Label} (stored, available)"
+                    : $"GPIO {pin} — available");
+            if (held || stored) MakeClickable(chip, claim);
             Grid.SetColumn(chip, i % MapColumns);
             Grid.SetRow(chip, i / MapColumns);
             MapGrid.Children.Add(chip);
@@ -344,7 +381,11 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(0, 3, 0, 4),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(RoleTint(row.Role)),
+            Background = row.IsHeld
+                ? new SolidColorBrush(RoleTint(row.Role))
+                : new SolidColorBrush(Color.FromArgb(0x20, 0x88, 0x88, 0x88)),
+            BorderBrush = row.IsHeld ? null : new SolidColorBrush(RoleTint(row.Role)),
+            BorderThickness = row.IsHeld ? new Thickness(0) : new Thickness(1),
             Child = new TextBlock
             {
                 Text = $"GP{row.Pin}",
@@ -352,18 +393,20 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
                 FontFamily = MonoFont,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Foreground = new SolidColorBrush(Colors.White),
+                Foreground = row.IsHeld ? new SolidColorBrush(Colors.White) : SecondaryBrush,
             },
         });
+        string displayText = row.IsHeld ? row.Label : $"{row.Label} (stored)";
         var label = new TextBlock
         {
-            Text = row.Label,
+            Text = displayText,
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxWidth = BreakdownLabelMaxWidth,
+            Foreground = row.IsHeld ? null : SecondaryBrush,
         };
-        ToolTipService.SetToolTip(label, row.Label);
+        ToolTipService.SetToolTip(label, row.IsHeld ? row.Label : $"{row.Label} — stored pin (function off)");
         panel.Children.Add(label);
         MakeClickable(panel, row);
         return panel;

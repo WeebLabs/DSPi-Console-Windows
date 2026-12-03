@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
@@ -137,6 +138,23 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     private void RefreshConflicts()
     {
         if (Vm == null) return;
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            int enabledCount = Vm.MultiSpdifSupported ? Vm.SpdifEnabledCount : 1;
+            for (int idx = 0; idx < _pinCombos.Length; idx++)
+            {
+                byte currentPin = Vm.SpdifRxPinAt(idx);
+                var choices = Vm.BuildPinChoices(
+                    PinAvailKey.SpdifRx(idx),
+                    idx < enabledCount ? PinPickerMode.Claim : PinPickerMode.Store,
+                    PinFunction.SpdifRx,
+                    index: idx,
+                    current: currentPin);
+                HardwarePins.SyncPinCombo(_pinCombos[idx], choices, currentPin, ref _suppress);
+            }
+            return;
+        }
 
         _suppress = true;
         try

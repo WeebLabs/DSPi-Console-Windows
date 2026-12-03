@@ -897,7 +897,8 @@ public static class PresetFileService
         // marshal their own change notifications, and the Hardware settings
         // page calls them from a background task for exactly this reason:
         // running the block on the UI thread would freeze the window.
-        await Task.Run(() => ApplyIoPins(vm, io, rejections));
+        var current = vm.CapturePinIOConfig();
+        await Task.Run(() => ApplyIoPins(vm, current, io, rejections));
         report.Skipped.AddRange(rejections);
 
         if (io.DacHwMute is { } dm)
@@ -921,112 +922,80 @@ public static class PresetFileService
     }
 
     /// <summary>
-    /// The GPIO, clocking and input-wiring writes. Synchronous and blocking —
-    /// call it from a background task. Refusals are collected rather than
-    /// thrown: the setters answer with a <see cref="PinConfigResult"/>.
+    /// Applies the GPIO, clocking, and input-wiring block via 4-phase
+    /// conflict-free <see cref="PinIOApply"/>.
     /// </summary>
-    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, List<string> rejections)
+    private static void ApplyIoPins(MainViewModel vm, PinIOConfig current, PresetIoBlock io, List<string> rejections)
     {
-        // The pin setters answer with a PinConfigResult rather than throwing —
-        // a GPIO that is already in use, or invalid on this board, is refused
-        // silently. Name the refusals so a half-applied wiring change is
-        // visible instead of being discovered later as no audio.
-        void Try(string what, Func<byte> set)
+        var target = new PinIOConfig();
+
+        int slots = Math.Min(io.OutputSlotTypes.Length, vm.NumOutputSlots);
+        var slotTypes = new byte[vm.NumOutputSlots];
+        for (int s = 0; s < vm.NumOutputSlots; s++)
+            slotTypes[s] = s < slots ? io.OutputSlotTypes[s] : (byte)vm.GetOutputSlotType(s);
+        target.SlotTypes = slotTypes;
+
+        var pinOutputs = HardwarePins.AllPinOutputs(vm.Platform);
+        var outPins = new byte[pinOutputs.Count];
+        for (int i = 0; i < pinOutputs.Count; i++)
         {
-            byte status = set();
-            if (status == PinConfigResult.Success) return;
-            rejections.Add($"{what} rejected by the device ({DescribePinResult(status)})");
+            int id = pinOutputs[i].Id;
+            outPins[i] = id >= 0 && id < io.OutputPins.Length ? io.OutputPins[id] : vm.GetOutputPinValue(id);
         }
+        target.OutputPins = outPins;
 
-        // Slot types before pins: a slot switching to I2S changes what its pin
-        // assignment means, and the VM regenerates auto channel names from it.
-        for (int slot = 0; slot < Math.Min(io.OutputSlotTypes.Length, vm.NumOutputSlots); slot++)
+        if (!vm.Platform.StartsWith("STM32", StringComparison.Ordinal))
         {
-            int s = slot;
-            Try($"Output {s + 1} type", () => vm.SetOutputSlotType(s, (OutputSlotType)io.OutputSlotTypes[s]));
+            target.BckPins = new[] { io.I2sBckPin, io.I2sBckPinSlave };
+            target.MckEnabled = io.MckEnabled;
+            target.MckPin = io.MckPin;
+            target.MckMultiplier = io.MckMultiplier;
         }
+        if (vm.I2sClockPinModeSupported) target.ClockPinMode = io.I2sClockPinMode;
+        if (vm.I2sClockModeSupported) target.ClockMode = io.I2sClockMode;
 
-        // Only the pin outputs this board actually has: the ids are contiguous
-        // but PDM sits at a different one per platform (2 on RP2040, 4 on
-        // RP2350), and writing an id the board lacks just earns InvalidOutput.
-        foreach (var pinOutput in HardwarePins.AllPinOutputs(vm.Platform))
+        if (vm.InputSourceSupported)
         {
-            if (pinOutput.Id < 0 || pinOutput.Id >= io.OutputPins.Length) continue;
-            byte want = io.OutputPins[pinOutput.Id];
-            if (vm.GetOutputPinValue(pinOutput.Id) == want) continue;
+            int limit = vm.MultiSpdifSupported ? vm.SpdifInputCount : 1;
+            var spdifPins = new byte[limit];
+            for (int i = 0; i < limit; i++)
+                spdifPins[i] = i < io.SpdifRxPinCount ? io.SpdifRxPinAt(i) : vm.SpdifRxPinAt(i);
+            target.SpdifPins = spdifPins;
 
-            byte status = vm.SetOutputPinValue(pinOutput.Id, want);
-
-            // The firmware refuses to move the PDM pin while PDM is enabled.
-            // Cycle it the way the Hardware settings page does, then restore
-            // whatever enable state the output is supposed to be in.
-            if (status == PinConfigResult.OutputActive && pinOutput.SlotIndex < 0)
+            if (vm.MultiSpdifSupported)
             {
-                int pdmIndex = vm.ActiveOutputs.Count - 1;
-                vm.Device.SetOutputEnable(pdmIndex, false);
-                status = vm.SetOutputPinValue(pinOutput.Id, want);
-                vm.Device.SetOutputEnable(pdmIndex, vm.IsOutputEnabled(pdmIndex));
+                int applied = Math.Min(io.SpdifRxPinCount, vm.SpdifInputCount);
+                int count = 1;
+                for (int i = 1; i < applied; i++)
+                {
+                    if ((io.SpdifEnabledExt & (1 << (i - 1))) != 0) count = i + 1;
+                }
+                target.SpdifCount = count;
+                int extraBits = io.SpdifEnabledExt >> Math.Max(applied - 1, 0);
+                if (extraBits != 0) rejections.Add("S/PDIF inputs beyond this firmware's count");
             }
-
-            if (status != PinConfigResult.Success)
-                rejections.Add($"{pinOutput.Name} GPIO rejected by the device ({DescribePinResult(status)})");
-        }
-
-        Try("I2S BCK pin", () => vm.SetI2SBckPin(io.I2sBckPin));
-        Try("MCK enable", () => vm.SetMckEnable(io.MckEnabled));
-        Try("MCK pin", () => vm.SetMckPin(io.MckPin));
-        Try("MCK multiplier", () => vm.SetMckMultiplier(io.MckMultiplier));
-
-        if (vm.I2sClockModeSupported)
-            vm.SetI2sClockMode(io.I2sClockMode);
-        if (vm.I2sClockPinModeSupported)
-        {
-            Try("I2S clock pin mode", () => vm.SetI2sClockPinMode(io.I2sClockPinMode));
-            Try("I2S slave BCK pin", () => vm.SetI2sBckPinSlave(io.I2sBckPinSlave));
-        }
-
-        // S/PDIF inputs: each input's pin lands before its enable, so an input
-        // being switched on is already pointed at the right GPIO.
-        if (io.SpdifRxPinCount > 0)
-            Try("S/PDIF RX pin", () => vm.SetSpdifRxPin(io.SpdifRxPinAt(0)));
-        if (vm.MultiSpdifSupported)
-        {
-            // A file may carry fewer inputs than the device has (written before
-            // the fourth input) or more than it has (written on newer firmware);
-            // apply only the overlap and report the rest as rejected.
-            int applied = Math.Min(io.SpdifRxPinCount, vm.SpdifInputCount);
-            for (int i = 1; i < applied; i++)
+            else if (io.SpdifEnabledExt != 0)
             {
-                int idx = i;
-                Try($"S/PDIF {idx + 1} RX pin", () => vm.SetSpdifRxPin(io.SpdifRxPinAt(idx), idx));
-                Try($"S/PDIF input {idx + 1}",
-                    () => vm.SetSpdifInputEnable(idx, (io.SpdifEnabledExt & (1 << (idx - 1))) != 0));
+                rejections.Add("Additional S/PDIF inputs (not supported by this firmware)");
             }
-            int extraBits = io.SpdifEnabledExt >> Math.Max(applied - 1, 0);
-            if (extraBits != 0)
-                rejections.Add("S/PDIF inputs beyond this firmware's count");
-        }
-        else if (io.SpdifEnabledExt != 0)
-        {
-            rejections.Add("Additional S/PDIF inputs (not supported by this firmware)");
         }
 
-        // I2S input: pins, then the channel count that decides how many pairs
-        // are live, then the master rate.
-        for (int pair = 0; pair < Math.Min(io.I2sRxPins.Length, vm.I2sMaxPairs); pair++)
+        if (vm.InputI2sSupported)
         {
-            int p = pair;
-            Try($"I2S serial data {p + 1} pin", () => vm.SetI2sRxPin(io.I2sRxPins[p], p));
+            int maxPairs = vm.I2sMaxPairs;
+            var rxPins = new byte[maxPairs];
+            for (int p = 0; p < maxPairs; p++)
+                rxPins[p] = p < io.I2sRxPins.Length ? io.I2sRxPins[p] : vm.I2sRxPinAt(p);
+            target.I2sRxPins = rxPins;
+            if (io.I2sInputChannels is 2 or 4 or 6 or 8)
+                target.I2sChannels = Math.Min(io.I2sInputChannels, vm.I2sMaxInputChannels);
+            target.I2sRate = io.I2sInputRateHz;
         }
-        if (io.I2sInputChannels is 2 or 4 or 6 or 8)
-            Try("I2S input channels",
-                () => vm.SetI2sInputChannels(Math.Min(io.I2sInputChannels, vm.I2sMaxInputChannels)));
-        vm.SetI2sInputRate(io.I2sInputRateHz);
 
         if (vm.AdatSupported)
         {
-            Try("ADAT output pin", () => vm.SetAdatPin(io.AdatPin));
-            Try("ADAT output enable", () => vm.SetAdatEnable(io.AdatEnabled));
+            target.AdatPin = io.AdatPin;
+            target.AdatEnabled = io.AdatEnabled;
         }
         else if (io.AdatEnabled)
         {
@@ -1036,23 +1005,16 @@ public static class PresetFileService
         if (vm.AdatInputSupported)
         {
             if (io.AdatInputPin != MainViewModel.AdatInputPinUnset)
-                Try("ADAT input pin", () => vm.SetAdatInputPin(io.AdatInputPin));
-            Try("ADAT input clock mode", () => vm.SetAdatInputClockMode(io.AdatInputClockMode));
-            Try("ADAT input enable", () => vm.SetAdatInputEnable(io.AdatInputEnabled));
+                target.AdatInPin = io.AdatInputPin;
+            target.AdatInClockMode = io.AdatInputClockMode;
+            target.AdatInEnabled = io.AdatInputEnabled;
         }
         else if (io.AdatInputEnabled)
         {
             rejections.Add("ADAT input (not supported by this device)");
         }
-    }
 
-    private static string DescribePinResult(byte status) => status switch
-    {
-        PinConfigResult.InvalidPin => "invalid pin",
-        PinConfigResult.PinInUse => "pin already in use",
-        PinConfigResult.InvalidOutput => "invalid output",
-        PinConfigResult.OutputActive => "output is active",
-        PinConfigResult.InvalidParam => "invalid value",
-        _ => $"status 0x{status:X2}",
-    };
+        var routine = vm.ApplyPinIO(current, target);
+        rejections.AddRange(routine.Problems);
+    }
 }

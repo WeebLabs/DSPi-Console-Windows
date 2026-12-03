@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Globalization;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
@@ -192,6 +193,17 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
     private void RefreshMckConflicts()
     {
         if (Vm == null) return;
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            var choices = Vm.BuildPinChoices(
+                PinAvailKey.Mck,
+                Vm.MckEnabled ? PinPickerMode.Claim : PinPickerMode.Store,
+                PinFunction.Mck,
+                current: Vm.MckPin);
+            HardwarePins.SyncPinCombo(MckPinCombo, choices, Vm.MckPin, ref _suppress);
+            return;
+        }
 
         _suppress = true;
         try

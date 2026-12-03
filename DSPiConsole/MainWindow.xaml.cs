@@ -4687,6 +4687,19 @@ public sealed partial class MainWindow : Window
         var target = (DSPiConsole.Usb.InputSource)raw;
         if (target == ViewModel.ActiveInputSource) return;
 
+        if (target == DSPiConsole.Usb.InputSource.I2s && ViewModel.PreCheckI2sInputSource() is { } conflict)
+        {
+            _isUpdatingSourceCombo = true;
+            try
+            {
+                int prevIdx = SourceItemIndexFor((byte)ViewModel.ActiveInputSource);
+                if (prevIdx >= 0) SourceComboBox.SelectedIndex = prevIdx;
+            }
+            finally { _isUpdatingSourceCombo = false; }
+            await ShowInfoDialog($"Cannot switch input to I²S: {conflict}");
+            return;
+        }
+
         await ViewModel.SetInputSourceAsync(target);
     }
 

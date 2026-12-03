@@ -664,6 +664,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         // Subscribe to device events
+        _device.PinMapChangedNotified += (_, gen) => PinMap.NotifyGeneration(gen);
         _device.PropertyChanged += (s, e) =>
         {
             if (e.PropertyName == nameof(DspDevice.IsConnected))
@@ -674,6 +675,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 // disconnect's clean-up (the analyser, the channel data) never
                 // ran and the full sync ran twice.
                 bool connected = _device.IsConnected;
+                PinMap.ResetForConnection(_device.PinMapTransport.Generation);
                 _dispatcher.TryEnqueue(() =>
                 {
                     IsDeviceConnected = connected;
@@ -2058,6 +2060,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // property is idempotent.
             NotifyHardwareConfigPropertiesChanged();
             BulkRefreshed?.Invoke(this, EventArgs.Empty);
+            RefreshPinMap(force: true);
 
             // When there are no unsaved user IO edits, the freshly-synced device
             // state IS the output-config baseline (RAM == flash). Advance it so a
@@ -4031,11 +4034,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _suppressUndoRecording = true;    // undo SETs must not re-record
         try
         {
-            await Task.Run(() =>
+            if (_savedSnapshot is { } snap)
             {
-                for (int i = log.Count - 1; i >= 0; i--)
-                    log[i](); // restore that edit's pre-change value
-            });
+                var current = CapturePinIOConfig();
+                var target = TargetFromSnapshot(snap);
+                await Task.Run(() => ApplyPinIO(current, target));
+            }
+            else
+            {
+                await Task.Run(() =>
+                {
+                    for (int i = log.Count - 1; i >= 0; i--)
+                        log[i](); // restore that edit's pre-change value
+                });
+            }
         }
         finally
         {

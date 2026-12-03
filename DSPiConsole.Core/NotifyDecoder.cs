@@ -126,6 +126,11 @@ public static class NotifyDecoder
                 string target = evt == 0x0F ? $"source={b[4]} " : "";
                 return $"{s} [{SourceName(b[5]),-8}] {what,-22} {target}{value}";
             }
+            case 0x11:
+            {
+                if (b.Length < 8) return $"{s} v2.PinMapChanged (short: {b.Length} bytes)";
+                return $"{s} v2.PinMapChanged               gen={BitConverter.ToUInt32(b, 4)}";
+            }
             default: return $"{s} v2?evt=0x{evt:X2}  {Hex(b.AsSpan(4))}";
         }
     }

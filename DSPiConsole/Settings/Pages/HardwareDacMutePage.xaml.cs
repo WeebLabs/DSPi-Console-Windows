@@ -213,6 +213,24 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     private void RebuildPinCombo(byte preserve)
     {
         if (Vm == null) return;
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            var raw = Vm.BuildPinChoices(
+                PinAvailKey.DacMute,
+                EnableToggle.IsOn ? PinPickerMode.Claim : PinPickerMode.Store,
+                PinFunction.DacMute,
+                current: preserve == DacHwMuteConfig.PinNone ? null : preserve);
+            var choices = new System.Collections.Generic.List<PinChoice>(raw.Count + 1)
+            {
+                new(DacHwMuteConfig.PinNone, true, null)
+            };
+            choices.AddRange(raw);
+            HardwarePins.SyncPinCombo(PinCombo, choices, preserve, ref _suppress,
+                p => p == DacHwMuteConfig.PinNone ? "No pin (disabled)" : $"GPIO {p}");
+            return;
+        }
+
         var owners = HardwarePins.BuildOwnerMap(Vm, excludeDacMuteSelf: true);
 
         _suppress = true;
