@@ -116,6 +116,15 @@ public static class NotifyDecoder
                 if (b.Length < 17) return $"{s} v2.RtaConfig (short: {b.Length} bytes)";
                 return $"{s} [{SourceName(b[16]),-8}] v2.RtaConfig          {Hex(b.AsSpan(4, 12))}";
             }
+            case 0x0E:
+            {
+                // 8 bytes: [ver, evt, flags, seq, format, data_type, muted, bs_flags].
+                if (b.Length < 8) return $"{s} v2.SpdifFormat (short: {b.Length} bytes)";
+                string[] formats = { "PCM", "AC-3", "DTS", "OTHER" };
+                string format = b[4] < formats.Length ? formats[b[4]] : $"format={b[4]}";
+                string dataType = b[5] == 0xFF ? "-" : b[5].ToString(CultureInfo.InvariantCulture);
+                return $"{s} v2.SpdifFormat                {format} type={dataType} muted={b[6]} flags=0x{b[7]:X2}";
+            }
             case 0x0F:
             case 0x10:
             {
@@ -380,6 +389,26 @@ public static class NotifyDecoder
                 case 20: return ("spatial.atten_db", F(p, " dB"));
                 case 24: return ("spatial.mid_pct", F(p, "%"));
                 case 28: return ("spatial.trim_db", F(p, " dB"));
+            }
+        }
+
+        if (off >= BitstreamDecodeWire.BulkDecodeOffset &&
+            off < BitstreamDecodeWire.BulkDecodeOffset + BitstreamDecodeWire.WireDecodeParamsSize)
+        {
+            int raw = Byte(p);
+            switch (off - BitstreamDecodeWire.BulkDecodeOffset)
+            {
+                case 0: return ("decode.enabled_p1", raw == 0 ? "0 (absent)" : (raw == 2 ? "on" : "off"));
+                case 1:
+                {
+                    string[] names = { "absent", "off", "full", "half" };
+                    return ("decode.drc_mode_p1", raw < names.Length ? names[raw] : raw.ToString(CultureInfo.InvariantCulture));
+                }
+                case 2:
+                {
+                    string[] names = { "absent", "ignore", "apply" };
+                    return ("decode.dialnorm_mode_p1", raw < names.Length ? names[raw] : raw.ToString(CultureInfo.InvariantCulture));
+                }
             }
         }
 

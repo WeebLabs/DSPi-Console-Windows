@@ -261,6 +261,8 @@ public record DSPiDeviceInfo(string Serial, string DevicePath)
     public string? RemoteName { get; init; }
 }
 
+public sealed record SpdifFormatNotification(byte Format, byte DataType, bool Muted, byte Flags);
+
 /// <summary>How a device in the list is reached.</summary>
 public enum DeviceLinkKind
 {
@@ -472,6 +474,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>NOTIFY_EVT_INPUT_SOURCE_NAME (0x0F), one per renamed source
     /// after the device's flash write.</summary>
     public event EventHandler<InputSourceNameNotification>? InputSourceNameNotified;
+
+    /// <summary>NOTIFY_EVT_SPDIF_FORMAT (0x0E): S/PDIF bitstream format, mute,
+    /// or decode state changed.</summary>
+    public event EventHandler<SpdifFormatNotification>? SpdifFormatNotified;
 
     /// <summary>NOTIFY_EVT_DEVICE_NAME (0x10), after a board rename lands.</summary>
     public event EventHandler<DeviceNameNotification>? DeviceNameNotified;
@@ -1829,6 +1835,11 @@ public partial class DspDevice : ObservableObject, IDisposable
                 RtaConfigNotified?.Invoke(this, new RtaConfigNotification(buf.AsSpan(4, 12).ToArray(), (ParamSource)buf[16], origin));
                 break;
 
+            case BitstreamDecodeWire.NotifyEvtSpdifFormat: // SPDIF_FORMAT: [ver, evt, flags, seq, format, data_type, muted, bs_flags]
+                if (len < 8) return;
+                SpdifFormatNotified?.Invoke(this, new SpdifFormatNotification(buf[4], buf[5], buf[6] != 0, buf[7]));
+                break;
+
             case 0x0F: // INPUT_SOURCE_NAME: [ver, evt, flags, seq, source, src, 0, 0, name[32]]
                 if (len < 8 + DeviceNameText.FieldLength) return;
                 InputSourceNameNotified?.Invoke(this, new InputSourceNameNotification(
@@ -1946,43 +1957,64 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     public const int MaxSpdifInputs = 4;
 
-    public (byte count, byte enableMask, byte[] pins)? GetSpdifInputConfig()
+    public (byte limit, bool enabled, byte count, byte[] pins)? GetSpdifInputConfig()
     {
         var r = ControlTransferIn(VC.INPUT.SPDIF_RX_CONFIG, 0, 3 + MaxSpdifInputs);
         if (r == null || r.Length < 4) return null;
-        int count = Math.Min(r[0], r.Length - 3);
-        var pins = new byte[count];
-        Array.Copy(r, 3, pins, 0, count);
-        byte enableMask = 1;
-        if (r[1] != 0)
-        {
-            for (int i = 1; i < Math.Min((int)r[2], count); i++)
-                enableMask |= (byte)(1 << i);
-        }
-        return (r[0], enableMask, pins);
+        byte limit = (byte)Math.Clamp(Math.Min(r[0], r.Length - 3), 1, MaxSpdifInputs);
+        bool enabled = r[1] != 0;
+        byte count = (byte)Math.Clamp((int)r[2], 1, (int)limit);
+        var pins = new byte[limit];
+        Array.Copy(r, 3, pins, 0, limit);
+        return (limit, enabled, count, pins);
     }
 
-    public byte SetSpdifInputEnable(int index, bool enable)
+    public bool? GetSpdifRxEnable()
     {
-        if (index <= 0) return PinConfigResult.InvalidOutput;
-        var countBytes = ControlTransferIn(VC.INPUT.SPDIF_RX_COUNT, 0, 1);
-        byte currentCount = countBytes != null && countBytes.Length >= 1 ? countBytes[0] : (byte)1;
-        if (enable)
-        {
-            if (currentCount < index + 1)
-            {
-                var st = LegacyAction(VC.INPUT.SPDIF_RX_COUNT, 0, new[] { (byte)(index + 1) });
-                if (st != PinConfigResult.Success) return st;
-            }
-            return LegacyAction(VC.INPUT.SPDIF_RX_ENABLE, 0, new byte[] { 1 });
-        }
-        if (currentCount > index)
-            return LegacyAction(VC.INPUT.SPDIF_RX_COUNT, 0, new[] { (byte)index });
-        return PinConfigResult.Success;
+        var r = ControlTransferIn(VC.INPUT.SPDIF_RX_ENABLE, 0, 1);
+        return r != null && r.Length >= 1 ? r[0] != 0 : (bool?)null;
     }
+
+    public byte SetSpdifRxEnable(bool enable) =>
+        LegacyAction(VC.INPUT.SPDIF_RX_ENABLE, 0, new[] { (byte)(enable ? 1 : 0) });
+
+    public byte? GetSpdifRxCount()
+    {
+        var r = ControlTransferIn(VC.INPUT.SPDIF_RX_COUNT, 0, 1);
+        return r != null && r.Length >= 1 ? r[0] : (byte?)null;
+    }
+
+    public byte SetSpdifRxCount(int count) =>
+        LegacyAction(VC.INPUT.SPDIF_RX_COUNT, 0, new[] { (byte)Math.Clamp(count, 1, MaxSpdifInputs) });
+
+    public bool? GetI2sRxEnable()
+    {
+        var r = ControlTransferIn(VC.INPUT.I2S_RX_ENABLE, 0, 1);
+        return r != null && r.Length >= 1 ? r[0] != 0 : (bool?)null;
+    }
+
+    public byte SetI2sRxEnable(bool enable) =>
+        LegacyAction(VC.INPUT.I2S_RX_ENABLE, 0, new[] { (byte)(enable ? 1 : 0) });
 
     public byte SetSpdifRxPin(byte pin, int index = 0) =>
         LegacyAction(VC.INPUT.SPDIF_RX_PIN, (ushort)(index & 0xFF), new[] { pin });
+
+    // ── AC-3 / DTS bitstream decoding (V37+) ──
+
+    public DecodeConfig? GetDecodeConfig()
+    {
+        var r = ControlTransferIn(VC.INPUT.DECODE_CONFIG, 0, BitstreamDecodeWire.DecodeConfigSize);
+        return r == null ? null : DecodeConfig.FromBytes(r);
+    }
+
+    public bool SetDecodeConfig(DecodeConfig config) =>
+        ControlTransferOut(VC.INPUT.DECODE_CONFIG, 0, config.ToPayload());
+
+    public SpdifBitstreamStatus? GetSpdifBitstreamStatus()
+    {
+        var r = ControlTransferIn(VC.INPUT.SPDIF_RX_BITSTREAM_STATUS, 0, BitstreamDecodeWire.SpdifBitstreamStatusSize);
+        return r == null ? null : SpdifBitstreamStatus.FromBytes(r);
+    }
 
     // ── ADAT bulk output (V17+, RP2350 only) ──
 

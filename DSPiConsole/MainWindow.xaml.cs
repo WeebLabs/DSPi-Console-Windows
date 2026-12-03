@@ -3250,10 +3250,13 @@ public sealed partial class MainWindow : Window
                 case nameof(MainViewModel.PsybassEnabled):
                     UpdateShortcutIconStates();
                     break;
-                // SpdifRxPin doubles as the "S/PDIF input config changed" signal
-                // (pins, enables, instance count) — resync the Source items.
+                // Input block switches/counts/pins change which sources are selectable.
                 case nameof(MainViewModel.SpdifRxPin):
+                case nameof(MainViewModel.SpdifRxEnabled):
+                case nameof(MainViewModel.SpdifRxCount):
                 case nameof(MainViewModel.MultiSpdifSupported):
+                case nameof(MainViewModel.InputI2sSupported):
+                case nameof(MainViewModel.I2sInputEnabled):
                 case nameof(MainViewModel.AdatInputSelectable):
                     RefreshSourceComboBox();
                     break;
@@ -4612,22 +4615,17 @@ public sealed partial class MainWindow : Window
             SourceSection.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (!show) return;
 
-            // I2S is only a valid choice on firmware that bundles I2S input
-            // (V12+). Keep the item visible but disabled on older firmware.
+            static Visibility SourceVis(MainViewModel vm, InputSource src) =>
+                vm.InputSourceSelectable(src) || vm.ActiveInputSource == src
+                    ? Visibility.Visible : Visibility.Collapsed;
+
+            SourceSpdifItem.Visibility = SourceVis(ViewModel, InputSource.Spdif);
+            SourceSpdif2Item.Visibility = SourceVis(ViewModel, InputSource.Spdif2);
+            SourceSpdif3Item.Visibility = SourceVis(ViewModel, InputSource.Spdif3);
+            SourceSpdif4Item.Visibility = SourceVis(ViewModel, InputSource.Spdif4);
             SourceI2sItem.IsEnabled = ViewModel.InputI2sSupported;
-
-            // ADAT input (V24+, RP2350): listed only once it's enabled with a
-            // valid RX pin — a disabled ADAT input is hidden entirely.
-            SourceAdatItem.Visibility = ViewModel.AdatInputSelectable
-                ? Visibility.Visible : Visibility.Collapsed;
-
-            // Extra S/PDIF receivers (multi-instance firmware): show one item per
-            // enabled instance. The first item is numbered once siblings appear
-            // (BuiltInInputSourceTitle).
-            int spdifCount = ViewModel.MultiSpdifSupported ? ViewModel.SpdifEnabledCount : 1;
-            SourceSpdif2Item.Visibility = spdifCount >= 2 ? Visibility.Visible : Visibility.Collapsed;
-            SourceSpdif3Item.Visibility = spdifCount >= 3 ? Visibility.Visible : Visibility.Collapsed;
-            SourceSpdif4Item.Visibility = spdifCount >= 4 ? Visibility.Visible : Visibility.Collapsed;
+            SourceI2sItem.Visibility = SourceVis(ViewModel, InputSource.I2s);
+            SourceAdatItem.Visibility = SourceVis(ViewModel, InputSource.Adat);
 
             // Each item reads the user's name for its source, or the built-in label.
             bool selectedRelabeled = false;

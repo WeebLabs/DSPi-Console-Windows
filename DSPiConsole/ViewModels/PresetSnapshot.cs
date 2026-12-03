@@ -88,6 +88,9 @@ public class PresetSnapshot
     // per-pair I2S data pins for pairs 1..3.
     public byte[] SpdifRxPinsExt = new byte[3];
     public byte SpdifEnabledExt;
+    public bool SpdifRxEnabled = true;
+    public int SpdifRxCount = 1;
+    public bool I2sInputEnabled = true;
     public int I2sInputChannels;
     public byte[] I2sRxPinsExt = new byte[3];
 
@@ -169,6 +172,9 @@ public class PresetSnapshot
     // Output limiter (V32), one entry per wire output slot. Follows
     // output_config_mode like the pins, so it is part of the IO block.
     public LimiterOutputSettings[] Limiter = Array.Empty<LimiterOutputSettings>();
+
+    // AC-3 / DTS decode settings (V37); follow output_config_mode like the limiter.
+    public DecodeConfig DecodeConfig = DecodeConfig.Defaults;
 
     /// <summary>
     /// Capture a snapshot from the current ViewModel state.
@@ -283,6 +289,9 @@ public class PresetSnapshot
             snap.SpdifRxPinsExt[i] = vm.SpdifRxPinAt(i + 1);
             if (vm.SpdifInputEnabled(i + 1)) snap.SpdifEnabledExt |= (byte)(1 << i);
         }
+        snap.SpdifRxEnabled = vm.SpdifRxEnabled;
+        snap.SpdifRxCount = vm.SpdifRxCount;
+        snap.I2sInputEnabled = vm.I2sInputEnabled;
         snap.I2sInputChannels = vm.I2sInputChannels;
         snap.I2sRxPinsExt[0] = vm.I2sRxPinAt(1);
         snap.I2sRxPinsExt[1] = vm.I2sRxPinAt(2);
@@ -355,6 +364,7 @@ public class PresetSnapshot
         snap.TubeTrimDb = vm.TubeTrimDb;
 
         snap.Limiter = vm.LimiterOutputs.ToArray();
+        snap.DecodeConfig = vm.DecodeConfig;
 
         return snap;
     }
@@ -377,6 +387,9 @@ public class PresetSnapshot
         I2sInputRateHz = src.I2sInputRateHz;
         SpdifRxPinsExt = (byte[])src.SpdifRxPinsExt.Clone();
         SpdifEnabledExt = src.SpdifEnabledExt;
+        SpdifRxEnabled = src.SpdifRxEnabled;
+        SpdifRxCount = src.SpdifRxCount;
+        I2sInputEnabled = src.I2sInputEnabled;
         I2sInputChannels = src.I2sInputChannels;
         I2sRxPinsExt = (byte[])src.I2sRxPinsExt.Clone();
         AdatEnabled = src.AdatEnabled;
@@ -388,6 +401,7 @@ public class PresetSnapshot
         I2sClockPinMode = src.I2sClockPinMode;
         I2sBckPinSlave = src.I2sBckPinSlave;
         Limiter = (LimiterOutputSettings[])src.Limiter.Clone();
+        DecodeConfig = src.DecodeConfig;
     }
 }
 
@@ -830,6 +844,14 @@ public static class PresetDiff
             changes.Add(new($"io.limiter.{o}", $"{vm.GetChannelName(limiterOutputs[o])} limiter", Describe(a), Describe(b)));
         }
 
+        // Input blocks (S/PDIF & I2S)
+        if (old.SpdifRxEnabled != cur.SpdifRxEnabled)
+            changes.Add(new("io.spdif-in-en", "S/PDIF input", old.SpdifRxEnabled ? "enabled" : "disabled", cur.SpdifRxEnabled ? "enabled" : "disabled"));
+        if (old.SpdifRxCount != cur.SpdifRxCount)
+            changes.Add(new("io.spdif-in-count", "S/PDIF inputs", old.SpdifRxCount.ToString(), cur.SpdifRxCount.ToString()));
+        if (old.I2sInputEnabled != cur.I2sInputEnabled)
+            changes.Add(new("io.i2s-in-en", "I2S input", old.I2sInputEnabled ? "enabled" : "disabled", cur.I2sInputEnabled ? "enabled" : "disabled"));
+
         // ADAT optical input
         if (old.AdatInputEnabled != cur.AdatInputEnabled)
             changes.Add(new("io.adat-in-en", "ADAT input", old.AdatInputEnabled ? "enabled" : "disabled", cur.AdatInputEnabled ? "enabled" : "disabled"));
@@ -837,6 +859,23 @@ public static class PresetDiff
             changes.Add(new("io.adat-in-pin", "ADAT input pin", $"GPIO {old.AdatInputPin}", $"GPIO {cur.AdatInputPin}"));
         if (old.AdatInputClockMode != cur.AdatInputClockMode)
             changes.Add(new("io.adat-in-clock", "ADAT input clock", old.AdatInputClockMode == 1 ? "slave" : "master", cur.AdatInputClockMode == 1 ? "slave" : "master"));
+
+        // AC-3 / DTS decode settings (V37+)
+        if (old.DecodeConfig != cur.DecodeConfig)
+        {
+            var o = old.DecodeConfig;
+            var n = cur.DecodeConfig;
+            string[] drcNames = { "Off", "Full", "Half" };
+            if (o.Enabled != n.Enabled)
+                changes.Add(new("io.decode.enabled", "AC-3 / DTS decoding", o.Enabled ? "on" : "off", n.Enabled ? "on" : "off"));
+            if (o.DrcMode != n.DrcMode)
+                changes.Add(new("io.decode.drc", "AC-3 dynamic range control",
+                    drcNames[Math.Min((int)o.DrcMode, 2)], drcNames[Math.Min((int)n.DrcMode, 2)]));
+            if (o.DialnormMode != n.DialnormMode)
+                changes.Add(new("io.decode.dialnorm", "Dialogue normalisation",
+                    o.DialnormMode == DecodeDialnormMode.Apply ? "apply" : "ignore",
+                    n.DialnormMode == DecodeDialnormMode.Apply ? "apply" : "ignore"));
+        }
 
         return changes;
     }

@@ -43,6 +43,10 @@ public sealed class PresetDocument
     /// <summary>Null when the source device had no spatializer (pre-V36).</summary>
     public PresetSpatialBlock? Spatial { get; set; }
 
+    /// <summary>AC-3 / DTS decode settings; null before V37. Additive. They follow
+    /// output_config_mode on the device, so they apply with the hardware IO.</summary>
+    public PresetDecodeBlock? Decode { get; set; }
+
     public List<PresetChannelBlock> Channels { get; set; } = new();
     public List<PresetCrosspointBlock> Matrix { get; set; } = new();
 
@@ -394,6 +398,31 @@ public sealed class PresetLimiterBlock
     };
 }
 
+/// <summary>AC-3 / DTS decode settings. Additive (wire V37+).</summary>
+public sealed class PresetDecodeBlock
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>0 off, 1 full, 2 half (AC-3 only).</summary>
+    public int DrcMode { get; set; } = DecodeDrcMode.Full;
+    /// <summary>0 ignore, 1 apply.</summary>
+    public int DialnormMode { get; set; } = DecodeDialnormMode.Apply;
+
+    public static PresetDecodeBlock From(DecodeConfig c) => new()
+    {
+        Enabled = c.Enabled,
+        DrcMode = c.DrcMode,
+        DialnormMode = c.DialnormMode,
+    };
+
+    /// <summary>Out-of-range values take the defaults, as the firmware does.</summary>
+    public DecodeConfig ToConfig() => new()
+    {
+        Enabled = Enabled,
+        DrcMode = DrcMode is >= 0 and <= DecodeDrcMode.Half ? (byte)DrcMode : DecodeDrcMode.Full,
+        DialnormMode = DialnormMode is >= 0 and <= DecodeDialnormMode.Apply ? (byte)DialnormMode : DecodeDialnormMode.Apply,
+    };
+}
+
 /// <summary>One filter band. Field meanings follow the wire encoding, including
 /// the Linkwitz Transform's reuse of them (Freq = f0, Q = Q0, Gain = fp in Hz,
 /// Qp = target pole Q).</summary>
@@ -468,10 +497,20 @@ public sealed class PresetIoBlock
     /// bit 1 = input 3, bit 2 = input 4.</summary>
     public byte SpdifEnabledExt { get; set; }
 
+    /// <summary>Additive: S/PDIF input block switch and count (firmware 1.1.7).
+    /// When absent, the block is on and the count is the highest input
+    /// <see cref="SpdifEnabledExt"/> enables.</summary>
+    public bool? SpdifInputEnabled { get; set; }
+    public int? SpdifInputCount { get; set; }
+
     /// <summary>I2S RX data GPIOs for pairs 0..3.</summary>
     public byte[] I2sRxPins { get; set; } = new byte[4];
     public int I2sInputChannels { get; set; } = 2;
     public uint I2sInputRateHz { get; set; } = 48000;
+
+    /// <summary>Additive: I2S input block switch (firmware 1.1.7). When absent,
+    /// it is on only if the document selects I2S as the input source.</summary>
+    public bool? I2sInputEnabled { get; set; }
 
     public bool AdatEnabled { get; set; }
     public byte AdatPin { get; set; }
@@ -491,6 +530,32 @@ public sealed class PresetIoBlock
     public byte SpdifRxPinAt(int index) =>
         index == 3 && SpdifRxPin4.HasValue ? SpdifRxPin4.Value
         : index < SpdifRxPins.Length ? SpdifRxPins[index] : (byte)0;
+
+    /// <summary>S/PDIF block switch, from the additive field or its migration.</summary>
+    [JsonIgnore]
+    public bool ResolvedSpdifEnabled => SpdifInputEnabled ?? true;
+
+    /// <summary>S/PDIF block count (1..4), from the additive field or, for an
+    /// older document, the highest input <see cref="SpdifEnabledExt"/> names.
+    /// A sparse mask (e.g. only input 3) becomes count 3.</summary>
+    [JsonIgnore]
+    public int ResolvedSpdifCount
+    {
+        get
+        {
+            if (SpdifInputCount is int n) return Math.Clamp(n, 1, 4);
+            int mask = SpdifEnabledExt & 0x07;
+            if ((mask & 0x04) != 0) return 4;
+            if ((mask & 0x02) != 0) return 3;
+            if ((mask & 0x01) != 0) return 2;
+            return 1;
+        }
+    }
+
+    /// <summary>I2S block switch, from the additive field or its migration
+    /// (on only when the document selects I2S as its input source).</summary>
+    public bool ResolvedI2sEnabled(int inputSource) =>
+        I2sInputEnabled ?? (inputSource == 2);
 }
 
 public sealed class PresetDacHwMuteBlock

@@ -357,6 +357,21 @@ public sealed class StatsWindow : Window
                 }));
                 rows.Add(Info("Copy", (cs[0] & 0x04) != 0 ? "Permitted" : "Prohibited"));
             }
+            if (_vm.SpdifBitstream is { } bs && (bs.IsBitstream || bs.BurstCount > 0))
+            {
+                rows.Add(Rule());
+                rows.Add(SectionLabel("BITSTREAM"));
+                rows.Add(Info("Format", bs.Badge));
+                rows.Add(Info("Data Type", bs.DataType == 0xFF ? "-" : bs.DataType.ToString()));
+                rows.Add(Info("Burst Period", bs.BurstPeriod == 0 ? "-" : $"{bs.BurstPeriod} frames"));
+                rows.Add(Info("Bursts", bs.BurstCount.ToString()));
+                rows.Add(Info("Pc Error", (bs.Flags & SpdifBitstreamFlags.PcError) != 0 ? "Yes" : "No"));
+                if (bs.IsDecoding)
+                {
+                    rows.Add(Info("Decode Load", $"{bs.DecodeCpuPct}%"));
+                    rows.Add(Info("Late Blocks", bs.LateBlocks == 255 ? "255+" : bs.LateBlocks.ToString()));
+                }
+            }
             if (rx.State != SpdifInputState.Inactive)
             {
                 rows.Add(Rule());
