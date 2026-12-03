@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Core.Tests.Link.Hub;
 
@@ -110,7 +111,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         Assert.Contains(LinkCapability.Cmd, hello.Caps);
         Assert.Contains(LinkCapability.Lock, hello.Caps);
         Assert.Equal(8192, hello.Limits!.MaxPayload);
-        Assert.Equal(2, hello.Version.Minor);
+        Assert.Equal(3, hello.Version.Minor);
         Assert.True(c.Handler.IsAuthenticated);
     }
 
@@ -161,6 +162,18 @@ public sealed class LinkSessionHandlerTests : IDisposable
         var second = Assert.IsType<LinkOk>(again.NextMessage()).DecodeBody<LinkAuthOkBody>();
         Assert.Equal(LinkRole.Control, second.Role);
         Assert.NotEqual(body.Session, second.Session);
+    }
+
+    [Fact]
+    public void CourtesyAuthInOpenAccessKeepsTheHelloSession()
+    {
+        var c = Hello();
+        c.Send(new LinkAuthPair(1, "", "Phone"));
+        var first = c.NextMessage<LinkOk>().DecodeBody<LinkAuthOkBody>();
+        c.Send(new LinkAuthToken(2, "anything"));
+        var second = c.NextMessage<LinkOk>().DecodeBody<LinkAuthOkBody>();
+        Assert.Equal(first.Session, second.Session);
+        Assert.Equal(LinkRole.Admin, second.Role);
     }
 
     [Fact]
@@ -323,6 +336,10 @@ public sealed class LinkSessionHandlerTests : IDisposable
         _hub.DetachDevice();
         var changed = c.NextMessage<LinkDeviceChanged>();
         Assert.Equal(LinkDeviceState.Offline, changed.Device.State);
+        // Spec 1.3: RESYNC(DeviceReattached) goes out on re-attach, not detach.
+        _hub.AttachDevice(_device);
+        var reattached = c.NextMessage<LinkDeviceChanged>();
+        Assert.Equal(LinkDeviceState.Online, reattached.Device.State);
         Assert.Equal(LinkResyncReason.DeviceReattached, (LinkResyncReason)c.NextFrame<LinkResyncFrame>().Reason);
     }
 
@@ -331,7 +348,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         var blob = new byte[64];
         blob[0] = 0x44; blob[4] = 32; blob[6] = 64;   // a header: wire version 32, length 64
-        _device.Answer = r => r.BRequest == 0xA0 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
+        _device.Answer = r => r.CommandId == VC.STORE.ALL_PARAMS.Id ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
         // Warmed once there's a client to read it.
         var c = Hello();
         _hub.AttachDevice(_device);
@@ -346,7 +363,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         _hub.AttachDevice(_device);
         Thread.Sleep(100);
-        Assert.DoesNotContain(_device.Executed, r => r.BRequest == 0xA0);
+        Assert.DoesNotContain(_device.Executed, r => r.CommandId == VC.STORE.ALL_PARAMS.Id);
     }
 
     [Fact]
@@ -355,6 +372,64 @@ public sealed class LinkSessionHandlerTests : IDisposable
         var c = Hello();
         c.Send(new LinkDeviceSnapshotRequest(6, 0));
         Assert.Equal(LinkErrorCode.NoDevice, Assert.IsType<LinkErr>(c.NextMessage()).Code);
+    }
+
+    [Fact]
+    public void ColdSnapshotReadsOnDemandWhileAttached()
+    {
+        var blob = new byte[64];
+        blob[0] = 0x44; blob[4] = 32; blob[6] = 64;
+        int calls = 0;
+        _device.Answer = r =>
+        {
+            if (r.CommandId == VC.STORE.ALL_PARAMS.Id && Interlocked.Increment(ref calls) == 1)
+                return new LinkCmdResponse(r.Tag, LinkStatus.Busy); // warm read fails
+            return r.CommandId == VC.STORE.ALL_PARAMS.Id
+                ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob)
+                : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
+        };
+        var c = Hello();
+        _hub.AttachDevice(_device);
+        Assert.True(SpinWait.SpinUntil(() => calls >= 1, 3000));
+        Assert.Null(_hub.CurrentSnapshot());
+
+        c.Send(new LinkDeviceSnapshotRequest(7, 0));
+        var body = c.NextMessage<LinkOk>().DecodeBody<LinkSnapshotBody>();
+        Assert.Equal(blob, body.Bulk);
+    }
+
+    [Fact]
+    public void PollSubscribeEmptyOrNoDeviceReturnsSpecErrors()
+    {
+        var c = Hello();
+        c.Send(new LinkPollSubscribe(1, 0, []));
+        Assert.Equal(LinkErrorCode.BadRequest, c.NextMessage<LinkErr>().Code);
+
+        c.Send(new LinkPollSubscribe(2, 0, [new LinkPollSpec(0, 0x20, 0, 0x0102, 16, 5)]));
+        Assert.Equal(LinkErrorCode.NoDevice, c.NextMessage<LinkErr>().Code);
+    }
+
+    [Fact]
+    public void PollErrorMapsStatusToSpecErrorCode()
+    {
+        var c = Hello();
+        _device.Answer = r => new LinkCmdResponse(r.Tag, LinkStatus.VcUnsupported);
+        _hub.AttachDevice(_device);
+        c.Send(new LinkPollSubscribe(1, 0, [new LinkPollSpec(0, 0x20, 0, 0x0102, 16, 10)]));
+        _ = c.NextMessage<LinkOk>();
+        var err = c.NextMessage<LinkPollError>();
+        Assert.Equal(LinkErrorCode.Unsupported, err.Code);
+        Assert.Contains("0x15", err.Msg);
+    }
+
+    [Fact]
+    public void NotificationsWithNoDeviceAttachedAreDropped()
+    {
+        var c = Hello();
+        byte[] packet = [0x02, 0x02, 0, 1, 0x10, 0x00, 0x04, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
+        _hub.Ingest(new LinkNotification(packet, 0, DateTime.UtcNow));
+        Thread.Sleep(50);
+        Assert.ThrowsAny<Exception>(() => c.NextFrame<LinkNotifyFrame>(50));
     }
 
     // ── Notifications ──
@@ -456,7 +531,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         var c = Hello();
         c.Send(new LinkDeviceRename(7, 0, "Living room"));
         c.NextMessage<LinkOk>();
-        var write = _device.Executed.Last(r => r.BRequest == 0x56);
+        var write = _device.Executed.Last(r => r.CommandId == VC.SYS.DEVICE_NAME.Id);
         Assert.Equal("Living room", Models.DeviceNameText.Decode(write.Payload));
     }
 
@@ -468,7 +543,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         c.Send(new LinkDeviceRename(7, 0, "Kitchen"));
         c.NextMessage<LinkOk>();
         Assert.Equal("Kitchen", _hub.Registry.Devices.Single().Name);
-        Assert.DoesNotContain(_device.Executed, r => r.BRequest == 0x56);
+        Assert.DoesNotContain(_device.Executed, r => r.CommandId == VC.SYS.DEVICE_NAME.Id);
     }
 
     [Fact]
@@ -513,7 +588,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         _hub.AttachDevice(_device);
         var c = Hello();
-        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(0, 0x7F, 0, 2, 7, 10) }));
+        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(0, VC.SYS.PLATFORM.Number, 0, VC.SYS.PLATFORM.UsbIndex, 7, 10) }));
         var granted = c.NextMessage<LinkOk>().DecodeBody<LinkPollSubscribeBody>();
         Assert.Equal(10, Assert.Single(granted.Granted).Hz);
         var poll = c.NextFrame<LinkPollFrame>();
@@ -525,7 +600,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         _hub.AttachDevice(_device);
         var c = Hello();
-        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(16, 0x7F, 0, 2, 7, 10) }));
+        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(16, VC.SYS.PLATFORM.Number, 0, VC.SYS.PLATFORM.UsbIndex, 7, 10) }));
         Assert.Equal(LinkErrorCode.BadRequest, Assert.IsType<LinkErr>(c.NextMessage()).Code);
     }
 

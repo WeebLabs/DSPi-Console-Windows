@@ -1,3 +1,4 @@
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Core.Rta;
 using static DSPiConsole.Core.Tests.RtaWireTests;
 
@@ -10,7 +11,8 @@ public class RtaEngineTests
 {
     private sealed class FakeDevice : IRtaTransport
     {
-        public readonly List<(byte Request, ushort Value)> Reads = new();
+        public readonly List<(VendorCommand Command, ushort Value)> Reads = new();
+        public readonly List<(VendorCommand Command, ushort Value)> Writes = new();
         public readonly List<RtaConfig> Pushed = new();
         public RtaConfig? Applied;
         public bool RefuseConfig;
@@ -21,30 +23,30 @@ public class RtaEngineTests
         public byte[] Status = LiveStatus(0xFFFF);
         public Func<byte, byte[]>? Bands;
 
-        public byte[]? RtaIn(byte request, ushort value, int length)
+        public byte[]? RtaIn(VendorCommand command, ushort value, int length)
         {
-            lock (Reads) Reads.Add((request, value));
+            lock (Reads) Reads.Add((command, value));
             if (Stall) return null;
-            return request switch
-            {
-                RtaWire.GetCaps when value == 0 => CapsBytes(),
-                RtaWire.GetCaps => Centres(value, length),
-                RtaWire.GetBands => Band((byte)value),
-                RtaWire.GetBandsAll => NoBandsAll || Pushed.Count == 0 ? null
+            if (command == VC.MEAS.RTA_CAPS) return CapsBytes();
+            if (command == VC.MEAS.RTA_BAND_CENTRES) return Centres(value, length);
+            if (command == VC.MEAS.RTA_BANDS) return Band((byte)value);
+            if (command == VC.MEAS.RTA_BANDS_ALL)
+                return NoBandsAll || Pushed.Count == 0 ? null
                     // Like the firmware: only channels selected and live.
                     : Enumerable.Range(0, 16).Where(c => (Pushed[^1].ChannelMask & (Status[6] | Status[7] << 8) & (1 << c)) != 0)
-                        .SelectMany(c => Band((byte)c)).ToArray(),
-                RtaWire.GetBins => Bins == null ? null : Bins.Skip(value).Take(length).ToArray(),
-                RtaWire.GetStatus => Status,
-                RtaWire.GetConfig => Applied?.ToBytes(),
-                RtaWire.Control => new byte[] { 0 },
-                _ => null,
-            };
+                        .SelectMany(c => Band((byte)c)).ToArray();
+            if (command == VC.MEAS.RTA_BINS) return Bins == null ? null : Bins.Skip(value).Take(length).ToArray();
+            if (command == VC.MEAS.RTA_STATUS) return Status;
+            if (command == VC.MEAS.RTA_CONFIG) return Applied?.ToBytes();
+            return null;
         }
 
-        public bool RtaOut(byte request, ushort value, byte[] data)
+        public bool RtaOut(VendorCommand command, ushort value, byte[] data)
         {
-            if (request != RtaWire.SetConfig) return false;
+            lock (Reads) Writes.Add((command, value));
+            if (command == VC.MEAS.RTA_STOP || command == VC.MEAS.RTA_RESET || command == VC.MEAS.RTA_START)
+                return !Stall;
+            if (command != VC.MEAS.RTA_CONFIG) return false;
             var cfg = RtaConfig.Parse(data)!.Value;
             lock (Reads) Pushed.Add(cfg);
             if (!RefuseConfig) Applied = cfg;
@@ -64,11 +66,12 @@ public class RtaEngineTests
         private static byte[] Centres(ushort chunk, int length)
         {
             double[] all = Enumerable.Range(0, RtaWire.MaxBands).Select(i => Math.Round(10 * Math.Pow(10, i / 10.0))).ToArray();
-            var slice = all.Skip((chunk - 1) * RtaWire.CentresPerChunk).Take(length / 2).ToArray();
+            var slice = all.Skip(chunk * RtaWire.CentresPerChunk).Take(length / 2).ToArray();
             return slice.SelectMany(hz => new[] { (byte)(ushort)hz, (byte)((ushort)hz >> 8) }).ToArray();
         }
 
-        public int Count(byte request) { lock (Reads) return Reads.Count(r => r.Request == request); }
+        public int Count(VendorCommand command) { lock (Reads) return Reads.Count(r => r.Command == command); }
+        public int WriteCount(VendorCommand command) { lock (Reads) return Writes.Count(w => w.Command == command); }
     }
 
     private double _now;
@@ -91,7 +94,7 @@ public class RtaEngineTests
         Assert.Equal(10, engine.BandCentresHz[0]);
         Assert.Equal(1000, engine.BandCentresHz[20]);
         // Header, then 32 + 5 centres in two chunks.
-        Assert.Equal(new ushort[] { 0, 1, 2 }, device.Reads.Where(r => r.Request == RtaWire.GetCaps).Select(r => r.Value));
+        Assert.Equal(new ushort[] { 0, 1 }, device.Reads.Where(r => r.Command == VC.MEAS.RTA_BAND_CENTRES).Select(r => r.Value));
     }
 
     [Fact]
@@ -126,10 +129,10 @@ public class RtaEngineTests
         engine.Tick();
 
         Assert.Equal(new RtaConfig(RtaWire.TapOutput, 1, 9, 500, 20, 0), Assert.Single(device.Pushed));
-        Assert.Equal(1, device.Count(RtaWire.GetBands));
-        Assert.Equal(0, device.Count(RtaWire.GetBandsAll));
-        Assert.Equal(1, device.Count(RtaWire.GetBins));
-        Assert.Equal(1, device.Count(RtaWire.GetStatus));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_BANDS));
+        Assert.Equal(0, device.Count(VC.MEAS.RTA_BANDS_ALL));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_BINS));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_STATUS));
 
         var s = engine.Snapshot;
         Assert.Equal(RtaWire.TapOutput, s.Tap);
@@ -146,11 +149,11 @@ public class RtaEngineTests
         var (engine, device) = Make();
         engine.Subscribe(new RtaRequest(RtaWire.TapOutput, 0b101));
         engine.Tick();
-        Assert.Equal(1, device.Count(RtaWire.GetBandsAll));
-        Assert.Equal(0, device.Count(RtaWire.GetBands));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_BANDS_ALL));
+        Assert.Equal(0, device.Count(VC.MEAS.RTA_BANDS));
         Assert.Equal(new byte[] { 0, 2 }, engine.Snapshot.Frames.Keys.OrderBy(k => k));
         // No view asked for bins.
-        Assert.Equal(0, device.Count(RtaWire.GetBins));
+        Assert.Equal(0, device.Count(VC.MEAS.RTA_BINS));
     }
 
     /// <summary>Through a bridge GET_BANDS_ALL answers ERROR (spec 9.2): the
@@ -163,17 +166,17 @@ public class RtaEngineTests
         engine.Subscribe(new RtaRequest(RtaWire.TapOutput, 0b101));
         engine.Tick();
         // Frames even on the first tick, from the per-channel reads.
-        Assert.Equal(1, device.Count(RtaWire.GetBandsAll));
-        Assert.Equal(2, device.Count(RtaWire.GetBands));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_BANDS_ALL));
+        Assert.Equal(2, device.Count(VC.MEAS.RTA_BANDS));
         Assert.Equal(new byte[] { 0, 2 }, engine.Snapshot.Frames.Keys.OrderBy(k => k));
 
         // Three ticks of "0x0F fails while 0x0B works" settle it.
         engine.Tick();
         engine.Tick();
-        Assert.Equal(3, device.Count(RtaWire.GetBandsAll));
+        Assert.Equal(3, device.Count(VC.MEAS.RTA_BANDS_ALL));
         engine.Tick();
-        Assert.Equal(3, device.Count(RtaWire.GetBandsAll));
-        Assert.Equal(8, device.Count(RtaWire.GetBands));
+        Assert.Equal(3, device.Count(VC.MEAS.RTA_BANDS_ALL));
+        Assert.Equal(8, device.Count(VC.MEAS.RTA_BANDS));
 
         // Another device may have it again.
         engine.DeviceDisconnected();
@@ -181,7 +184,7 @@ public class RtaEngineTests
         engine.FetchCaps();
         engine.Subscribe(new RtaRequest(RtaWire.TapOutput, 0b101));
         engine.Tick();
-        Assert.Equal(4, device.Count(RtaWire.GetBandsAll));
+        Assert.Equal(4, device.Count(VC.MEAS.RTA_BANDS_ALL));
     }
 
     /// <summary>A LOCKED answer or a timeout fails every read alike: that is
@@ -195,9 +198,9 @@ public class RtaEngineTests
         device.Stall = true;
         for (int i = 0; i < 5; i++) engine.Tick();
         device.Stall = false;
-        int before = device.Count(RtaWire.GetBandsAll);
+        int before = device.Count(VC.MEAS.RTA_BANDS_ALL);
         engine.Tick();
-        Assert.Equal(before + 1, device.Count(RtaWire.GetBandsAll));
+        Assert.Equal(before + 1, device.Count(VC.MEAS.RTA_BANDS_ALL));
     }
 
     [Fact]
@@ -278,15 +281,15 @@ public class RtaEngineTests
         Advance(0.03);
         engine.Tick();
         // 30 ms later: bins wait for 50 ms, status for 500 ms.
-        Assert.Equal(1, device.Count(RtaWire.GetBins));
-        Assert.Equal(1, device.Count(RtaWire.GetStatus));
-        Assert.Equal(2, device.Count(RtaWire.GetBands));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_BINS));
+        Assert.Equal(1, device.Count(VC.MEAS.RTA_STATUS));
+        Assert.Equal(2, device.Count(VC.MEAS.RTA_BANDS));
         Advance(0.03);
         engine.Tick();
-        Assert.Equal(2, device.Count(RtaWire.GetBins));
+        Assert.Equal(2, device.Count(VC.MEAS.RTA_BINS));
         Advance(0.5);
         engine.Tick();
-        Assert.Equal(2, device.Count(RtaWire.GetStatus));
+        Assert.Equal(2, device.Count(VC.MEAS.RTA_STATUS));
     }
 
     [Fact]
@@ -310,9 +313,9 @@ public class RtaEngineTests
         private readonly FakeDevice _inner;
         private readonly Func<byte[]> _bins;
         public WrappingDevice(FakeDevice inner, Func<byte[]> bins) { _inner = inner; _bins = bins; }
-        public byte[]? RtaIn(byte request, ushort value, int length) =>
-            request == RtaWire.GetBins && value == 0 ? _bins().Take(length).ToArray() : _inner.RtaIn(request, value, length);
-        public bool RtaOut(byte request, ushort value, byte[] data) => _inner.RtaOut(request, value, data);
+        public byte[]? RtaIn(VendorCommand command, ushort value, int length) =>
+            command == VC.MEAS.RTA_BINS && value == 0 ? _bins().Take(length).ToArray() : _inner.RtaIn(command, value, length);
+        public bool RtaOut(VendorCommand command, ushort value, byte[] data) => _inner.RtaOut(command, value, data);
     }
 
     [Fact]
@@ -385,7 +388,7 @@ public class RtaEngineTests
         engine.Release(id);
         SpinWait.SpinUntil(() => engine.Snapshot.Frames.Count == 0, 2000);
         Assert.Empty(engine.Snapshot.Frames);
-        Assert.Contains((RtaWire.Control, RtaWire.CtlStop), device.Reads);
+        Assert.Contains((VC.MEAS.RTA_STOP, (ushort)0), device.Writes);
         Assert.False(engine.IsWatching);
     }
 

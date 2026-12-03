@@ -371,4 +371,32 @@ public class LinkFrameTests
         Assert.False(LinkStatusExtensions.IsDefined(0x08));
         Assert.False(LinkStatusExtensions.IsDefined(0x88));
     }
+
+    [Fact]
+    public void CmdRequestComputesCommandIdAndIsPaged()
+    {
+        var paged = new LinkCmdRequest(1, 0, LinkDirection.Get, 0x10, wValue: 0x0102, wIndex: 0x0502, wLength: 16);
+        Assert.Equal((ushort)0x0510, paged.CommandId);
+        Assert.True(paged.IsPaged);
+
+        var legacy = new LinkCmdRequest(2, 0, LinkDirection.Get, 0x7F, wValue: 0, wIndex: 2, wLength: 7);
+        Assert.Equal((ushort)0x007F, legacy.CommandId);
+        Assert.False(legacy.IsPaged);
+    }
+
+    [Fact]
+    public void UnnamedFirmwareStatusPreservesRawStatusAndMapsToError()
+    {
+        byte[] wire = [0x81, 0x00, 0x07, 0x00, 0x2A, 0x00, 0x00, 0x00];
+        var resp = Assert.IsType<LinkCmdResponse>(LinkFrame.Decode(wire));
+        Assert.Equal(LinkStatus.Error, resp.Status);
+        Assert.Equal((byte)0x2A, resp.RawStatus);
+        Assert.True(resp.HasUnrecognizedStatus);
+        Assert.Equal(wire, resp.Encode());
+
+        var known = Assert.IsType<LinkCmdResponse>(LinkFrame.Decode(new LinkCmdResponse(7, LinkStatus.VcBusy).Encode()));
+        Assert.Equal(LinkStatus.VcBusy, known.Status);
+        Assert.Equal((byte)LinkStatus.VcBusy, known.RawStatus);
+        Assert.False(known.HasUnrecognizedStatus);
+    }
 }

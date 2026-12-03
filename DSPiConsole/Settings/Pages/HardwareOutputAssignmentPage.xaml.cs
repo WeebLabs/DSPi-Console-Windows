@@ -363,6 +363,15 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
 
         ClearStatus();
 
+        if (newType == OutputSlotType.I2S && Vm.PreCheckI2sOutputSlot(output.SlotIndex) is { } conflict)
+        {
+            _suppress = true;
+            combo.SelectedIndex = Vm.GetOutputSlotType(output.SlotIndex) == OutputSlotType.I2S ? 1 : 0;
+            _suppress = false;
+            ShowStatus($"Cannot switch {output.Name} to I²S: {conflict}", isError: true);
+            return;
+        }
+
         var status = await Task.Run(() => Vm.SetOutputSlotType(output.SlotIndex, newType));
 
         if (status == PinConfigResult.Success)
@@ -493,8 +502,22 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     private void RefreshGpioCombo(HardwarePins.PinOutput targetOutput, ComboBox picker)
     {
         if (Vm == null) return;
-        var owners = HardwarePins.BuildOwnerMap(Vm, excludeOutputId: targetOutput.Id);
         byte currentPin = Vm.GetOutputPinValue(targetOutput.Id);
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            bool isPdm = targetOutput.SlotIndex < 0;
+            var choices = Vm.BuildPinChoices(
+                PinAvailKey.Output(targetOutput.Id),
+                PinPickerMode.Claim,
+                isPdm ? PinFunction.Pdm : PinFunction.Output,
+                index: isPdm ? 0 : targetOutput.SlotIndex,
+                current: currentPin);
+            HardwarePins.SyncPinCombo(picker, choices, currentPin, ref _suppress);
+            return;
+        }
+
+        var owners = HardwarePins.BuildOwnerMap(Vm, excludeOutputId: targetOutput.Id);
 
         _suppress = true;
         try
@@ -539,79 +562,40 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (Vm == null) return;
         ClearStatus();
 
-        // Per-preset: reset writes through immediately, in the firmware's
-        // required order. Slot types must go to S/PDIF before BCK pin can
-        // move; MCK must be off before its pin can move.
+        var current = Vm.CapturePinIOConfig();
+        var pinOutputs = HardwarePins.AllPinOutputs(Vm.Platform);
+        var defaultPins = new byte[pinOutputs.Count];
+        for (int i = 0; i < pinOutputs.Count; i++)
+            defaultPins[i] = pinOutputs[i].DefaultPin;
 
-        // Reset slot types → S/PDIF.
-        int slotCount = Vm.NumOutputSlots;
-        for (int s = 0; s < slotCount; s++)
+        var target = new PinIOConfig
         {
-            if (Vm.GetOutputSlotType(s) != OutputSlotType.Spdif)
-            {
-                var typeStatus = await Task.Run(() => Vm.SetOutputSlotType(s, OutputSlotType.Spdif));
-                if (typeStatus != PinConfigResult.Success)
-                {
-                    ShowStatus($"Failed to reset Output {s + 1} type", isError: true);
-                    return;
-                }
-            }
+            SlotTypes = new byte[Vm.NumOutputSlots],
+            OutputPins = defaultPins,
+            PdmEnabled = current.PdmEnabled,
+            BckPins = current.BckPins != null
+                ? new[] { (byte)14, current.BckPins.Length > 1 ? current.BckPins[1] : (byte)14 }
+                : null,
+            MckEnabled = current.MckEnabled.HasValue ? false : null,
+            MckPin = current.MckPin.HasValue ? (byte)13 : null,
+            MckMultiplier = current.MckMultiplier.HasValue ? 128 : null,
+        };
+
+        var routine = await Task.Run(() => Vm.ApplyPinIO(current, target, interactive: true));
+        if (routine.Problems.Count > 0)
+        {
+            ShowStatus($"Reset Pins failed: {routine.Problems[0]}", isError: true);
+            return;
         }
 
-        // Reset GPIO pins.
+        _suppress = true;
         foreach (var (output, typePicker, gpioPicker, badge) in _rows)
         {
-            byte defaultPin = output.DefaultPin;
-            byte currentPin = Vm.GetOutputPinValue(output.Id);
-            if (currentPin == defaultPin) continue;
-
-            byte status;
-            if (output.SlotIndex < 0) // PDM auto-cycle
-            {
-                status = await Task.Run(() =>
-                {
-                    int pdmMatrixIndex = Vm.ActiveOutputs.Count - 1;
-                    Vm.Device.SetOutputEnable(pdmMatrixIndex, false);
-                    var r = Vm.SetOutputPinValue(output.Id, defaultPin);
-                    Vm.Device.SetOutputEnable(pdmMatrixIndex, true);
-                    return r;
-                });
-            }
-            else
-            {
-                status = await Task.Run(() => Vm.SetOutputPinValue(output.Id, defaultPin));
-            }
-
-            if (status == PinConfigResult.Success)
-            {
-                _suppress = true;
-                var idx = System.Array.IndexOf(HardwarePins.ValidPins, defaultPin);
-                if (idx >= 0) gpioPicker.SelectedIndex = idx;
-                UpdateBadgeVisibility(badge, defaultPin, output.DefaultPin);
-                _suppress = false;
-            }
-            else
-            {
-                ShowStatus($"Failed to reset {output.Name}: {GpioError(status, output.Name)}", isError: true);
-                return;
-            }
-        }
-
-        // Reset I²S clocks to defaults (MCK off, BCK 14, MCK pin 13, mult 128).
-        await Task.Run(() =>
-        {
-            Vm.SetMckEnable(false);
-            Vm.SetI2SBckPin(14);
-            Vm.SetMckPin(13);
-            Vm.SetMckMultiplier(128);
-        });
-
-        // Re-sync UI: type combos back to S/PDIF.
-        _suppress = true;
-        foreach (var (output, typePicker, _, _) in _rows)
-        {
             if (output.SlotIndex >= 0)
-                typePicker.SelectedIndex = 0;
+                typePicker.SelectedIndex = Vm.GetOutputSlotType(output.SlotIndex) == OutputSlotType.I2S ? 1 : 0;
+            byte pin = Vm.GetOutputPinValue(output.Id);
+            SelectPinInCombo(gpioPicker, pin);
+            UpdateBadgeVisibility(badge, pin, output.DefaultPin);
         }
         _suppress = false;
 

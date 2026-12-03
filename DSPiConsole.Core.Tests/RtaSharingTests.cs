@@ -1,3 +1,4 @@
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Core.Rta;
 using static DSPiConsole.Core.Tests.RtaWireTests;
 
@@ -37,26 +38,24 @@ public class RtaSharingTests
 
         public readonly List<RtaConfig> Pushes = new();
         public int ConfigReads;
-        public readonly List<(byte Request, ushort Value)> BandReads = new();
+        public readonly List<(VendorCommand Command, ushort Value)> BandReads = new();
         public int BinReads;
 
-        public byte[]? RtaIn(byte request, ushort value, int length)
+        public byte[]? RtaIn(VendorCommand command, ushort value, int length)
         {
-            switch (request)
-            {
-                case RtaWire.GetCaps when value == 0: return CapsBytes();
-                case RtaWire.GetCaps: return Centres(value, length);
-                case RtaWire.GetConfig: ConfigReads++; return Config.ToBytes();
-                case RtaWire.GetBins: BinReads++; return null;
-                case RtaWire.GetBands or RtaWire.GetBandsAll: BandReads.Add((request, value)); return null;
-                case RtaWire.Control: return new byte[] { 0 };
-                default: return null;
-            }
+            if (command == VC.MEAS.RTA_CAPS) return CapsBytes();
+            if (command == VC.MEAS.RTA_BAND_CENTRES) return Centres(value, length);
+            if (command == VC.MEAS.RTA_CONFIG) { ConfigReads++; return Config.ToBytes(); }
+            if (command == VC.MEAS.RTA_BINS) { BinReads++; return null; }
+            if (command == VC.MEAS.RTA_BANDS || command == VC.MEAS.RTA_BANDS_ALL) { BandReads.Add((command, value)); return null; }
+            return null;
         }
 
-        public bool RtaOut(byte request, ushort value, byte[] data)
+        public bool RtaOut(VendorCommand command, ushort value, byte[] data)
         {
-            if (request != RtaWire.SetConfig || RtaConfig.Parse(data) is not { } c) return false;
+            if (command == VC.MEAS.RTA_STOP || command == VC.MEAS.RTA_RESET || command == VC.MEAS.RTA_START)
+                return true;
+            if (command != VC.MEAS.RTA_CONFIG || RtaConfig.Parse(data) is not { } c) return false;
             Pushes.Add(c);
             if (!Applies) return false;
             var applied = ClampAvgMs is { } clamp ? c with { AvgMs = clamp } : c;
@@ -68,7 +67,7 @@ public class RtaSharingTests
         private static byte[] Centres(ushort chunk, int length)
         {
             var all = Enumerable.Range(0, RtaWire.MaxBands).Select(i => (ushort)Math.Round(10 * Math.Pow(10, i / 10.0))).ToArray();
-            return all.Skip((chunk - 1) * RtaWire.CentresPerChunk).Take(length / 2)
+            return all.Skip(chunk * RtaWire.CentresPerChunk).Take(length / 2)
                 .SelectMany(hz => new[] { (byte)hz, (byte)(hz >> 8) }).ToArray();
         }
     }
@@ -160,7 +159,7 @@ public class RtaSharingTests
         int pushes = _device.Pushes.Count;
         Tick(3);
         Assert.Equal(pushes, _device.Pushes.Count); // a follower never pushes
-        Assert.Equal((RtaWire.GetBands, (ushort)2), _device.BandReads[^1]); // bands for the device's channel
+        Assert.Equal((VC.MEAS.RTA_BANDS, (ushort)2), _device.BandReads[^1]); // bands for the device's channel
         Assert.False(_engine.ConfigRejected);
     }
 

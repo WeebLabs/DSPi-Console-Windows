@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -160,6 +161,7 @@ public sealed class NetworkTransport : IDspTransport
             }
         }
         SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
+        FlushProtocolStateChanged();
         UpdateConnected();
         if (dial != null) Dial(dial);
     }
@@ -184,6 +186,34 @@ public sealed class NetworkTransport : IDspTransport
         _boundHandle = (byte)info.Handle;
         _boundName = info.Name;
         _selected = Device(info.Serial, (byte)info.Handle, info.Name);
+        var nextProto = info.Protocol switch
+        {
+            { Major: 1, Minor: var minor } => ProtocolState.Paged((byte)info.Protocol.Major, (byte)minor),
+            { Major: > 1 } => ProtocolState.Unsupported((byte)info.Protocol.Major),
+            _ => ProtocolState.Unprobed,
+        };
+        if (nextProto != _protocolState)
+        {
+            _protocolState = nextProto;
+            _pendingProtocolEvent = nextProto;
+        }
+    }
+
+    private ProtocolState _protocolState = ProtocolState.Unprobed;
+    private ProtocolState? _pendingProtocolEvent;
+
+    public ProtocolState ProtocolState { get { lock (_lock) return _protocolState; } }
+    public event EventHandler<ProtocolState>? ProtocolStateChanged;
+
+    private void FlushProtocolStateChanged()
+    {
+        ProtocolState? next;
+        lock (_lock)
+        {
+            next = _pendingProtocolEvent;
+            _pendingProtocolEvent = null;
+        }
+        if (next is { } state) ProtocolStateChanged?.Invoke(this, state);
     }
 
     /// <summary>A remote device as the picker lists it.</summary>
@@ -369,6 +399,7 @@ public sealed class NetworkTransport : IDspTransport
             ResolveBindingLocked();
         }
         AvailableDevicesChanged?.Invoke(this, EventArgs.Empty);
+        FlushProtocolStateChanged();
         UpdateConnected();
     }
 
@@ -449,6 +480,7 @@ public sealed class NetworkTransport : IDspTransport
     public string? ErrorMessage { get { lock (_lock) return _errorMessage; } }
     public DSPiDeviceInfo? SelectedDevice { get { lock (_lock) return _selected; } }
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get { lock (_lock) return _devices; } }
+    public ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;
@@ -494,23 +526,25 @@ public sealed class NetworkTransport : IDspTransport
     /// <summary>A SET goes out in order and isn't waited for (as on the Mac):
     /// the view model has already applied the value. A refusal shows only as
     /// the lock notice; the hub's notifications keep the UI honest.</summary>
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+    public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data)
     {
+        if (ProtocolState.IsUnsupported) return LinkStatus.Unsupported;
         if (BoundHandle is not { } handle || _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
-        var req = new LinkCmdRequest(0, handle, LinkDirection.Set, request, value, index, payload: data.ToArray());
+        var req = new LinkCmdRequest(0, handle, LinkDirection.Set, command.Number, value, command.UsbIndex, payload: data.ToArray());
         _ = Submit(req);
         return LinkStatus.Ok;
     }
 
-    public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data)
+    public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data)
     {
         data = Array.Empty<byte>();
+        if (ProtocolState.IsUnsupported) return LinkStatus.Unsupported;
         if (BoundHandle is not { } handle) return LinkStatus.NoDevice;
         bool ui = _isUiThread();
         // A UI-thread caller can't be left waiting on the network.
         if (ui && _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
 
-        var req = new LinkCmdRequest(0, handle, LinkDirection.Get, request, value, index, (ushort)Math.Clamp(length, 0, ushort.MaxValue));
+        var req = new LinkCmdRequest(0, handle, LinkDirection.Get, command.Number, value, command.UsbIndex, (ushort)Math.Clamp(length, 0, ushort.MaxValue));
         var task = Submit(req);
         if (!task.Wait(ui ? UiThreadWait : BackgroundWait)) return LinkStatus.Timeout;
         var response = task.Result;
@@ -538,7 +572,7 @@ public sealed class NetworkTransport : IDspTransport
             catch (AggregateException) { /* fall through to a direct read */ }
             catch (System.Text.Json.JsonException) { }
         }
-        return ControlIn(VendorCommands.GetAllParams, 0, 2, BulkRead.SingleShotLength, out var blob) == LinkStatus.Ok
+        return ControlIn(VC.STORE.ALL_PARAMS, 0, BulkRead.SingleShotLength, out var blob) == LinkStatus.Ok
                && BulkRead.IsComplete(blob)
             ? blob
             : null;
@@ -571,7 +605,13 @@ public sealed class NetworkTransport : IDspTransport
         {
             // Another console holds the device: the one refusal the notice is for.
             LastLockRefused = true;
-            LinkLockNotice.Post();
+            LinkLockNotice.Post(LinkLockNotice.Message);
+        }
+        catch (AggregateException e) when (e.InnerException is LinkRequestException { Code: LinkErrorCode.Denied })
+        {
+            // Viewer session: explain that this console cannot make changes.
+            LastLockRefused = true;
+            LinkLockNotice.Post(LinkLockNotice.DeniedMessage);
         }
         catch (AggregateException) { }
         return false;
@@ -669,7 +709,7 @@ public sealed class NetworkTransport : IDspTransport
                 for (int attempt = 0; attempt <= MaxRetries; attempt++)
                 {
                     response = await _client.CommandAsync(pending.Request).ConfigureAwait(false);
-                    if (response.Status is not (LinkStatus.RateLimited or LinkStatus.Busy)) break;
+                    if (!response.Status.IsRetryable()) break;
                     if (pending.Request.Direction == LinkDirection.Set && Superseded(pending))
                     {
                         // A newer value for the same parameter is already on its
@@ -700,6 +740,13 @@ public sealed class NetworkTransport : IDspTransport
                 }
             }
             if (response.Status == LinkStatus.Locked) LinkLockNotice.Post();
+            else if (pending.Request.Direction == LinkDirection.Set && response.Status != LinkStatus.Ok)
+            {
+                DeviceRefusalNotice.Post(new VendorRefusal(
+                    new VendorCommand((ushort)((pending.Request.WIndex & 0xFF00) | pending.Request.BRequest)),
+                    pending.Request.WValue,
+                    response.Status));
+            }
             pending.Done.TrySetResult(response);
         }
         catch (Exception)

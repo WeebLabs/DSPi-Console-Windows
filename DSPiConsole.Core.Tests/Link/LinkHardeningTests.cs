@@ -83,8 +83,17 @@ public class LinkHardeningTests
     {
         Rejects($$"""{"t":"auth.pair","id":1,"pin":"1","name":"n","role":{{role}}}""");
         Rejects($$"""{"t":"auth.set_role","id":1,"cid":3,"role":{{role}}}""");
-        Assert.ThrowsAny<JsonException>(() =>
-            LinkMessage.Decode($$"""{"t":"ok","id":1,"session":3,"role":{{role}}}""").Should<LinkOk>().DecodeBody<LinkAuthOkBody>());
+        if (role.StartsWith('"'))
+        {
+            // Spec 1.3: an unknown role spelling in auth.ok decodes as Viewer.
+            var ok = LinkMessage.Decode($$"""{"t":"ok","id":1,"session":3,"role":{{role}}}""").Should<LinkOk>().DecodeBody<LinkAuthOkBody>();
+            Assert.Equal(LinkRole.Viewer, ok.Role);
+        }
+        else
+        {
+            Assert.ThrowsAny<JsonException>(() =>
+                LinkMessage.Decode($$"""{"t":"ok","id":1,"session":3,"role":{{role}}}""").Should<LinkOk>().DecodeBody<LinkAuthOkBody>());
+        }
     }
 
     [Fact]
@@ -99,7 +108,7 @@ public class LinkHardeningTests
     public void AnUndefinedRolePermitsNothing()
     {
         Assert.False(((LinkRole)99).Permits(LinkCommandClass.Read));
-        Assert.False(LinkPolicy.Embedded!.IsAllowed((LinkRole)99, 0x50, LinkDirection.Get));
+        Assert.False(LinkPolicy.Embedded!.IsAllowed((LinkRole)99, 0x0140, LinkDirection.Get));
         Assert.Throws<ArgumentOutOfRangeException>(() => ((LinkRole)99).WireName());
     }
 
@@ -171,12 +180,10 @@ public class LinkHardeningTests
 
     [Theory]
     [InlineData("""{"t":"poll.subscribe","id":1,"handle":0,"polls":[null]}""")]
-    [InlineData("""{"t":"hello","proto":{"major":1,"minor":2},"hub":{"id":"u","name":"h","kind":"console"},"auth":"none","caps":[null]}""")]
     [InlineData("""{"t":"poll.unsubscribe","id":1,"handle":0,"slots":null}""")]
     public void ANullInAListIsRefused(string json) => Rejects(json);
 
     [Theory]
-    [InlineData("""{"t":"ok","id":5,"devices":[null]}""", typeof(LinkDeviceListBody))]
     [InlineData("""{"t":"ok","id":2,"clients":[null]}""", typeof(LinkAuthListBody))]
     [InlineData("""{"t":"ok","id":8,"granted":[null]}""", typeof(LinkPollSubscribeBody))]
     [InlineData("""{"t":"ok","id":22,"networks":[null]}""", typeof(LinkWifiScanBody))]

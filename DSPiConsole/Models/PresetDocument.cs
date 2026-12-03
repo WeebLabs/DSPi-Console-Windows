@@ -40,6 +40,13 @@ public sealed class PresetDocument
     /// <summary>Null when the source device had no tube modeller (pre-V31).</summary>
     public PresetTubeBlock? Tube { get; set; }
 
+    /// <summary>Null when the source device had no spatializer (pre-V36).</summary>
+    public PresetSpatialBlock? Spatial { get; set; }
+
+    /// <summary>AC-3 / DTS decode settings; null before V37. Additive. They follow
+    /// output_config_mode on the device, so they apply with the hardware IO.</summary>
+    public PresetDecodeBlock? Decode { get; set; }
+
     public List<PresetChannelBlock> Channels { get; set; } = new();
     public List<PresetCrosspointBlock> Matrix { get; set; } = new();
 
@@ -174,19 +181,148 @@ public sealed class PresetTubeBlock
 public sealed class PresetUpmixBlock
 {
     public bool Enabled { get; set; }
-    public int CenterMode { get; set; }
-    public int SurroundMode { get; set; }
-    public float StrengthPct { get; set; }
-    public float CenterWidthPct { get; set; }
-    public float ThresholdPct { get; set; }
-    public float AttackMs { get; set; }
-    public float ReleaseMs { get; set; }
-    public float DetectorHpfHz { get; set; }
-    public float SurroundDelayMs { get; set; }
-    public float SurroundHpfHz { get; set; }
-    public float SurroundLpfHz { get; set; }
-    public float DecorrPct { get; set; }
-    public float PresenceDb { get; set; }
+    public int CenterMode { get; set; } = (int)UpmixCenterMode.Adaptive;
+    public int SurroundMode { get; set; } = (int)UpmixSurroundMode.Adaptive;
+    public float StrengthPct { get; set; } = UpmixLimits.StrengthDefaultPct;
+    public float CenterWidthPct { get; set; } = UpmixLimits.WidthDefaultPct;
+    public float ThresholdPct { get; set; } = UpmixLimits.ThresholdDefaultPct;
+    public float AttackMs { get; set; } = UpmixLimits.AttackDefaultMs;
+    public float ReleaseMs { get; set; } = UpmixLimits.ReleaseDefaultMs;
+    public float DetectorHpfHz { get; set; } = UpmixLimits.DetHpfDefaultHz;
+    public float SurroundDelayMs { get; set; } = UpmixLimits.SurDelayDefaultMs;
+    public float SurroundHpfHz { get; set; } = UpmixLimits.SurHpfDefaultHz;
+    public float SurroundLpfHz { get; set; } = UpmixLimits.SurLpfDefaultHz;
+    public float DecorrPct { get; set; } = UpmixLimits.DecorrDefaultPct;
+    public float PresenceDb { get; set; } = UpmixLimits.PresenceDefaultDb;
+
+    /// <summary>Additive (v2).</summary>
+    public int? SourceA { get; set; }
+    public int? SourceB { get; set; }
+    public int? ActiveCounts { get; set; }
+    public float? BackOffsetMs { get; set; }
+    public List<PresetUpmixRouteBlock>? Routes { get; set; }
+    public List<PresetUpmixBlock>? AdditionalProfiles { get; set; }
+
+    /// <summary>Written by a v1 device, which routed through the matrix.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsV1 => Routes == null;
+
+    public static PresetUpmixBlock FromProfile(UpmixProfile p) => new()
+    {
+        Enabled = p.Enabled,
+        CenterMode = p.CenterMode,
+        SurroundMode = p.SurroundMode,
+        StrengthPct = p.StrengthPct,
+        CenterWidthPct = p.CenterWidthPct,
+        ThresholdPct = p.CorrThresholdPct,
+        AttackMs = p.AttackMs,
+        ReleaseMs = p.ReleaseMs,
+        DetectorHpfHz = p.DetectorHpfHz,
+        SurroundDelayMs = p.SurroundDelayMs,
+        SurroundHpfHz = p.SurroundHpfHz,
+        SurroundLpfHz = p.SurroundLpfHz,
+        DecorrPct = p.DecorrPct,
+        PresenceDb = p.PresenceDb,
+        SourceA = p.SrcA,
+        SourceB = p.SrcB,
+        ActiveCounts = p.ActiveCounts,
+        BackOffsetMs = p.BackOffsetMs,
+        Routes = p.Routes.Select(PresetUpmixRouteBlock.FromRoute).ToList(),
+    };
+
+    public UpmixProfile ToProfile()
+    {
+        var p = new UpmixProfile
+        {
+            Enabled = Enabled,
+            CenterMode = (byte)Math.Clamp(CenterMode, 0, 2),
+            SurroundMode = (byte)Math.Clamp(SurroundMode, 0, 2),
+            StrengthPct = StrengthPct,
+            CenterWidthPct = CenterWidthPct,
+            CorrThresholdPct = ThresholdPct,
+            AttackMs = AttackMs,
+            ReleaseMs = ReleaseMs,
+            DetectorHpfHz = DetectorHpfHz,
+            SurroundDelayMs = SurroundDelayMs,
+            SurroundHpfHz = SurroundHpfHz,
+            SurroundLpfHz = SurroundLpfHz,
+            DecorrPct = DecorrPct,
+            PresenceDb = PresenceDb,
+        };
+        if (SourceA is { } a) p.SrcA = Math.Clamp(a, 0, 7);
+        if (SourceB is { } b) p.SrcB = Math.Clamp(b, 0, 7);
+        if (ActiveCounts is { } m) p.ActiveCounts = (byte)(m & UpmixLimits.CountsMask);
+        if (BackOffsetMs is { } o) p.BackOffsetMs = Math.Clamp(o, UpmixLimits.BackOffsetMinMs, UpmixLimits.BackOffsetMaxMs);
+        if (Routes != null)
+        {
+            int count = Math.Min(Routes.Count, UpmixLimits.NumGen);
+            for (int g = 0; g < count; g++) p.Routes[g] = Routes[g].ToRoute();
+        }
+        return p;
+    }
+}
+
+public sealed class PresetUpmixRouteBlock
+{
+    public int OutputMask { get; set; }
+    public float TrimDb { get; set; }
+    public bool Invert { get; set; }
+
+    public static PresetUpmixRouteBlock FromRoute(UpmixRoute r) => new()
+    {
+        OutputMask = r.OutMask,
+        TrimDb = r.TrimDb,
+        Invert = r.Invert,
+    };
+
+    public UpmixRoute ToRoute() => new((ushort)(OutputMask & 0xFFFF), UpmixRoute.Q1FromDb(TrimDb), Invert);
+}
+
+/// <summary>Stereo spatializer (V36). Defaults are the firmware's.</summary>
+public sealed class PresetSpatialBlock
+{
+    public bool Enabled { get; set; }
+    public int Mode { get; set; } = SpatialMode.Width;
+    public int PairMask { get; set; } = SpatialLimits.DefaultPairs;
+    public float WidthPct { get; set; } = SpatialLimits.DefaultWidthPct;
+    public float BassWidthPct { get; set; } = SpatialLimits.DefaultBassWidthPct;
+    public float ShelfHz { get; set; } = SpatialLimits.DefaultShelfHz;
+    public float SpanDeg { get; set; } = SpatialLimits.DefaultSpanDeg;
+    public float AttenDb { get; set; } = SpatialLimits.DefaultAttenDb;
+    public float MidPct { get; set; } = SpatialLimits.DefaultMidPct;
+    public float TrimDb { get; set; } = SpatialLimits.DefaultTrimDb;
+
+    public static PresetSpatialBlock FromConfig(SpatialConfig c) => new()
+    {
+        Enabled = c.Enabled,
+        Mode = c.Mode,
+        PairMask = c.PairMask,
+        WidthPct = c.WidthPct,
+        BassWidthPct = c.BassWidthPct,
+        ShelfHz = c.ShelfHz,
+        SpanDeg = c.SpanDeg,
+        AttenDb = c.AttenDb,
+        MidPct = c.MidPct,
+        TrimDb = c.TrimDb,
+    };
+
+    public SpatialConfig ToConfig()
+    {
+        bool knownMode = Mode >= 0 && Mode <= SpatialMode.Xtc;
+        return new SpatialConfig
+        {
+            Enabled = Enabled && knownMode,
+            Mode = knownMode ? (byte)Mode : SpatialMode.Width,
+            PairMask = (byte)(PairMask & 0xFF),
+            WidthPct = Math.Clamp(WidthPct, SpatialLimits.WidthMinPct, SpatialLimits.WidthMaxPct),
+            BassWidthPct = Math.Clamp(BassWidthPct, SpatialLimits.BassWidthMinPct, SpatialLimits.BassWidthMaxPct),
+            ShelfHz = Math.Clamp(ShelfHz, SpatialLimits.ShelfMinHz, SpatialLimits.ShelfMaxHz),
+            SpanDeg = Math.Clamp(SpanDeg, SpatialLimits.SpanMinDeg, SpatialLimits.SpanMaxDeg),
+            AttenDb = Math.Clamp(AttenDb, SpatialLimits.AttenMinDb, SpatialLimits.AttenMaxDb),
+            MidPct = Math.Clamp(MidPct, SpatialLimits.MidMinPct, SpatialLimits.MidMaxPct),
+            TrimDb = Math.Clamp(TrimDb, SpatialLimits.TrimMinDb, SpatialLimits.TrimMaxDb),
+        };
+    }
 }
 
 /// <summary>
@@ -259,6 +395,31 @@ public sealed class PresetLimiterBlock
         ThresholdDb = float.IsNaN(ThresholdDb) ? LimiterLimits.DefaultThresholdDb : LimiterLimits.ClampThreshold(ThresholdDb),
         ReleaseMs = float.IsNaN(ReleaseMs) ? LimiterLimits.DefaultReleaseMs : LimiterLimits.ClampRelease(ReleaseMs),
         LinkGroup = LimiterLimits.ClampLinkGroup(LinkGroup),
+    };
+}
+
+/// <summary>AC-3 / DTS decode settings. Additive (wire V37+).</summary>
+public sealed class PresetDecodeBlock
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>0 off, 1 full, 2 half (AC-3 only).</summary>
+    public int DrcMode { get; set; } = DecodeDrcMode.Full;
+    /// <summary>0 ignore, 1 apply.</summary>
+    public int DialnormMode { get; set; } = DecodeDialnormMode.Apply;
+
+    public static PresetDecodeBlock From(DecodeConfig c) => new()
+    {
+        Enabled = c.Enabled,
+        DrcMode = c.DrcMode,
+        DialnormMode = c.DialnormMode,
+    };
+
+    /// <summary>Out-of-range values take the defaults, as the firmware does.</summary>
+    public DecodeConfig ToConfig() => new()
+    {
+        Enabled = Enabled,
+        DrcMode = DrcMode is >= 0 and <= DecodeDrcMode.Half ? (byte)DrcMode : DecodeDrcMode.Full,
+        DialnormMode = DialnormMode is >= 0 and <= DecodeDialnormMode.Apply ? (byte)DialnormMode : DecodeDialnormMode.Apply,
     };
 }
 
@@ -336,10 +497,20 @@ public sealed class PresetIoBlock
     /// bit 1 = input 3, bit 2 = input 4.</summary>
     public byte SpdifEnabledExt { get; set; }
 
+    /// <summary>Additive: S/PDIF input block switch and count (firmware 1.1.7).
+    /// When absent, the block is on and the count is the highest input
+    /// <see cref="SpdifEnabledExt"/> enables.</summary>
+    public bool? SpdifInputEnabled { get; set; }
+    public int? SpdifInputCount { get; set; }
+
     /// <summary>I2S RX data GPIOs for pairs 0..3.</summary>
     public byte[] I2sRxPins { get; set; } = new byte[4];
     public int I2sInputChannels { get; set; } = 2;
     public uint I2sInputRateHz { get; set; } = 48000;
+
+    /// <summary>Additive: I2S input block switch (firmware 1.1.7). When absent,
+    /// it is on only if the document selects I2S as the input source.</summary>
+    public bool? I2sInputEnabled { get; set; }
 
     public bool AdatEnabled { get; set; }
     public byte AdatPin { get; set; }
@@ -359,6 +530,32 @@ public sealed class PresetIoBlock
     public byte SpdifRxPinAt(int index) =>
         index == 3 && SpdifRxPin4.HasValue ? SpdifRxPin4.Value
         : index < SpdifRxPins.Length ? SpdifRxPins[index] : (byte)0;
+
+    /// <summary>S/PDIF block switch, from the additive field or its migration.</summary>
+    [JsonIgnore]
+    public bool ResolvedSpdifEnabled => SpdifInputEnabled ?? true;
+
+    /// <summary>S/PDIF block count (1..4), from the additive field or, for an
+    /// older document, the highest input <see cref="SpdifEnabledExt"/> names.
+    /// A sparse mask (e.g. only input 3) becomes count 3.</summary>
+    [JsonIgnore]
+    public int ResolvedSpdifCount
+    {
+        get
+        {
+            if (SpdifInputCount is int n) return Math.Clamp(n, 1, 4);
+            int mask = SpdifEnabledExt & 0x07;
+            if ((mask & 0x04) != 0) return 4;
+            if ((mask & 0x02) != 0) return 3;
+            if ((mask & 0x01) != 0) return 2;
+            return 1;
+        }
+    }
+
+    /// <summary>I2S block switch, from the additive field or its migration
+    /// (on only when the document selects I2S as its input source).</summary>
+    public bool ResolvedI2sEnabled(int inputSource) =>
+        I2sInputEnabled ?? (inputSource == 2);
 }
 
 public sealed class PresetDacHwMuteBlock

@@ -39,6 +39,24 @@ public partial class MainViewModel
 
         HookCsAuxNotifications();
 
+        _device.SpdifFormatNotified += (_, evt) =>
+        {
+            // A raw DTS CD starting from PCM reads "other, muted" for about one
+            // frame before it is confirmed; hold off on publishing that transient
+            // state and re-read 50 ms later.
+            bool probing = evt.Format == SpdifStreamFormat.Other && evt.Muted && !BitstreamStatus.IsBitstream;
+            if (!probing)
+            {
+                _dispatcher.TryEnqueue(() =>
+                    PublishBitstreamStatus(BitstreamStatus.WithAppliedNotify(
+                        evt.Format, evt.DataType, evt.Muted, evt.Flags)));
+            }
+            if (probing)
+                Task.Run(async () => { await Task.Delay(50); FetchBitstreamStatus(); });
+            else
+                Task.Run(FetchBitstreamStatus);
+        };
+
         _device.StatusEventNotified += (_, eventId) =>
         {
             switch (eventId)
@@ -67,6 +85,16 @@ public partial class MainViewModel
         { Task.Run(FetchCrossfeed); return; }
         // The appended sections are matched from the last one down: each range
         // is open-ended, so an earlier one would swallow every later section.
+        if (off >= BulkParamsParser.OffsetDecode)
+        {
+            if (n.Payload.Length == 1 && ApplyNotifiedDecodeParam(off, n.Payload)) return;
+            Task.Run(FetchDecodeConfig);
+            return;
+        }
+        if (off >= BulkParamsParser.OffsetSpatial)
+        { Task.Run(FetchSpatial); return; }
+        if (off >= BulkParamsParser.OffsetUpmix2)
+        { Task.Run(FetchUpmix); return; }
         if (off >= BulkParamsParser.OffsetLimiter)
         { Task.Run(FetchLimiter); return; }
         if (off >= BulkParamsParser.OffsetTube)
@@ -113,6 +141,16 @@ public partial class MainViewModel
             // rather than being hard-coded.
             int tail = BulkParamsParser.InputCfgTailOffset(_device.WireFormatVersion);
             if (sub == tail + 1) Task.Run(FetchI2sClockConfig);             // i2s clock mode
+            else if (sub == tail + 3 && _device.WireFormatVersion >= 34)
+            {
+                // V34+: tail+3 is the combined input_enable_p1 mask (SPDIF/I2S/ADAT).
+                Task.Run(() =>
+                {
+                    FetchSpdifInputConfig();
+                    FetchI2sInputEnable();
+                    FetchAdatInputConfig();
+                });
+            }
             else if (sub >= tail + 2 && sub <= tail + 4) Task.Run(FetchAdatInputConfig);
             else if (sub == 1 || (sub >= 8 && sub <= tail)) Task.Run(FetchSpdifInputConfig);
             else switch (sub)

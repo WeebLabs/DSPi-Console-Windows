@@ -181,19 +181,22 @@ public sealed class LinkSessionHandler : ILinkConnection
     private void HandleHello(LinkHelloClient hello)
     {
         LinkLog.Write($"hub: hello from {hello.Client.Name} ({hello.Client.App} {hello.Client.Version}, proto {hello.Version.Major}.{hello.Version.Minor}) at {_peer}");
-        var auth = _hub.Auth;
-        var mode = auth.AuthMode;
-        Send(new LinkHelloHub(
-            new LinkHubInfo(auth.HubId.ToString().ToLowerInvariant(), auth.HubName, LinkHubKind.Console, AppVersion),
-            mode,
-            Capabilities,
-            Limits: new LinkLimits(MaxFrame, MaxPayload, MaxInflight, PollMaxHz, PollBudgetBps),
-            PinSourceWire: mode == LinkAuthMode.Pin ? auth.PinSource : null));
-        // Open access: every connection is an admin session, opened with the
-        // hello (spec 6.1). A client that wants its session id may still send
-        // auth.pair and gets the usual ok.
-        if (mode == LinkAuthMode.None && !IsAuthenticated)
-            OpenSession(null, LinkRole.Admin, null, null);
+        _hub.WithAuthGate(() =>
+        {
+            var auth = _hub.Auth;
+            var mode = auth.AuthMode;
+            Send(new LinkHelloHub(
+                new LinkHubInfo(auth.HubId.ToString().ToLowerInvariant(), auth.HubName, LinkHubKind.Console, AppVersion),
+                mode,
+                Capabilities,
+                Limits: new LinkLimits(MaxFrame, MaxPayload, MaxInflight, PollMaxHz, PollBudgetBps),
+                PinSourceWire: mode == LinkAuthMode.Pin ? auth.PinSource : null));
+            // Open access: every connection is an admin session, opened with the
+            // hello (spec 6.1). A client that wants its session id may still send
+            // auth.pair or auth.token and gets the usual ok.
+            if (mode == LinkAuthMode.None && !IsAuthenticated)
+                OpenSession(null, LinkRole.Admin, null, null);
+        });
     }
 
     private static IReadOnlyList<string> Capabilities
@@ -214,22 +217,33 @@ public sealed class LinkSessionHandler : ILinkConnection
 
     private void HandleAuthToken(LinkAuthToken m)
     {
-        var result = _hub.Auth.Authenticate(m.Token, _peer);
-        if (result.Client is { } client) OpenSession(client.Cid, client.Role, m.Id, null);
-        else AuthFailed(result.Failure, m.Id);
+        _hub.WithAuthGate(() =>
+        {
+            if (_hub.Auth.AuthMode == LinkAuthMode.None)
+            {
+                OpenSession(null, LinkRole.Admin, m.Id, null);
+                return;
+            }
+            var result = _hub.Auth.Authenticate(m.Token, _peer);
+            if (result.Client is { } client) OpenSession(client.Cid, client.Role, m.Id, null);
+            else AuthFailed(result.Failure, m.Id);
+        });
     }
 
     private void HandleAuthPair(LinkAuthPair m)
     {
-        // Open access: no PIN, every connection is admin (spec 6.1).
-        if (_hub.Auth.AuthMode == LinkAuthMode.None)
+        _hub.WithAuthGate(() =>
         {
-            OpenSession(null, LinkRole.Admin, m.Id, null);
-            return;
-        }
-        var result = _hub.Auth.Pair(m.Pin, m.Name, m.Role ?? LinkRole.Control, _peer);
-        if (result.Client is { } client) OpenSession(client.Cid, client.Role, m.Id, result.Token);
-        else AuthFailed(result.Failure, m.Id);
+            // Open access: no PIN, every connection is admin (spec 6.1).
+            if (_hub.Auth.AuthMode == LinkAuthMode.None)
+            {
+                OpenSession(null, LinkRole.Admin, m.Id, null);
+                return;
+            }
+            var result = _hub.Auth.Pair(m.Pin, m.Name, m.Role ?? LinkRole.Control, _peer);
+            if (result.Client is { } client) OpenSession(client.Cid, client.Role, m.Id, result.Token);
+            else AuthFailed(result.Failure, m.Id);
+        });
     }
 
     /// <summary>Answers the failure; once the address has reached the failure
@@ -249,6 +263,18 @@ public sealed class LinkSessionHandler : ILinkConnection
     {
         LinkHubSession? old;
         lock (_lock) old = _session;
+        if (old != null && (_hub.Auth.AuthMode == LinkAuthMode.None || (clientId != null && old.ClientId == clientId)))
+        {
+            // Keep the existing session (preserving its polls and lock, spec 6.1).
+            if (_hub.Auth.AuthMode == LinkAuthMode.None)
+                old.Role = role = LinkRole.Admin;
+            if (reply is { } rid)
+            {
+                var policy = LinkPolicyDescriptor.From(_hub.Policy.Denied(role));
+                Send(LinkOk.WithBody(rid, new LinkAuthOkBody(old.Id, role, token, policy)));
+            }
+            return;
+        }
         if (old != null) _hub.CloseSession(old.Id);
 
         var session = _hub.OpenSession(role, clientId: clientId);
@@ -333,16 +359,33 @@ public sealed class LinkSessionHandler : ILinkConnection
 
     private void HandleSnapshot(LinkDeviceSnapshotRequest m)
     {
-        if (m.Handle != _hub.CurrentHandle || !_hub.IsDeviceAttached || _hub.CurrentSnapshot() is not { } snapshot)
+        if (Current is not { } session || m.Handle != _hub.CurrentHandle || !_hub.IsDeviceAttached)
         {
             LinkLog.Write($"hub: no snapshot for handle {m.Handle} (attached {_hub.IsDeviceAttached}, handle {_hub.CurrentHandle})");
             Send(new LinkErr(LinkErrorCode.NoDevice, m.Id));
             return;
         }
-        int age = (int)Math.Max(0, snapshot.Age.TotalMilliseconds);
-        Send(LinkOk.WithBody(m.Id, new LinkSnapshotBody(m.Handle, snapshot.WireVersion, age,
-            Convert.ToBase64String(snapshot.Bulk),
-            snapshot.Status is { } status ? Convert.ToBase64String(status) : null)));
+        _hub.ReadSnapshotForSession(session.Id, (byte)m.Handle, (snapshot, status) =>
+        {
+            if (snapshot == null)
+            {
+                Send(new LinkErr(status switch
+                {
+                    LinkStatus.NoDevice => LinkErrorCode.NoDevice,
+                    LinkStatus.Locked => LinkErrorCode.Locked,
+                    LinkStatus.Denied => LinkErrorCode.Denied,
+                    LinkStatus.Busy or LinkStatus.BulkLocked or LinkStatus.VcBusy => LinkErrorCode.Busy,
+                    LinkStatus.RateLimited => LinkErrorCode.RateLimited,
+                    LinkStatus.Unsupported or LinkStatus.VcUnsupported => LinkErrorCode.Unsupported,
+                    _ => LinkErrorCode.Internal,
+                }, m.Id));
+                return;
+            }
+            int age = (int)Math.Max(0, snapshot.Age.TotalMilliseconds);
+            Send(LinkOk.WithBody(m.Id, new LinkSnapshotBody(m.Handle, snapshot.WireVersion, age,
+                Convert.ToBase64String(snapshot.Bulk),
+                snapshot.Status is { } st ? Convert.ToBase64String(st) : null)));
+        });
     }
 
     private void HandleRename(LinkDeviceRename m)
@@ -389,6 +432,11 @@ public sealed class LinkSessionHandler : ILinkConnection
     private void HandlePollSubscribe(LinkPollSubscribe m)
     {
         if (Current is not { } session) return;
+        if (m.Polls.Count == 0)
+        {
+            Send(new LinkErr(LinkErrorCode.BadRequest, m.Id, "polls must not be empty"));
+            return;
+        }
         if (m.Handle is < 0 or > 255)
         {
             Send(new LinkErr(LinkErrorCode.NoDevice, m.Id));
@@ -404,7 +452,11 @@ public sealed class LinkSessionHandler : ILinkConnection
             Send(new LinkErr(LinkErrorCode.BadRequest, m.Id, "poll out of range"));
             return;
         }
-        var granted = _hub.SubscribePolls(session.Id, (byte)m.Handle, m.Polls);
+        if (_hub.SubscribePolls(session.Id, (byte)m.Handle, m.Polls) is not { } granted)
+        {
+            Send(new LinkErr(LinkErrorCode.NoDevice, m.Id));
+            return;
+        }
         Send(LinkOk.WithBody(m.Id, new LinkPollSubscribeBody(granted)));
     }
 

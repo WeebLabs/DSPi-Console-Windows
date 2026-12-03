@@ -85,6 +85,21 @@ public sealed class LinkSharingTests : IDisposable
     }
 
     [Fact]
+    public async Task OfflineDevicesAreOmittedFromTxtAndInfo()
+    {
+        _sharing.Start(0);
+        _hub.AttachDevice(new FakeHubDevice());
+        Until(() => _ads.Txt!.DeviceCount == 1);
+
+        _hub.DetachDevice();
+        Until(() => _ads.Txt!.DeviceCount == 0);
+
+        using var http = new HttpClient();
+        var json = await http.GetStringAsync($"http://127.0.0.1:{_sharing.BoundPort}/dspi/v1/info");
+        Assert.Empty(System.Text.Json.Nodes.JsonNode.Parse(json)!["devices"]!.AsArray());
+    }
+
+    [Fact]
     public void ASessionComingAndGoingDoesntReadvertise()
     {
         _sharing.Start(0);

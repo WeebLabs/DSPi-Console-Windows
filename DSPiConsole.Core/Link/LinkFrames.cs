@@ -106,10 +106,13 @@ public abstract record LinkFrame
             }
             case LinkFrameType.CmdResponse:
             {
-                var status = r.Status();
+                byte rawStatus = r.U8();
+                var status = rawStatus is >= 0x08 and <= 0x7F && !LinkStatusExtensions.IsDefined(rawStatus)
+                    ? LinkStatus.Error
+                    : (LinkStatus)rawStatus;
                 r.U8(); // reserved
                 ushort length = r.U16();
-                return new LinkCmdResponse(tag, status, r.Bytes(length));
+                return new LinkCmdResponse(tag, status, r.Bytes(length)) { RawStatus = rawStatus };
             }
             case LinkFrameType.Notify:
             {
@@ -256,6 +259,12 @@ public sealed record LinkCmdRequest : LinkFrame
     public ushort WValue { get; init; }
     public ushort WIndex { get; init; }
 
+    /// <summary>16-bit paged command ID <c>(wIndex &amp; 0xFF00) | bRequest</c>.</summary>
+    public ushort CommandId => (ushort)((WIndex & 0xFF00) | BRequest);
+
+    /// <summary>True when <see cref="WIndex"/> carries a non-zero command page.</summary>
+    public bool IsPaged => (WIndex >> 8) != 0;
+
     /// <summary>SET: the payload's length, always (a value set by hand is
     /// ignored). GET: the number of bytes requested.</summary>
     public ushort WLength
@@ -289,12 +298,19 @@ public sealed record LinkCmdResponse(ushort Tag, LinkStatus Status, byte[] Paylo
 {
     public LinkCmdResponse(ushort tag, LinkStatus status) : this(tag, status, Array.Empty<byte>()) { }
 
+    /// <summary>Raw wire status byte; preserved for unnamed firmware codes
+    /// (0x08..0x7F) which map to <see cref="LinkStatus.Error"/> (spec 8.1).</summary>
+    public byte RawStatus { get; init; } = (byte)Status;
+
+    /// <summary>True when <see cref="RawStatus"/> is not in this build's <see cref="LinkStatus"/> table.</summary>
+    public bool HasUnrecognizedStatus => !LinkStatusExtensions.IsDefined(RawStatus);
+
     public override LinkFrameType Type => LinkFrameType.CmdResponse;
 
     private protected override void Write(Writer w)
     {
         w.U16(Tag);
-        w.U8((byte)Status);
+        w.U8(RawStatus);
         w.U8(0); // reserved
         w.U16(Length(Payload.Length));
         w.Bytes(Payload);

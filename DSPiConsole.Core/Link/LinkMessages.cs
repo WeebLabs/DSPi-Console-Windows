@@ -171,12 +171,12 @@ public static class LinkPinSource
 
 // ── Shared objects ──
 
-/// <summary>Protocol version. Defaults to 1.2, the version this build speaks.
+/// <summary>Protocol version. Defaults to 1.3, the version this build speaks.
 /// A peer that omits it is read as 1.0.</summary>
 public sealed record LinkProtoVersion
 {
     public const int CurrentMajor = 1;
-    public const int CurrentMinor = 2;
+    public const int CurrentMinor = 3;
 
     /// <summary>This build's version.</summary>
     public LinkProtoVersion() : this(CurrentMajor, CurrentMinor) { }
@@ -225,7 +225,8 @@ public sealed record LinkLimits(
 /// <summary>The session's effective denial list: [bRequest, dir] pairs, so a
 /// client can grey out controls instead of guessing the hub's table.</summary>
 public sealed record LinkPolicyDescriptor(
-    [property: JsonPropertyName("denied")] IReadOnlyList<IReadOnlyList<int>>? Denied = null)
+    [property: JsonPropertyName("denied")] IReadOnlyList<IReadOnlyList<int>>? Denied = null,
+    [property: JsonPropertyName("denied_ids"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IReadOnlyList<int>>? DeniedIds = null)
 {
     [JsonIgnore]
     public IReadOnlyList<(byte BRequest, LinkDirection Direction)> DeniedCommands =>
@@ -234,9 +235,25 @@ public sealed record LinkPolicyDescriptor(
             .Select(p => ((byte)p[0], (LinkDirection)p[1]))
             .ToList();
 
+    [JsonIgnore]
+    public IReadOnlyList<(ushort Id, LinkDirection Direction)> DeniedCommandIds =>
+        (DeniedIds ?? Array.Empty<IReadOnlyList<int>>())
+            .Where(p => p != null && p.Count >= 2 && p[0] is >= 0 and <= 65535 && p[1] is 0 or 1)
+            .Select(p => ((ushort)p[0], (LinkDirection)p[1]))
+            .ToList();
+
     public static LinkPolicyDescriptor From(IEnumerable<(byte Code, LinkDirection Direction)> denied) =>
         new(denied.Select(d => (IReadOnlyList<int>)new[] { (int)d.Code, (int)d.Direction }).ToList());
+
+    public static LinkPolicyDescriptor From(IEnumerable<(ushort Id, LinkDirection Direction)> denied) =>
+        new(Array.Empty<IReadOnlyList<int>>(),
+            denied.Select(d => (IReadOnlyList<int>)new[] { (int)d.Id, (int)d.Direction }).ToList());
 }
+
+/// <summary>Vendor command protocol version spoken by a paged device (spec 1.3).</summary>
+public sealed record LinkDeviceProtocol(
+    [property: JsonPropertyName("major")] int Major,
+    [property: JsonPropertyName("minor")] int Minor);
 
 public sealed record LinkDeviceInfo(
     [property: JsonPropertyName("handle")] int Handle,
@@ -252,7 +269,9 @@ public sealed record LinkDeviceInfo(
     [property: JsonPropertyName("state")] LinkDeviceState? State = null,
     [property: JsonPropertyName("link")] LinkDeviceLinkKind? Link = null,
     /// <summary>Session holding the exclusive lock; absent or null when free.</summary>
-    [property: JsonPropertyName("locked_by")] int? LockedBy = null);
+    [property: JsonPropertyName("locked_by")] int? LockedBy = null,
+    /// <summary>Vendor command protocol version; present on paged boards (1.0), absent on 1.1.6 legacy.</summary>
+    [property: JsonPropertyName("protocol")] LinkDeviceProtocol? Protocol = null);
 
 /// <summary>One entry of a poll.subscribe request: the GET to run and how often.</summary>
 public sealed record LinkPollSpec(
@@ -465,8 +484,8 @@ public sealed record LinkHelloClient(
 /// unless given; a received hello must carry one (spec 7.2).</summary>
 public sealed record LinkHelloHub(
     [property: JsonPropertyName("hub")] LinkHubInfo Hub,
-    [property: JsonPropertyName("auth")] LinkAuthMode Auth,
-    [property: JsonPropertyName("caps")] IReadOnlyList<string> Caps,
+    [property: JsonPropertyName("auth"), JsonConverter(typeof(LinkLenientAuthModeConverter))] LinkAuthMode Auth,
+    [property: JsonPropertyName("caps"), JsonConverter(typeof(LinkLenientStringListConverter))] IReadOnlyList<string> Caps,
     LinkProtoVersion? Proto = null,
     [property: JsonPropertyName("limits")] LinkLimits? Limits = null,
     /// <summary>"window" or "fixed", present only when auth is pin (1.2).</summary>
@@ -851,14 +870,15 @@ public sealed record LinkOk : LinkMessage
 /// <summary>Reply to auth.token and auth.pair; token is present only for pair.</summary>
 public sealed record LinkAuthOkBody(
     [property: JsonPropertyName("session")] int Session,
-    [property: JsonPropertyName("role")] LinkRole Role,
+    [property: JsonPropertyName("role"), JsonConverter(typeof(LinkLenientRoleConverter))] LinkRole Role,
     [property: JsonPropertyName("token")] string? Token = null,
     [property: JsonPropertyName("policy")] LinkPolicyDescriptor? Policy = null)
 {
     public override string ToString() => $"LinkAuthOkBody {{ Session = {Session}, Role = {Role}, Token = {(Token == null ? "none" : "set")} }}";
 }
 
-public sealed record LinkDeviceListBody([property: JsonPropertyName("devices")] IReadOnlyList<LinkDeviceInfo> Devices);
+public sealed record LinkDeviceListBody(
+    [property: JsonPropertyName("devices"), JsonConverter(typeof(LinkLenientDeviceListConverter))] IReadOnlyList<LinkDeviceInfo> Devices);
 
 public sealed record LinkAuthListBody([property: JsonPropertyName("clients")] IReadOnlyList<LinkAuthClient> Clients);
 

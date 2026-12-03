@@ -1,9 +1,45 @@
+using System.Runtime.InteropServices;
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Models;
+using DSPiConsole.Core.Protocol;
 using LibUsbDotNet;
 using LibUsbDotNet.LibUsb;
 using LibUsbDotNet.Main;
 
 namespace DSPiConsole.Usb.Transport;
+
+internal interface IUsbControlChannel
+{
+    (int Transferred, Error? Error) ControlTransfer(
+        byte requestType,
+        byte request,
+        ushort value,
+        ushort index,
+        byte[] buffer,
+        int length,
+        uint timeoutMs);
+}
+
+internal sealed class LibUsbControlChannel : IUsbControlChannel
+{
+    private readonly IUsbDevice _device;
+
+    public LibUsbControlChannel(IUsbDevice device) => _device = device;
+
+    public (int Transferred, Error? Error) ControlTransfer(
+        byte requestType,
+        byte request,
+        ushort value,
+        ushort index,
+        byte[] buffer,
+        int length,
+        uint timeoutMs)
+    {
+        var setupPacket = new UsbSetupPacket(requestType, request, value, index, length);
+        int transferred = _device.ControlTransfer(setupPacket, buffer, 0, length);
+        return transferred < 0 ? (transferred, (Error)transferred) : (transferred, null);
+    }
+}
 
 /// <summary>
 /// The DSPi over USB, through LibUsbDotNet on the WinUSB-bound vendor
@@ -26,11 +62,15 @@ public sealed class UsbTransport : IDspTransport
     private const byte RequestTypeOut = 0x41;
     private const byte RequestTypeIn = 0xC1;
 
+    /// <summary>Per-request USB control transfer timeout (~1.5 s).</summary>
+    public const uint TransferTimeoutMs = 1500;
+
     /// <summary>The local UI's session, as on a hub (the Mac's LinkHub.localSessionID).</summary>
     public const ushort LocalSession = 1;
 
     private readonly UsbContext _context = new();
     private IUsbDevice? _device;
+    private IUsbControlChannel? _channel;
     private bool _interfaceClaimed;
     private byte _openBusNumber;
     private byte _openAddress;
@@ -46,6 +86,8 @@ public sealed class UsbTransport : IDspTransport
     private bool _isConnected;
     private string? _errorMessage;
     private ulong _generation;
+    private ProtocolState _protocolState = ProtocolState.Unprobed;
+    private DeviceCommandSet? _commandSet;
 
     // Notification endpoint state (bulk IN EP 0x83, V7+ firmware).
     private UsbEndpointReader? _notifyReader;
@@ -62,18 +104,29 @@ public sealed class UsbTransport : IDspTransport
         _pollTimer.AutoReset = true;
     }
 
+    internal UsbTransport(IUsbControlChannel channel)
+    {
+        _pollTimer = new System.Timers.Timer(500) { AutoReset = true };
+        _channel = channel;
+        _generation = 1;
+        _isConnected = true;
+    }
+
     public ushort Session => LocalSession;
     public ulong Generation => Interlocked.Read(ref _generation);
     public bool IsConnected => _isConnected;
     public string? ErrorMessage => _errorMessage;
     public DSPiDeviceInfo? SelectedDevice => _selectedDeviceInfo;
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices => _availableDevices;
+    public ProtocolState ProtocolState { get { lock (_lock) return _protocolState; } }
+    public ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;
     public event EventHandler? AvailableDevicesChanged;
     public event EventHandler? ErrorMessageChanged;
     public event EventHandler? SelectedDeviceChanged;
+    public event EventHandler<ProtocolState>? ProtocolStateChanged;
     public event EventHandler<LinkNotification>? NotificationReceived;
 
     private void SetError(string? message)
@@ -98,19 +151,30 @@ public sealed class UsbTransport : IDspTransport
     /// </summary>
     private static string? ReadSerialFromDevice(IUsbDevice tempDevice)
     {
-        var setupPacket = new UsbSetupPacket(RequestTypeIn, VendorCommands.GetSerial, 0, VendorInterfaceNumber, 16);
         var buffer = new byte[16];
-        int transferred;
+        int transferred = 0;
         try
         {
-            transferred = tempDevice.ControlTransfer(setupPacket, buffer, 0, buffer.Length);
+            var paged = new UsbSetupPacket(RequestTypeIn, VC.SYS.SERIAL.Number, 0, VC.SYS.SERIAL.UsbIndex, 16);
+            transferred = tempDevice.ControlTransfer(paged, buffer, 0, buffer.Length);
         }
         catch
         {
-            // Hot-plug races and brief WinUSB stalls can throw here during
-            // enumeration / open-by-serial. Treat them as "no serial" so the
-            // poll loop just skips this device and retries on the next tick.
-            return null;
+            transferred = 0;
+        }
+        if (transferred <= 0)
+        {
+            // Fallback for Legacy devices so they can still be opened and identified.
+            try
+            {
+                const byte legacyGetSerial = 0x7E;
+                var legacy = new UsbSetupPacket(RequestTypeIn, legacyGetSerial, 0, VendorInterfaceNumber, 16);
+                transferred = tempDevice.ControlTransfer(legacy, buffer, 0, buffer.Length);
+            }
+            catch
+            {
+                return null;
+            }
         }
         if (transferred > 0)
             return System.Text.Encoding.ASCII.GetString(buffer, 0, transferred).TrimEnd('\0');
@@ -328,7 +392,15 @@ public sealed class UsbTransport : IDspTransport
     private void ProbeIfIdle()
     {
         if (Environment.TickCount64 - Interlocked.Read(ref _lastTransferTicks) < IdleProbeAfter.TotalMilliseconds) return;
-        ControlIn(VendorCommands.GetSerial, 0, VendorInterfaceNumber, 16, out _);
+        var state = ProtocolState;
+        if (state.IsPaged)
+            ControlIn(VC.SYS.SERIAL, 0, 16, out _);
+        else if (state.IsLegacy)
+            ControlIn(LegacyOpcode.GetPlatform, 0, VendorInterfaceNumber, 7, out _, expectedGeneration: null);
+        else if (state.IsUnprobed)
+            ProbeProtocol();
+        else
+            ControlIn(VC.SYS.PROTOCOL_INFO, 0, ProtocolProbe.ReplyLength, out _);
     }
 
     /// <summary>
@@ -420,6 +492,7 @@ public sealed class UsbTransport : IDspTransport
                 }
 
                 _device = opened;
+                _channel = new LibUsbControlChannel(opened);
                 _interfaceClaimed = openedClaimed;
                 _openBusNumber = openedKey.bus;
                 _openAddress = openedKey.addr;
@@ -430,10 +503,14 @@ public sealed class UsbTransport : IDspTransport
                 _deviceLost = false;
                 _consecutiveIoErrors = 0;
                 Interlocked.Increment(ref _generation);
+                _protocolState = ProtocolState.Unprobed;
+                _commandSet = null;
+                ProbeProtocolLocked();
                 _isConnected = true;
                 _errorMessage = null; // reported with Connected
 
                 StartNotifyListener(opened);
+                ProtocolStateChanged?.Invoke(this, _protocolState);
                 Connected?.Invoke(this, deviceInfo);
             }
             catch (Exception ex)
@@ -494,12 +571,19 @@ public sealed class UsbTransport : IDspTransport
             try { _device.Close(); } catch { }
         }
         _device = null;
+        _channel = null;
         _interfaceClaimed = false;
         _openBusNumber = 0;
         _openAddress = 0;
         _openDeviceSerial = null;
+        bool protocolChanged = _protocolState != ProtocolState.Unprobed;
+        _protocolState = ProtocolState.Unprobed;
+        _commandSet = null;
 
         _isConnected = false;
+
+        if (protocolChanged)
+            ProtocolStateChanged?.Invoke(this, _protocolState);
 
         if (wasConnected)
         {
@@ -525,83 +609,197 @@ public sealed class UsbTransport : IDspTransport
         ScanDevices();
     }
 
-    // ── Transfers ──
+    // ── Protocol probe & Transfers ──
 
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+    internal void AttachTestChannel(IUsbControlChannel channel)
+    {
+        ProtocolState state;
+        lock (_lock)
+        {
+            _channel = channel;
+            _isConnected = true;
+            Interlocked.Increment(ref _generation);
+            _protocolState = ProtocolState.Unprobed;
+            _commandSet = null;
+            state = _protocolState;
+        }
+        ProtocolStateChanged?.Invoke(this, state);
+    }
+
+    public ProtocolProbeOutcome ProbeProtocol()
+    {
+        ProtocolProbeOutcome outcome;
+        ProtocolState state;
+        bool changed;
+        lock (_lock)
+        {
+            var before = _protocolState;
+            outcome = ProbeProtocolLocked();
+            state = _protocolState;
+            changed = state != before;
+        }
+        if (changed)
+            ProtocolStateChanged?.Invoke(this, state);
+        return outcome;
+    }
+
+    private ProtocolProbeOutcome ProbeProtocolLocked()
+    {
+        if (_channel == null) return ProtocolProbeOutcome.NotReady;
+
+        var outcome = ProtocolProbe.Run((req, idx, len) =>
+        {
+            var s = ControlInLocked(req, 0, idx, len, expectedGeneration: null, out var d);
+            return (s, d);
+        });
+
+        switch (outcome.Kind)
+        {
+            case ProtocolProbeOutcomeKind.Paged:
+                _protocolState = ProtocolState.Paged(outcome.Version!.Value);
+                _commandSet = DeviceCommandSet.Read(page =>
+                {
+                    var s = ControlInLocked(VC.SYS.PAGE_COMMANDS.Number, page, VC.SYS.PAGE_COMMANDS.UsbIndex, 64, expectedGeneration: null, out var d);
+                    return (s, d);
+                });
+                break;
+            case ProtocolProbeOutcomeKind.Unsupported:
+                _protocolState = ProtocolState.Unsupported(outcome.UnsupportedMajor!.Value);
+                _commandSet = null;
+                break;
+            case ProtocolProbeOutcomeKind.Legacy:
+                if (FirmwareVersion.FromPlatformReply(outcome.LegacyPlatformReply) is { } parsed)
+                    _protocolState = ProtocolState.Legacy(parsed.Version);
+                _commandSet = null;
+                break;
+            case ProtocolProbeOutcomeKind.NotReady:
+                break;
+        }
+
+        return outcome;
+    }
+
+    public bool? Implements(VendorCommand command, bool set = false)
+    {
+        lock (_lock) return _commandSet?.Implements(command, set);
+    }
+
+    public LinkStatus EnterLegacyBootloader() =>
+        ControlIn(LegacyOpcode.EnterBootloader, 0, VendorInterfaceNumber, 1, out _, expectedGeneration: null);
+
+    public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data) =>
+        ControlOut(command.Number, value, command.UsbIndex, data, expectedGeneration: null);
+
+    public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data) =>
+        ControlIn(command.Number, value, command.UsbIndex, length, out data, expectedGeneration: null);
+
+    internal LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data, ulong? expectedGeneration)
     {
         lock (_lock)
         {
-            if (_device == null) return LinkStatus.NoDevice;
+            if (_channel == null) return LinkStatus.NoDevice;
+            if (expectedGeneration is { } gen && gen != _generation) return LinkStatus.NoDevice;
+            if (!ProtocolGate.Admits(request, index, isGet: false, _protocolState))
+                return ProtocolGate.Refusal(_protocolState);
+
             Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
-
             var buffer = data.ToArray();
-            var setupPacket = new UsbSetupPacket(RequestTypeOut, request, value, index, buffer.Length);
-
-            try
-            {
-                int transferred = _device.ControlTransfer(setupPacket, buffer, 0, buffer.Length);
-                if (transferred < 0) return Fail((Error)transferred);
-                _consecutiveIoErrors = 0;
-                return LinkStatus.Ok;
-            }
-            catch (UsbException ex)
-            {
-                return Fail(ex.ErrorCode);
-            }
-            catch
-            {
-                // libusb / LibUsbDotNet throws on stall, device disappearance
-                // mid-transfer, NAK timeout, etc. Surface those as a failed
-                // transfer rather than unwinding through an async void handler
-                // and killing the process.
-                return LinkStatus.Error;
-            }
+            var status = ExecuteTransferLocked(RequestTypeOut, request, value, index, buffer, buffer.Length, out _);
+            if (status == LinkStatus.Error && ShouldQueryLastResult(request, index, isGet: false))
+                return QueryLastResultLocked(request, index, value, isGet: false);
+            return status;
         }
     }
 
-    public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data)
+    internal LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data, ulong? expectedGeneration)
     {
-        data = Array.Empty<byte>();
         lock (_lock)
         {
-            if (_device == null) return LinkStatus.NoDevice;
-            Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
+            return ControlInLocked(request, value, index, length, expectedGeneration, out data);
+        }
+    }
 
-            var setupPacket = new UsbSetupPacket(RequestTypeIn, request, value, index, length);
-            var buffer = new byte[length];
-            int transferred;
-            try
-            {
-                transferred = _device.ControlTransfer(setupPacket, buffer, 0, buffer.Length);
-            }
-            catch (UsbException ex)
-            {
-                return Fail(ex.ErrorCode);
-            }
-            catch
-            {
-                // See ControlOut for the rationale.
-                return LinkStatus.Error;
-            }
-            if (transferred < 0) return Fail((Error)transferred);
+    private LinkStatus ControlInLocked(byte request, ushort value, ushort index, int length, ulong? expectedGeneration, out byte[] data)
+    {
+        data = Array.Empty<byte>();
+        if (_channel == null) return LinkStatus.NoDevice;
+        if (expectedGeneration is { } gen && gen != _generation) return LinkStatus.NoDevice;
+        if (!ProtocolGate.Admits(request, index, isGet: true, _protocolState))
+            return ProtocolGate.Refusal(_protocolState);
+
+        Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
+        var buffer = new byte[length];
+        var status = ExecuteTransferLocked(RequestTypeIn, request, value, index, buffer, length, out int transferred);
+        if (status != LinkStatus.Ok)
+        {
+            if (status == LinkStatus.Error && ShouldQueryLastResult(request, index, isGet: true))
+                return QueryLastResultLocked(request, index, value, isGet: true);
+            return status;
+        }
+
+        if (transferred < length) Array.Resize(ref buffer, transferred);
+        data = buffer;
+        return LinkStatus.Ok;
+    }
+
+    private LinkStatus ExecuteTransferLocked(
+        byte requestType,
+        byte request,
+        ushort value,
+        ushort index,
+        byte[] buffer,
+        int length,
+        out int transferred)
+    {
+        transferred = 0;
+        try
+        {
+            var (rc, err) = _channel!.ControlTransfer(requestType, request, value, index, buffer, length, TransferTimeoutMs);
+            if (err is { } error) return Fail(error);
+            if (rc < 0) return Fail((Error)rc);
             _consecutiveIoErrors = 0;
-
-            if (transferred < length) Array.Resize(ref buffer, transferred);
-            data = buffer;
+            transferred = rc;
             return LinkStatus.Ok;
         }
+        catch (UsbException ex)
+        {
+            return Fail(ex.ErrorCode);
+        }
+        catch (Exception ex)
+        {
+            // Never fake a STALL on an unknown transport exception.
+            LinkLog.Write($"usb: control transfer exception: {ex.GetType().Name}: {ex.Message}");
+            return LinkStatus.Timeout;
+        }
+    }
+
+    private bool ShouldQueryLastResult(byte request, ushort index, bool isGet)
+    {
+        if ((index >> 8) == 0 || !_protocolState.IsPaged) return false;
+        var last = VC.SYS.LAST_RESULT;
+        return !(isGet && index == last.UsbIndex && request == last.Number);
+    }
+
+    private LinkStatus QueryLastResultLocked(byte request, ushort index, ushort value, bool isGet)
+    {
+        var last = VC.SYS.LAST_RESULT;
+        var buf = new byte[VendorLastResult.ReplyLength];
+        var status = ExecuteTransferLocked(RequestTypeIn, last.Number, 0, last.UsbIndex, buf, buf.Length, out int transferred);
+        if (status != LinkStatus.Ok) return LinkStatus.Error;
+        return VendorLastResult.Decode(buf.AsSpan(0, transferred), request, index, value, isGet);
     }
 
     /// <summary>Notes the error and maps it onto the Link status table (spec
-    /// 9.1): a stall is ERROR, a timeout TIMEOUT, a vanished device NO_DEVICE.</summary>
+    /// 9.1): a STALL (Error.Pipe) is Error, NoDevice/NotFound is NoDevice,
+    /// Timeout and any other transport error is Timeout (never fake a STALL).</summary>
     private LinkStatus Fail(Error err)
     {
         NoteTransferError(err);
         return err switch
         {
-            Error.Timeout => LinkStatus.Timeout,
+            Error.Pipe => LinkStatus.Error,
             Error.NoDevice or Error.NotFound => LinkStatus.NoDevice,
-            _ => LinkStatus.Error,
+            _ => LinkStatus.Timeout,
         };
     }
 
@@ -615,8 +813,8 @@ public sealed class UsbTransport : IDspTransport
     /// <summary>The chunked read, as one exclusive section: the firmware
     /// reaps the chunk session if any other request interleaves.</summary>
     public byte[]? ReadBulkParams() => Exclusive(() =>
-        _device == null ? null : BulkRead.Chunked((request, value, length) =>
-            ControlIn(request, value, VendorInterfaceNumber, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
+        _channel == null ? null : BulkRead.Chunked((command, value, length) =>
+            ControlIn(command, value, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
 
     public void MarkDisconnected() => _deviceLost = true;
 

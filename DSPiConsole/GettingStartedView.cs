@@ -136,7 +136,12 @@ public sealed class GettingStartedView : UserControl
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected) or nameof(MainViewModel.DeviceFirmwareVersion) or nameof(MainViewModel.FirmwareMatch))
+        if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected)
+            or nameof(MainViewModel.DeviceFirmwareVersion)
+            or nameof(MainViewModel.LegacyFirmwareVersion)
+            or nameof(MainViewModel.EffectiveFirmwareVersion)
+            or nameof(MainViewModel.CanEnterBootloader)
+            or nameof(MainViewModel.FirmwareMatch))
             Refresh();
     }
 
@@ -171,11 +176,11 @@ public sealed class GettingStartedView : UserControl
     /// for a bootloader, while detection is still looking and nothing has been
     /// committed.</summary>
     private FirmwareMatch? ConnectedDeviceMatch =>
-        !_confirmed && _vm.IsDeviceConnected
+        !_confirmed && (_vm.IsDeviceConnected || _vm.LegacyFirmwareVersion != null)
         && _installer.State is FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard
             ? _vm.FirmwareMatch : null;
 
-    private string DeviceVersion => _vm.DeviceFirmwareVersion?.ToString() ?? "unknown";
+    private string DeviceVersion => _vm.EffectiveFirmwareVersion?.ToString() ?? "unknown";
 
     private string BoardTitle => _installer.State switch
     {
@@ -311,7 +316,7 @@ public sealed class GettingStartedView : UserControl
         _confirmed = true;
         _verifier.Reset();
         _installer.InstallWhenReady();
-        if (!_rebootRequested && _vm.IsDeviceConnected)
+        if (!_rebootRequested && _vm.CanEnterBootloader)
         {
             _rebootRequested = true;
             var device = _vm.Device;

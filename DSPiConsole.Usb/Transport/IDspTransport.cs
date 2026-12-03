@@ -1,4 +1,6 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Models;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -10,7 +12,7 @@ namespace DSPiConsole.Usb.Transport;
 /// local UI, a remote hub over DSPi Link). Port of the macOS Console's
 /// DeviceTransport.
 /// </summary>
-public interface IDspTransport : IDisposable
+public interface IDspTransport : IPinMapTransport, IDisposable
 {
     /// <summary>This transport's own session id, for echo suppression: a
     /// notification whose origin is this id is the echo of our own write.</summary>
@@ -18,12 +20,14 @@ public interface IDspTransport : IDisposable
 
     /// <summary>Bumps every time the underlying device connection is
     /// replaced, so work queued for one device isn't applied to the next.</summary>
-    ulong Generation { get; }
+    new ulong Generation { get; }
 
     bool IsConnected { get; }
     string? ErrorMessage { get; }
     DSPiDeviceInfo? SelectedDevice { get; }
     IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get; }
+    ProtocolState ProtocolState { get; }
+    ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
     /// <summary>A device was opened. Raised after <see cref="IsConnected"/>,
     /// <see cref="SelectedDevice"/> and <see cref="Generation"/> are set.</summary>
@@ -32,6 +36,7 @@ public interface IDspTransport : IDisposable
     event EventHandler? Disconnected;
     event EventHandler? AvailableDevicesChanged;
     event EventHandler? ErrorMessageChanged;
+    event EventHandler<ProtocolState>? ProtocolStateChanged;
     /// <summary>The selection changed outside a connect: the selected device
     /// disappeared. Never raised for a connect, which carries its device in
     /// <see cref="Connected"/>: the facade sets the selection quietly there,
@@ -49,12 +54,20 @@ public interface IDspTransport : IDisposable
     void Reconnect();
     void Disconnect();
 
-    /// <summary>A vendor SET (host to device).</summary>
-    LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data);
+    /// <summary>A 16-bit paged vendor SET (host to device).</summary>
+    LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data);
 
-    /// <summary>A vendor GET (device to host): the bytes the device returned
-    /// (possibly fewer than asked) with <see cref="LinkStatus.Ok"/>, or a failure.</summary>
-    LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data);
+    /// <summary>A 16-bit paged vendor GET (device to host): the bytes the device
+    /// returned (possibly fewer than asked) with <see cref="LinkStatus.Ok"/>, or a failure.</summary>
+    new LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data);
+
+    /// <summary>Enters the USB bootloader on a Legacy device (0xF0). Returns
+    /// <see cref="LinkStatus.Unsupported"/> on non-legacy or remote transports.</summary>
+    LinkStatus EnterLegacyBootloader() => LinkStatus.Unsupported;
+
+    /// <summary>Whether the connected paged device implements <paramref name="command"/>
+    /// according to <c>SYS.PAGE_COMMANDS</c>, or null if unknown.</summary>
+    bool? Implements(VendorCommand command, bool set = false) => null;
 
     /// <summary>Runs <paramref name="body"/> with no other command of this
     /// transport interleaving.</summary>

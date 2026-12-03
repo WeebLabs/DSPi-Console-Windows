@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using DSPiConsole.Core.Models;
 using DSPiConsole.ViewModels;
+using Microsoft.UI.Xaml.Controls;
 
 namespace DSPiConsole.Settings;
 
@@ -34,19 +36,6 @@ namespace DSPiConsole.Settings;
 /// their Unloaded handlers.
 /// </para>
 /// </summary>
-/// <summary>
-/// What a claimed GPIO is doing. The Overview map colours by this, and the
-/// order is the order it lists the roles in.
-/// </summary>
-internal enum PinRole
-{
-    Output,   // an audio output: I2S/SPDIF data, PDM, ADAT out
-    Clock,    // BCK, LRCK, MCK — the pins that carry timing rather than audio
-    Input,    // an audio input: S/PDIF RX, I2S RX, ADAT in
-    Control,  // something driving the device: control surfaces, UART, I2C
-    Utility,  // everything else the board holds, e.g. the DAC mute line
-}
-
 /// <summary>One GPIO, the feature holding it, and the page that feature is set
 /// on. <see cref="Label"/> is the same owner name the pin pickers have always
 /// shown in their conflict messages, so the Overview and a picker cannot
@@ -56,7 +45,7 @@ internal enum PinRole
 /// whoever wants to navigate: the code that knows a pin is BCK is the same code
 /// that knows BCK is set on the I2S page, and a second table mapping one to the
 /// other would be free to drift from this one.</para></summary>
-internal readonly record struct PinAssignment(byte Pin, string Label, PinRole Role, string PageId);
+internal readonly record struct PinAssignment(byte Pin, string Label, PinRole Role, string PageId, bool IsHeld = true);
 
 internal static class HardwarePins
 {
@@ -218,10 +207,9 @@ internal static class HardwarePins
         if (vm.MckEnabled && !excludeMckSelf)
             Claim(vm.MckPin, "MCK", PinRole.Clock, PageMasterClock);
 
-        // S/PDIF RX input pins. With multiple selectable inputs, only the
-        // ENABLED inputs actually claim a GPIO (a disabled input's pin is just a
-        // stored preference). excludeSpdifRxIndex keeps a row's own pin pickable.
-        if (vm.InputSourceSupported)
+        // S/PDIF RX input pins. Only the ENABLED inputs actually claim a GPIO
+        // (a disabled input's pin is just a stored pin).
+        if (vm.InputSourceSupported && vm.SpdifRxEnabled)
         {
             if (vm.MultiSpdifSupported)
             {
@@ -239,12 +227,9 @@ internal static class HardwarePins
             }
         }
 
-        // I2S input data pins (V12+). One pin per ACTIVE stereo pair, for every
-        // consumer including another pair (firmware 1.1.6 is_pin_in_use and
-        // check_i2s_rx_pin, bcf1f64): an unused pair's pin is parked and
-        // reserves nothing. A channel-count raise re-checks the parked pins of
-        // the pairs it brings up, against everything and each other.
-        if (vm.InputI2sSupported)
+        // I2S input data pins (V12+). One pin per ACTIVE stereo pair while the
+        // I2S input block is enabled; when off, its pins are stored pins.
+        if (vm.InputI2sSupported && vm.I2sInputEnabled)
         {
             int pairs = vm.I2sActivePairs;
             // Numbered on a part that has more than one pair, whether or not the
@@ -370,4 +355,93 @@ internal static class HardwarePins
     /// <summary>Get the platform-correct list of audio output rows.</summary>
     public static IReadOnlyList<PinOutput> AllPinOutputs(string platform) =>
         platform == "RP2350" ? OutputsRp2350 : OutputsRp2040;
+
+    /// <summary>Settings page id that configures <paramref name="fn"/>.</summary>
+    public static string PageForFunction(PinFunction? fn, MainViewModel vm, byte index = 0) => fn switch
+    {
+        PinFunction.Output or PinFunction.Pdm => PageOutputs,
+        PinFunction.I2sClock or PinFunction.I2sRx => PageI2s,
+        PinFunction.Mck => PageMasterClock,
+        PinFunction.AdatTx or PinFunction.AdatRx => PageAdat,
+        PinFunction.SpdifRx => PageSpdif,
+        PinFunction.DacMute => PageDacMute,
+        PinFunction.UartCtrl or PinFunction.I2cCtrl => PageControlInterfaces,
+        PinFunction.ControlSurface => index < vm.CsBindings.Count && vm.CsBindings[index].IsAux
+            ? PageControlAux
+            : PageControlSurfaces,
+        _ => PageOutputs,
+    };
+
+    /// <summary>
+    /// Synchronizes a pin <see cref="ComboBox"/> with <paramref name="choices"/>
+    /// without clearing <see cref="ComboBox.Items"/> while the dropdown is open.
+    /// </summary>
+    public static void SyncPinCombo(
+        ComboBox combo,
+        IReadOnlyList<PinChoice> choices,
+        byte currentPin,
+        ref bool suppress,
+        Func<byte, string>? titleFormatter = null)
+    {
+        if (choices.Count == 0 || combo.IsDropDownOpen) return;
+
+        bool samePins = combo.Items.Count == choices.Count;
+        if (samePins)
+        {
+            for (int i = 0; i < choices.Count; i++)
+            {
+                if (combo.Items[i] is not ComboBoxItem ci || ci.Tag is not byte p || p != choices[i].Pin)
+                {
+                    samePins = false;
+                    break;
+                }
+            }
+        }
+
+        suppress = true;
+        try
+        {
+            if (!samePins)
+            {
+                combo.Items.Clear();
+                foreach (var c in choices)
+                {
+                    string baseTitle = titleFormatter?.Invoke(c.Pin) ?? $"GPIO {c.Pin}";
+                    combo.Items.Add(new ComboBoxItem
+                    {
+                        Tag = c.Pin,
+                        Content = c.Note != null ? $"{baseTitle} — {c.Note}" : baseTitle,
+                        IsEnabled = c.Enabled,
+                    });
+                }
+            }
+            else
+            {
+                for (int i = 0; i < choices.Count; i++)
+                {
+                    if (combo.Items[i] is not ComboBoxItem ci) continue;
+                    var c = choices[i];
+                    string baseTitle = titleFormatter?.Invoke(c.Pin) ?? $"GPIO {c.Pin}";
+                    ci.Content = c.Note != null ? $"{baseTitle} — {c.Note}" : baseTitle;
+                    ci.IsEnabled = c.Enabled;
+                }
+            }
+
+            int selIdx = -1;
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                if (combo.Items[i] is ComboBoxItem ci && ci.Tag is byte p && p == currentPin)
+                {
+                    selIdx = i;
+                    break;
+                }
+            }
+            if (selIdx >= 0 && combo.SelectedIndex != selIdx)
+                combo.SelectedIndex = selIdx;
+        }
+        finally
+        {
+            suppress = false;
+        }
+    }
 }

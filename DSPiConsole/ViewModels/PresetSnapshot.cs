@@ -88,6 +88,9 @@ public class PresetSnapshot
     // per-pair I2S data pins for pairs 1..3.
     public byte[] SpdifRxPinsExt = new byte[3];
     public byte SpdifEnabledExt;
+    public bool SpdifRxEnabled = true;
+    public int SpdifRxCount = 1;
+    public bool I2sInputEnabled = true;
     public int I2sInputChannels;
     public byte[] I2sRxPinsExt = new byte[3];
 
@@ -113,9 +116,11 @@ public class PresetSnapshot
     // (0xE6/0xE7) when the toggle moves and is honored on bulk SET.
     public bool LgSoundSyncEnabled;
 
-    // Stereo upmixer (slot V34): all 14 fields round-trip with the preset.
-    // Null when the firmware has no upmixer (pre-V25 / RP2040).
-    public UpmixConfig? Upmix;
+    // Stereo upmixer v2 (slot V35+): two profiles. Null when unsupported.
+    public UpmixProfile[]? UpmixProfiles;
+
+    // Stereo spatializer (slot V36+): null when unsupported.
+    public SpatialConfig? Spatial;
 
     // Volume leveller core settings (the masks are above).
     public bool LevellerEnabled;
@@ -167,6 +172,9 @@ public class PresetSnapshot
     // Output limiter (V32), one entry per wire output slot. Follows
     // output_config_mode like the pins, so it is part of the IO block.
     public LimiterOutputSettings[] Limiter = Array.Empty<LimiterOutputSettings>();
+
+    // AC-3 / DTS decode settings (V37); follow output_config_mode like the limiter.
+    public DecodeConfig DecodeConfig = DecodeConfig.Defaults;
 
     /// <summary>
     /// Capture a snapshot from the current ViewModel state.
@@ -281,6 +289,9 @@ public class PresetSnapshot
             snap.SpdifRxPinsExt[i] = vm.SpdifRxPinAt(i + 1);
             if (vm.SpdifInputEnabled(i + 1)) snap.SpdifEnabledExt |= (byte)(1 << i);
         }
+        snap.SpdifRxEnabled = vm.SpdifRxEnabled;
+        snap.SpdifRxCount = vm.SpdifRxCount;
+        snap.I2sInputEnabled = vm.I2sInputEnabled;
         snap.I2sInputChannels = vm.I2sInputChannels;
         snap.I2sRxPinsExt[0] = vm.I2sRxPinAt(1);
         snap.I2sRxPinsExt[1] = vm.I2sRxPinAt(2);
@@ -299,9 +310,13 @@ public class PresetSnapshot
         // LG Sound Sync enable flag (V8+ preset slot field)
         snap.LgSoundSyncEnabled = vm.LgSoundSyncEnabled;
 
-        // Stereo upmixer (slot V34)
+        // Stereo upmixer v2 (slot V35+)
         if (vm.UpmixSupported)
-            snap.Upmix = vm.CaptureUpmixConfig();
+            snap.UpmixProfiles = vm.CaptureUpmixProfiles();
+
+        // Stereo spatializer (slot V36+)
+        if (vm.SpatialSupported)
+            snap.Spatial = vm.CaptureSpatialConfig();
 
         for (int i = 0; i < snap.InputPreampExt.Length; i++)
             snap.InputPreampExt[i] = vm.InputPreampAt(i + 2);
@@ -349,6 +364,7 @@ public class PresetSnapshot
         snap.TubeTrimDb = vm.TubeTrimDb;
 
         snap.Limiter = vm.LimiterOutputs.ToArray();
+        snap.DecodeConfig = vm.DecodeConfig;
 
         return snap;
     }
@@ -371,6 +387,9 @@ public class PresetSnapshot
         I2sInputRateHz = src.I2sInputRateHz;
         SpdifRxPinsExt = (byte[])src.SpdifRxPinsExt.Clone();
         SpdifEnabledExt = src.SpdifEnabledExt;
+        SpdifRxEnabled = src.SpdifRxEnabled;
+        SpdifRxCount = src.SpdifRxCount;
+        I2sInputEnabled = src.I2sInputEnabled;
         I2sInputChannels = src.I2sInputChannels;
         I2sRxPinsExt = (byte[])src.I2sRxPinsExt.Clone();
         AdatEnabled = src.AdatEnabled;
@@ -382,6 +401,7 @@ public class PresetSnapshot
         I2sClockPinMode = src.I2sClockPinMode;
         I2sBckPinSlave = src.I2sBckPinSlave;
         Limiter = (LimiterOutputSettings[])src.Limiter.Clone();
+        DecodeConfig = src.DecodeConfig;
     }
 }
 
@@ -545,34 +565,68 @@ public static class PresetDiff
         if (tubeChanges > 0)
             changes.Add(Plural(tubeChanges, "tube modeller setting") + " changed");
 
-        // Stereo upmixer
-        if (old.Upmix != null && cur.Upmix != null)
+        // Stereo upmixer v2
+        if (old.UpmixProfiles != null && cur.UpmixProfiles != null)
         {
-            var (ou, cu) = (old.Upmix, cur.Upmix);
-            if (ou.Enabled != cu.Enabled)
-                changes.Add($"Upmixer: {(cu.Enabled ? "enabled" : "disabled")}");
-            // Product mode names: PASSIVE = Sinner, ADAPTIVE = Logician.
-            string ModeC(byte m) => m == 0 ? "Sinner" : m == 1 ? "Logician" : "Off";
-            string ModeS(byte m) => m == 0 ? "Off" : m == 1 ? "Sinner" : "Logician";
-            if (ou.CenterMode != cu.CenterMode)
-                changes.Add($"Upmixer centre mode: {ModeC(ou.CenterMode)} → {ModeC(cu.CenterMode)}");
-            if (ou.SurroundMode != cu.SurroundMode)
-                changes.Add($"Upmixer surround mode: {ModeS(ou.SurroundMode)} → {ModeS(cu.SurroundMode)}");
-            int upmixParamChanges = 0;
-            void CmpF(float a, float b) { if (Math.Abs(a - b) > 0.05f) upmixParamChanges++; }
-            CmpF(ou.StrengthPct, cu.StrengthPct);
-            CmpF(ou.CenterWidthPct, cu.CenterWidthPct);
-            CmpF(ou.CorrThresholdPct, cu.CorrThresholdPct);
-            CmpF(ou.AttackMs, cu.AttackMs);
-            CmpF(ou.ReleaseMs, cu.ReleaseMs);
-            CmpF(ou.DetectorHpfHz, cu.DetectorHpfHz);
-            CmpF(ou.SurroundDelayMs, cu.SurroundDelayMs);
-            CmpF(ou.SurroundHpfHz, cu.SurroundHpfHz);
-            CmpF(ou.SurroundLpfHz, cu.SurroundLpfHz);
-            CmpF(ou.DecorrPct, cu.DecorrPct);
-            CmpF(ou.PresenceDb, cu.PresenceDb);
-            if (upmixParamChanges > 0)
-                changes.Add($"{upmixParamChanges} upmixer parameter{(upmixParamChanges == 1 ? "" : "s")} changed");
+            int count = Math.Min(old.UpmixProfiles.Length, cur.UpmixProfiles.Length);
+            for (int p = 0; p < count; p++)
+            {
+                var (ou, cu) = (old.UpmixProfiles[p], cur.UpmixProfiles[p]);
+                if (ou.Equals(cu)) continue;
+                string prefix = $"Upmixer profile {p + 1}";
+                if (ou.Enabled != cu.Enabled)
+                    changes.Add($"{prefix}: {(cu.Enabled ? "enabled" : "disabled")}");
+                string ModeC(byte m) => m == 0 ? "Sinner" : m == 1 ? "Logician" : "Off";
+                string ModeS(byte m) => m == 0 ? "Off" : m == 1 ? "Sinner" : "Logician";
+                if (ou.CenterMode != cu.CenterMode)
+                    changes.Add($"{prefix} centre mode: {ModeC(ou.CenterMode)} → {ModeC(cu.CenterMode)}");
+                if (ou.SurroundMode != cu.SurroundMode)
+                    changes.Add($"{prefix} surround mode: {ModeS(ou.SurroundMode)} → {ModeS(cu.SurroundMode)}");
+                int upmixParamChanges = Count(
+                    Differs(ou.StrengthPct, cu.StrengthPct),
+                    Differs(ou.CenterWidthPct, cu.CenterWidthPct),
+                    Differs(ou.CorrThresholdPct, cu.CorrThresholdPct),
+                    Differs(ou.AttackMs, cu.AttackMs),
+                    Differs(ou.ReleaseMs, cu.ReleaseMs),
+                    Differs(ou.DetectorHpfHz, cu.DetectorHpfHz),
+                    Differs(ou.SurroundDelayMs, cu.SurroundDelayMs),
+                    Differs(ou.SurroundHpfHz, cu.SurroundHpfHz),
+                    Differs(ou.SurroundLpfHz, cu.SurroundLpfHz),
+                    Differs(ou.DecorrPct, cu.DecorrPct),
+                    Differs(ou.PresenceDb, cu.PresenceDb),
+                    Differs(ou.BackOffsetMs, cu.BackOffsetMs),
+                    ou.SrcA != cu.SrcA || ou.SrcB != cu.SrcB,
+                    ou.ActiveCounts != cu.ActiveCounts);
+                if (upmixParamChanges > 0)
+                    changes.Add($"{prefix}: {Plural(upmixParamChanges, "parameter")} changed");
+                int routeChanges = 0;
+                for (int g = 0; g < Math.Min(ou.Routes.Length, cu.Routes.Length); g++)
+                    if (ou.Routes[g] != cu.Routes[g]) routeChanges++;
+                if (routeChanges > 0)
+                    changes.Add($"{prefix}: {Plural(routeChanges, "route")} changed");
+            }
+        }
+
+        // Stereo spatializer
+        if (old.Spatial != null && cur.Spatial != null && !old.Spatial.Equals(cur.Spatial))
+        {
+            var (os, cs) = (old.Spatial, cur.Spatial);
+            if (os.Enabled != cs.Enabled)
+                changes.Add($"Stereo Spatializer: {(cs.Enabled ? "enabled" : "disabled")}");
+            if (os.Mode != cs.Mode)
+                changes.Add($"Spatializer mode: {(os.Mode == SpatialMode.Xtc ? "Crosstalk Cancellation" : "Width")} → {(cs.Mode == SpatialMode.Xtc ? "Crosstalk Cancellation" : "Width")}");
+            if (os.PairMask != cs.PairMask)
+                changes.Add("Spatializer output pairs changed");
+            int spatialParamChanges = Count(
+                Differs(os.WidthPct, cs.WidthPct),
+                Differs(os.BassWidthPct, cs.BassWidthPct),
+                Differs(os.ShelfHz, cs.ShelfHz),
+                Differs(os.SpanDeg, cs.SpanDeg),
+                Differs(os.AttenDb, cs.AttenDb),
+                Differs(os.MidPct, cs.MidPct),
+                Differs(os.TrimDb, cs.TrimDb));
+            if (spatialParamChanges > 0)
+                changes.Add($"Spatializer: {Plural(spatialParamChanges, "parameter")} changed");
         }
 
         // Channel delays
@@ -790,6 +844,14 @@ public static class PresetDiff
             changes.Add(new($"io.limiter.{o}", $"{vm.GetChannelName(limiterOutputs[o])} limiter", Describe(a), Describe(b)));
         }
 
+        // Input blocks (S/PDIF & I2S)
+        if (old.SpdifRxEnabled != cur.SpdifRxEnabled)
+            changes.Add(new("io.spdif-in-en", "S/PDIF input", old.SpdifRxEnabled ? "enabled" : "disabled", cur.SpdifRxEnabled ? "enabled" : "disabled"));
+        if (old.SpdifRxCount != cur.SpdifRxCount)
+            changes.Add(new("io.spdif-in-count", "S/PDIF inputs", old.SpdifRxCount.ToString(), cur.SpdifRxCount.ToString()));
+        if (old.I2sInputEnabled != cur.I2sInputEnabled)
+            changes.Add(new("io.i2s-in-en", "I2S input", old.I2sInputEnabled ? "enabled" : "disabled", cur.I2sInputEnabled ? "enabled" : "disabled"));
+
         // ADAT optical input
         if (old.AdatInputEnabled != cur.AdatInputEnabled)
             changes.Add(new("io.adat-in-en", "ADAT input", old.AdatInputEnabled ? "enabled" : "disabled", cur.AdatInputEnabled ? "enabled" : "disabled"));
@@ -797,6 +859,23 @@ public static class PresetDiff
             changes.Add(new("io.adat-in-pin", "ADAT input pin", $"GPIO {old.AdatInputPin}", $"GPIO {cur.AdatInputPin}"));
         if (old.AdatInputClockMode != cur.AdatInputClockMode)
             changes.Add(new("io.adat-in-clock", "ADAT input clock", old.AdatInputClockMode == 1 ? "slave" : "master", cur.AdatInputClockMode == 1 ? "slave" : "master"));
+
+        // AC-3 / DTS decode settings (V37+)
+        if (old.DecodeConfig != cur.DecodeConfig)
+        {
+            var o = old.DecodeConfig;
+            var n = cur.DecodeConfig;
+            string[] drcNames = { "Off", "Full", "Half" };
+            if (o.Enabled != n.Enabled)
+                changes.Add(new("io.decode.enabled", "AC-3 / DTS decoding", o.Enabled ? "on" : "off", n.Enabled ? "on" : "off"));
+            if (o.DrcMode != n.DrcMode)
+                changes.Add(new("io.decode.drc", "AC-3 dynamic range control",
+                    drcNames[Math.Min((int)o.DrcMode, 2)], drcNames[Math.Min((int)n.DrcMode, 2)]));
+            if (o.DialnormMode != n.DialnormMode)
+                changes.Add(new("io.decode.dialnorm", "Dialogue normalisation",
+                    o.DialnormMode == DecodeDialnormMode.Apply ? "apply" : "ignore",
+                    n.DialnormMode == DecodeDialnormMode.Apply ? "apply" : "ignore"));
+        }
 
         return changes;
     }

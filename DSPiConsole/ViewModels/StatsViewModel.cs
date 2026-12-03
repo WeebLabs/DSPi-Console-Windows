@@ -77,6 +77,7 @@ public sealed class StatsViewModel : IDisposable
     public SpdifRxStatus SpdifRx { get; private set; }
     public byte[]? SpdifChannelStatus { get; private set; }
     public byte SpdifActivePin { get; private set; }
+    public SpdifBitstreamStatus? SpdifBitstream { get; private set; }
     public (bool Enabled, bool Present, byte Volume, bool Muted)? LgSoundSync { get; private set; }
     public AdatStatus? Adat { get; private set; }
     public I2sSlaveStatus? I2sSlave { get; private set; }
@@ -165,6 +166,7 @@ public sealed class StatsViewModel : IDisposable
             SpdifRxStatus rx = default;
             byte[]? channelStatus = null;
             byte activePin = SpdifActivePin;
+            SpdifBitstreamStatus? bitstream = null;
             if (InputSourceSupported && _device.GetSpdifRxStatus() is { } r)
             {
                 rx = r;
@@ -173,6 +175,8 @@ public sealed class StatsViewModel : IDisposable
                 int src = (int)r.ActiveSource, ext = src - (int)InputSource.Spdif2 + 1;
                 int index = ext is >= 1 and <= 3 ? ext : 0;
                 if (_device.GetSpdifRxPin(index) is { } pin && pin != 0) activePin = pin;
+                if (_device.WireFormatVersion >= BitstreamDecodeWire.WireFormatVersionV37)
+                    bitstream = _device.GetSpdifBitstreamStatus();
             }
             var ring = ReadRingHealth();
             var lg = _device.GetLgSoundSyncStatus();
@@ -198,6 +202,7 @@ public sealed class StatsViewModel : IDisposable
                 SpdifRx = rx;
                 SpdifChannelStatus = channelStatus;
                 SpdifActivePin = activePin;
+                SpdifBitstream = bitstream;
                 LgSoundSync = lg;
                 // ADAT output exists on the RP2350 only; RP2040 answers zeros.
                 Adat = adat != null && Platform == "RP2350" ? adat : null;

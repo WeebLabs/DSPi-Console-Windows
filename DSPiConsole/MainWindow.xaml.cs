@@ -61,6 +61,7 @@ public sealed partial class MainWindow : Window
     private SpectrumAnalyserWindow? _spectrumWindow;
     private readonly Controls.Rta.SpectrumBarStrip _barStrip;
     private UpmixerWindow? _upmixerWindow;
+    private SpatializerWindow? _spatialWindow;
     private VolumeLevellerWindow? _levellerWindow;
     private MatrixMixerWindow? _matrixMixerWindow;
     private TestSignalsWindow? _testSignalsWindow;
@@ -173,12 +174,13 @@ public sealed partial class MainWindow : Window
             // its own — secondary windows (Stats, Matrix, Leveller, Crossfeed,
             // Loudness, Graph) and the ViewModel's background threads (poll
             // timer + notify reader on EP3) would otherwise keep the process
-            // alive. Dispose the ViewModel first so the USB handle and threads
-            // are torn down before Application.Exit closes the remaining
-            // windows. The quit's prompts already ran in RequestQuit.
-            // The quit is committed: a launch from now on (the user's, or the
-            // launcher's after an update) starts a new copy rather than
-            // handing itself to this one on its way out.
+            // alive. Remove Win2D CanvasControls from the visual tree first,
+            // then dispose the ViewModel before Application.Exit closes the
+            // remaining windows.
+            try { BodePlot.Dispose(); }
+            catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.Closed.BodePlot", ex); }
+            try { _barStrip.Dispose(); }
+            catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.Closed.BarStrip", ex); }
             try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); }
             catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.Closed.UnregisterKey", ex); }
             // The notification icon and the power requests go first.
@@ -193,7 +195,14 @@ public sealed partial class MainWindow : Window
             // An update staged this session: the launcher installs it once
             // this process has gone.
             Services.AppUpdater.Shared.OnAppExiting();
-            Application.Current.Exit();
+            // Let RemoveFromVisualTree() finish on the current tick and
+            // finalize Win2D CCWs before ShutdownQueue tears down CoreCLR.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Application.Current.Exit();
+            });
         };
         ViewModel.MasterPeqLinked = AppSettings.Instance.MasterPeqLinked;
         for (int pair = 1; pair <= 3; pair++)
@@ -3209,6 +3218,7 @@ public sealed partial class MainWindow : Window
                     UpdateLimiterCell();
                     break;
                 case nameof(MainViewModel.FirmwareMatch):
+                case nameof(MainViewModel.EffectiveFirmwareVersion):
                     UpdateFirmwareMismatchBar();
                     break;
                 case nameof(MainViewModel.ActiveInputChannelCount):
@@ -3248,10 +3258,13 @@ public sealed partial class MainWindow : Window
                 case nameof(MainViewModel.PsybassEnabled):
                     UpdateShortcutIconStates();
                     break;
-                // SpdifRxPin doubles as the "S/PDIF input config changed" signal
-                // (pins, enables, instance count) — resync the Source items.
+                // Input block switches/counts/pins change which sources are selectable.
                 case nameof(MainViewModel.SpdifRxPin):
+                case nameof(MainViewModel.SpdifRxEnabled):
+                case nameof(MainViewModel.SpdifRxCount):
                 case nameof(MainViewModel.MultiSpdifSupported):
+                case nameof(MainViewModel.InputI2sSupported):
+                case nameof(MainViewModel.I2sInputEnabled):
                 case nameof(MainViewModel.AdatInputSelectable):
                     RefreshSourceComboBox();
                     break;
@@ -4610,22 +4623,17 @@ public sealed partial class MainWindow : Window
             SourceSection.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (!show) return;
 
-            // I2S is only a valid choice on firmware that bundles I2S input
-            // (V12+). Keep the item visible but disabled on older firmware.
+            static Visibility SourceVis(MainViewModel vm, InputSource src) =>
+                vm.InputSourceSelectable(src) || vm.ActiveInputSource == src
+                    ? Visibility.Visible : Visibility.Collapsed;
+
+            SourceSpdifItem.Visibility = SourceVis(ViewModel, InputSource.Spdif);
+            SourceSpdif2Item.Visibility = SourceVis(ViewModel, InputSource.Spdif2);
+            SourceSpdif3Item.Visibility = SourceVis(ViewModel, InputSource.Spdif3);
+            SourceSpdif4Item.Visibility = SourceVis(ViewModel, InputSource.Spdif4);
             SourceI2sItem.IsEnabled = ViewModel.InputI2sSupported;
-
-            // ADAT input (V24+, RP2350): listed only once it's enabled with a
-            // valid RX pin — a disabled ADAT input is hidden entirely.
-            SourceAdatItem.Visibility = ViewModel.AdatInputSelectable
-                ? Visibility.Visible : Visibility.Collapsed;
-
-            // Extra S/PDIF receivers (multi-instance firmware): show one item per
-            // enabled instance. The first item is numbered once siblings appear
-            // (BuiltInInputSourceTitle).
-            int spdifCount = ViewModel.MultiSpdifSupported ? ViewModel.SpdifEnabledCount : 1;
-            SourceSpdif2Item.Visibility = spdifCount >= 2 ? Visibility.Visible : Visibility.Collapsed;
-            SourceSpdif3Item.Visibility = spdifCount >= 3 ? Visibility.Visible : Visibility.Collapsed;
-            SourceSpdif4Item.Visibility = spdifCount >= 4 ? Visibility.Visible : Visibility.Collapsed;
+            SourceI2sItem.Visibility = SourceVis(ViewModel, InputSource.I2s);
+            SourceAdatItem.Visibility = SourceVis(ViewModel, InputSource.Adat);
 
             // Each item reads the user's name for its source, or the built-in label.
             bool selectedRelabeled = false;
@@ -4685,6 +4693,19 @@ public sealed partial class MainWindow : Window
         if (!byte.TryParse(item.Tag?.ToString(), out var raw)) return;
         var target = (DSPiConsole.Usb.InputSource)raw;
         if (target == ViewModel.ActiveInputSource) return;
+
+        if (target == DSPiConsole.Usb.InputSource.I2s && ViewModel.PreCheckI2sInputSource() is { } conflict)
+        {
+            _isUpdatingSourceCombo = true;
+            try
+            {
+                int prevIdx = SourceItemIndexFor((byte)ViewModel.ActiveInputSource);
+                if (prevIdx >= 0) SourceComboBox.SelectedIndex = prevIdx;
+            }
+            finally { _isUpdatingSourceCombo = false; }
+            await ShowInfoDialog($"Cannot switch input to I²S: {conflict}");
+            return;
+        }
 
         await ViewModel.SetInputSourceAsync(target);
     }
@@ -5590,6 +5611,21 @@ public sealed partial class MainWindow : Window
             _upmixerWindow.Closed += (s, e) => _upmixerWindow = null;
         }
         _upmixerWindow.Activate();
+    }
+
+    private async void OnSpatialClick(object sender, RoutedEventArgs e)
+    {
+        // Refresh from the device so a value changed elsewhere (control surface,
+        // preset load) is reflected; the window shows an unsupported notice if absent.
+        if (ViewModel.IsDeviceConnected)
+            await Task.Run(() => ViewModel.FetchSpatial());
+
+        if (_spatialWindow == null)
+        {
+            _spatialWindow = new SpatializerWindow(ViewModel);
+            _spatialWindow.Closed += (s, e) => _spatialWindow = null;
+        }
+        _spatialWindow.Activate();
     }
 
     private async void OnMatrixMixerClick(object sender, RoutedEventArgs e)

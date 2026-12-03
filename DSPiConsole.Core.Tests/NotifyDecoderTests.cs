@@ -103,13 +103,29 @@ public class NotifyDecoderTests
         Assert.Equal("UART", NotifyDecoder.SourceName(8));
         Assert.Equal("[  2] v2.PresetLoaded                slot=5",
             NotifyDecoder.Decode(new byte[] { 2, 0x04, 0, 2, 5, 0, 0, 0 }));
+        Assert.Equal("[  6] v2.PinMapChanged               gen=12",
+            NotifyDecoder.Decode(new byte[] { 2, 0x11, 0, 6, 12, 0, 0, 0 }));
+    }
+
+    [Fact]
+    public void SpdifFormatAndDecodeParams()
+    {
+        Assert.Equal("[  5] v2.SpdifFormat                AC-3 type=1 muted=0 flags=0x04",
+            NotifyDecoder.Decode(new byte[] { 2, 0x0E, 0, 5, 1, 1, 0, 0x04 }));
+        Assert.Equal("[  6] v2.SpdifFormat                PCM type=- muted=0 flags=0x00",
+            NotifyDecoder.Decode(new byte[] { 2, 0x0E, 0, 6, 0, 0xFF, 0, 0x00 }));
+
+        Assert.Equal(("decode.enabled_p1", "on"), NotifyDecoder.Param(6284, 1, new byte[] { 2 }));
+        Assert.Equal(("decode.drc_mode_p1", "half"), NotifyDecoder.Param(6285, 1, new byte[] { 3 }));
+        Assert.Equal(("decode.dialnorm_mode_p1", "ignore"), NotifyDecoder.Param(6286, 1, new byte[] { 1 }));
+        Assert.Equal(("decode.enabled_p1", "0 (absent)"), NotifyDecoder.Param(6284, 1, new byte[] { 0 }));
     }
 
     [Fact]
     public void UnknownOffsetFallsBackToHex()
     {
-        var (name, value) = NotifyDecoder.Param(6200, 2, new byte[] { 0xAB, 0x01 });
-        Assert.Equal("offset=0x1838 size=2", name);
+        var (name, value) = NotifyDecoder.Param(6300, 2, new byte[] { 0xAB, 0x01 });
+        Assert.Equal("offset=0x189C size=2", name);
         Assert.Equal("AB 01", value);
     }
 }

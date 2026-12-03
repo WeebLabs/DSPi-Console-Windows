@@ -51,6 +51,8 @@ public class AppSettings
 
     // ── Software update (Services/AppUpdater.cs) ──
     public bool CheckForUpdatesAutomatically { get; set; } = true;
+    /// <summary>Offer beta releases as well as finals. On unless the user turns it off.</summary>
+    public bool UpdateIncludeBetas { get; set; } = true;
     /// <summary>The release tag the user chose to skip; the automatic check
     /// does not offer it again.</summary>
     public string? UpdateSkippedTag { get; set; }

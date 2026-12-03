@@ -31,6 +31,7 @@ public sealed partial class MatrixMixerWindow : Window
     private readonly Dictionary<(int, int), bool> _routeConnected = new();
     private readonly Dictionary<(int, int), bool> _routeInverted = new();
     private readonly Dictionary<(int, int), StackPanel> _routeCells = new();
+    private readonly Dictionary<(int, int), Border> _upmixClaimBadges = new();
 
     // Column header name TextBoxes: key = outputIndex
     private readonly Dictionary<int, TextBox> _headerNameTexts = new();
@@ -101,19 +102,19 @@ public sealed partial class MatrixMixerWindow : Window
                 DispatcherQueue.TryEnqueue(() => { if (!_closed) UpdateDisconnectOverlay(); });
             else if (e.PropertyName is nameof(MainViewModel.InputPreampLDb) or nameof(MainViewModel.InputPreampRDb))
                 DispatcherQueue.TryEnqueue(() => { if (!_closed) SyncInputTrims(); });
-            else if (e.PropertyName is nameof(MainViewModel.ActiveInputs)
-                                    or nameof(MainViewModel.UpmixRowsActive)
-                                    or nameof(MainViewModel.UpmixSurroundRowsActive)
-                                    or nameof(MainViewModel.UpmixCenterRowSilent))
+            else if (e.PropertyName == nameof(MainViewModel.ActiveInputs))
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    // ActiveOutputs changes also raise ActiveInputs; only rebuild
-                    // here when the source rows actually changed (count or label —
-                    // the upmix C row is relabelled in place when it goes silent).
                     if (!_closed && !BuildRowList().SequenceEqual(_builtRows))
                         RebuildUI();
+                    else if (!_closed)
+                        RefreshUpmixClaimBadges();
                 });
         };
+        _viewModel.UpmixChanged += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed) RefreshUpmixClaimBadges();
+        });
 
         _viewModel.ChannelNameChanged += channelId =>
         {
@@ -662,6 +663,7 @@ public sealed partial class MatrixMixerWindow : Window
         _routeConnected.Clear();
         _routeInverted.Clear();
         _routeCells.Clear();
+        _upmixClaimBadges.Clear();
         _headerNameTexts.Clear();
         _inputLabelTexts.Clear();
         _inputTrimTexts.Clear();
@@ -687,20 +689,6 @@ public sealed partial class MatrixMixerWindow : Window
         var inputs = _viewModel.ActiveInputs;
         for (int i = 0; i < inputs.Count; i++)
             rows.Add(new MatrixRow(i, inputs[i], _viewModel.GetChannelName(inputs[i])));
-        if (_viewModel.UpmixRowsActive)
-        {
-            // Only reachable with exactly 2 active inputs, so the grid position
-            // of each upmix row equals its wire input index. Row 2 stays listed
-            // with the centre engine off (withdrawing it would renumber Ls/Rs
-            // onto rows 2-3 and repoint existing routing) but carries no signal.
-            rows.Add(new MatrixRow(2, Channel.Input3,
-                _viewModel.UpmixCenterRowSilent ? "Upmix C (off)" : "Upmix C"));
-            if (_viewModel.UpmixSurroundRowsActive)
-            {
-                rows.Add(new MatrixRow(3, Channel.Input4, "Upmix Ls"));
-                rows.Add(new MatrixRow(4, Channel.Input5, "Upmix Rs"));
-            }
-        }
         return rows;
     }
 
@@ -1065,7 +1053,54 @@ public sealed partial class MatrixMixerWindow : Window
 
         _routeCells[(input, output)] = panel;
         ApplyRouteState(input, output);
-        return panel;
+
+        var upmixBadge = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(Color.FromArgb(220, 147, 51, 234)),
+            Padding = new Thickness(4, 1, 4, 1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = new TextBlock
+            {
+                Text = "UPMIX",
+                FontSize = 8,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                Foreground = new SolidColorBrush(Colors.White),
+            }
+        };
+        _upmixClaimBadges[(input, output)] = upmixBadge;
+        UpdateUpmixClaimBadge(input, output, upmixBadge);
+
+        var host = new Grid();
+        host.Children.Add(panel);
+        host.Children.Add(upmixBadge);
+        return host;
+    }
+
+    private void RefreshUpmixClaimBadges()
+    {
+        foreach (var ((inp, outp), badge) in _upmixClaimBadges)
+            UpdateUpmixClaimBadge(inp, outp, badge);
+    }
+
+    private void UpdateUpmixClaimBadge(int input, int output, Border badge)
+    {
+        var gens = _viewModel.UpmixClaims(input, output);
+        if (gens.Count == 0)
+        {
+            badge.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(badge, null);
+        }
+        else
+        {
+            badge.Visibility = Visibility.Visible;
+            var names = string.Join(" + ", gens.Select(g => UpmixLimits.GenNames[g]));
+            ToolTipService.SetToolTip(badge,
+                $"Taken by the Upmixer: while it runs, this output carries {names} in place of this input. The crosspoint stays as the mix used when the upmixer is idle.");
+        }
     }
 
     // Full-width section header bar spanning all columns

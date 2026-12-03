@@ -46,6 +46,24 @@ public sealed partial class BodePlotControl
         RefreshEditor(redraw: false);
     }
 
+    /// <summary>Disposes the Win2D overlays and removes their CanvasControls from
+    /// the visual tree before the host window shuts down.</summary>
+    public void Dispose()
+    {
+        if (_editorView != null)
+        {
+            _editorView.Dispose();
+            _rootGrid?.Children.Remove(_editorView);
+            _editorView = null;
+        }
+        if (_spectrum != null)
+        {
+            _spectrum.Dispose();
+            _rootGrid?.Children.Remove(_spectrum);
+            _spectrum = null;
+        }
+    }
+
     private void OnGraphBandLive(int channel, int band, FilterParams p)
     {
         if (_viewModel == null || channel != _editedChannelId || _livePartnerId >= 0) return;

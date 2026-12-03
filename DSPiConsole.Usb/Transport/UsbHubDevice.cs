@@ -1,6 +1,7 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -59,14 +60,15 @@ public sealed class UsbHubDevice : IHubDevice
     /// an interface Windows' audio driver owns fails "not found", which the
     /// USB layer takes as the board being gone. The high byte goes through.
     /// </summary>
+    private const ushort VendorInterface = 2;
+
     internal static ushort LocalIndex(ushort wIndex) => (ushort)((wIndex & 0xFF00) | VendorInterface);
 
     private LinkCmdResponse ExecuteCore(LinkCmdRequest request)
     {
         if (!IsConnected) return new LinkCmdResponse(request.Tag, LinkStatus.NoDevice);
-        ushort index = LocalIndex(request.WIndex);
 
-        if (request.BRequest == VendorCommands.GetAllParams && request.Direction == LinkDirection.Get)
+        if (request.CommandId == VC.STORE.ALL_PARAMS.Id && request.Direction == LinkDirection.Get)
         {
             var blob = _usb.ReadBulkParams();
             if (blob == null) return new LinkCmdResponse(request.Tag, IsConnected ? LinkStatus.Error : LinkStatus.NoDevice);
@@ -74,22 +76,23 @@ public sealed class UsbHubDevice : IHubDevice
             if (blob.Length > request.WLength) Array.Resize(ref blob, request.WLength);
             return new LinkCmdResponse(request.Tag, LinkStatus.Ok, blob);
         }
-        if (request.BRequest == VendorCommands.SetAllParams && request.Direction == LinkDirection.Set)
-            return new LinkCmdResponse(request.Tag, WriteChunked(index, request.Payload));
+        if (request.CommandId == VC.STORE.ALL_PARAMS.Id && request.Direction == LinkDirection.Set)
+            return new LinkCmdResponse(request.Tag, WriteChunked(request.Payload));
 
+        var command = new VendorCommand(request.CommandId);
         if (request.Direction == LinkDirection.Get)
         {
-            var status = _usb.ControlIn(request.BRequest, request.WValue, index, request.WLength, out var data);
+            var status = _usb.ControlIn(command, request.WValue, request.WLength, out var data);
             return new LinkCmdResponse(request.Tag, status, status == LinkStatus.Ok ? data : Array.Empty<byte>());
         }
-        return new LinkCmdResponse(request.Tag, _usb.ControlOut(request.BRequest, request.WValue, index, request.Payload));
+        return new LinkCmdResponse(request.Tag, _usb.ControlOut(command, request.WValue, request.Payload));
     }
 
-    /// <summary>Sequential, non-overlapping 0xA3 chunks from offset 0; the
-    /// device applies the blob when the final byte lands. A STALL anywhere
-    /// means the session is gone, so the whole write fails and the client
-    /// re-sends.</summary>
-    private LinkStatus WriteChunked(ushort index, byte[] blob)
+    /// <summary>Sequential, non-overlapping <c>STORE.ALL_PARAMS_CHUNK</c> chunks
+    /// from offset 0; the device applies the blob when the final byte lands. A
+    /// STALL anywhere means the session is gone, so the whole write fails and
+    /// the client re-sends.</summary>
+    private LinkStatus WriteChunked(byte[] blob)
     {
         if (blob.Length == 0) return LinkStatus.Error;
         return _usb.Exclusive(() =>
@@ -97,19 +100,21 @@ public sealed class UsbHubDevice : IHubDevice
             for (int offset = 0; offset < blob.Length; offset += BulkRead.ChunkSize)
             {
                 int n = Math.Min(BulkRead.ChunkSize, blob.Length - offset);
-                var status = _usb.ControlOut(VendorCommands.SetAllParamsChunk, (ushort)offset, index, blob.AsSpan(offset, n));
+                var status = _usb.ControlOut(VC.STORE.ALL_PARAMS_CHUNK, (ushort)offset, blob.AsSpan(offset, n));
                 if (status != LinkStatus.Ok) return status;
             }
             return LinkStatus.Ok;
         });
     }
 
-    /// <summary>Reads the open board's identity for the registry:
-    /// REQ_GET_PLATFORM (7 bytes) and the board name. Null when the board
-    /// doesn't answer yet (still booting); the caller probes again.</summary>
+    /// <summary>Reads the open paged board's identity for the registry:
+    /// <c>SYS.PLATFORM</c> (7 bytes) and <c>SYS.DEVICE_NAME</c>. Null when the
+    /// board is not paged or doesn't answer yet (still booting).</summary>
     public static HubDeviceInfo? ReadInfo(IDspTransport usb, string serial)
     {
-        if (usb.ControlIn(VendorCommands.GetPlatform, 0, VendorInterface, 7, out var p) != LinkStatus.Ok
+        if (!usb.ProtocolState.IsPaged) return null;
+
+        if (usb.ControlIn(VC.SYS.PLATFORM, 0, 7, out var p) != LinkStatus.Ok
             || FirmwareVersion.FromPlatformReply(p) is not { } reply)
             return null;
         var v = reply.Version;
@@ -118,7 +123,7 @@ public sealed class UsbHubDevice : IHubDevice
         string? boardName = null;
         for (int attempt = 0; attempt < 2 && boardName == null; attempt++)
         {
-            if (usb.ControlIn(VendorCommands.GetDeviceName, 0, VendorInterface, DeviceNameText.FieldLength, out var n) == LinkStatus.Ok
+            if (usb.ControlIn(VC.SYS.DEVICE_NAME, 0, DeviceNameText.FieldLength, out var n) == LinkStatus.Ok
                 && n.Length == DeviceNameText.FieldLength)
                 boardName = DeviceNameText.Decode(n);
         }
@@ -131,8 +136,7 @@ public sealed class UsbHubDevice : IHubDevice
             // unknown (spec 7.4).
             FirmwareBeta: p.Length >= 7 ? p[6] : null,
             Link: LinkDeviceLinkKind.Usb,
-            BoardName: boardName);
+            BoardName: boardName,
+            Protocol: usb.ProtocolState.Version is { } pv ? new LinkDeviceProtocol(pv.Major, pv.Minor) : null);
     }
-
-    private const ushort VendorInterface = 2;
 }

@@ -54,7 +54,7 @@ public sealed class FirmwareUpdateWindow : Window
     public bool IsWriting => _installer.State is FirmwareInstallState.Writing;
 
     private static string Bundled => AppInfo.ExpectedFirmware?.ToString() ?? "unknown";
-    private string? DeviceVersion => _vm.IsDeviceConnected ? _vm.DeviceFirmwareVersion?.ToString() : null;
+    private string? DeviceVersion => _vm.EffectiveFirmwareVersion?.ToString();
     private bool Downgrade => _vm.FirmwareMatch == FirmwareMatch.DeviceNewer;
     private string PrimaryTitle => Downgrade ? "Downgrade" : "Update Firmware";
 
@@ -146,7 +146,12 @@ public sealed class FirmwareUpdateWindow : Window
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected) or nameof(MainViewModel.DeviceFirmwareVersion) or nameof(MainViewModel.FirmwareMatch))
+        if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected)
+            or nameof(MainViewModel.DeviceFirmwareVersion)
+            or nameof(MainViewModel.LegacyFirmwareVersion)
+            or nameof(MainViewModel.EffectiveFirmwareVersion)
+            or nameof(MainViewModel.CanEnterBootloader)
+            or nameof(MainViewModel.FirmwareMatch))
             Refresh();
     }
 
@@ -214,7 +219,11 @@ public sealed class FirmwareUpdateWindow : Window
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _confirmed => StateCard(null, accent, true,
                 "Looking for the board",
                 "Waiting for it to appear in bootloader mode. If nothing happens after a few seconds, unplug the board, hold BOOTSEL, and plug it back in."),
-            FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.IsDeviceConnected => StateCard("", accent, false,
+            FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.Device.IsRemote => StateCard(((char)0xE946).ToString(),
+                accent, false,
+                "Update over USB",
+                $"This DSPi is shared by {_vm.Device.SelectedDeviceInfo?.HubName ?? "another computer"}. Firmware installs over USB, so plug the board into this PC to update it."),
+            FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.CanEnterBootloader => StateCard("", accent, false,
                 "Ready when you are",
                 $"Click {PrimaryTitle} to begin. The device will restart into bootloader mode, and audio will stop until the update finishes. Nothing is written without this click."),
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard => StateCard("", _secondary, false,
@@ -258,7 +267,7 @@ public sealed class FirmwareUpdateWindow : Window
     {
         bool waiting = _installer.State is FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard;
         bool noBoard = _installer.State is FirmwareInstallState.Failed { Error.Kind: FirmwareInstallErrorKind.NoBoardFound };
-        if ((waiting && (_confirmed || !_vm.IsDeviceConnected)) || noBoard)
+        if ((waiting && (_confirmed || !_vm.CanEnterBootloader)) || noBoard)
         {
             var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             hint.Children.Add(new FontIcon { Glyph = "", FontSize = 12, Foreground = _secondary, VerticalAlignment = VerticalAlignment.Top });
@@ -269,7 +278,7 @@ public sealed class FirmwareUpdateWindow : Window
             });
             _hint.Content = hint;
         }
-        else if (waiting && _vm.IsDeviceConnected && !_confirmed)
+        else if (waiting && _vm.CanEnterBootloader && !_confirmed)
         {
             // What Firmware Update used to be, kept for anyone flashing a build
             // of their own: restart into the bootloader and write nothing.
@@ -313,7 +322,7 @@ public sealed class FirmwareUpdateWindow : Window
                     break;
                 default:
                     primary = Button(PrimaryTitle, Start);
-                    primary.IsEnabled = !_confirmed;
+                    primary.IsEnabled = !_confirmed && !_vm.Device.IsRemote;
                     break;
             }
         }
@@ -361,7 +370,7 @@ public sealed class FirmwareUpdateWindow : Window
         // From now: a device connected before this has not been rewritten.
         _verifier.Reset();
         _installer.InstallWhenReady();
-        if (_vm.IsDeviceConnected && !_rebootRequested && !boardWaiting)
+        if (_vm.CanEnterBootloader && !_rebootRequested && !boardWaiting)
         {
             _rebootRequested = true;
             EnterBootloader();
@@ -372,7 +381,7 @@ public sealed class FirmwareUpdateWindow : Window
     /// <summary>The device drops off the bus answering, so there is no reply to wait for.</summary>
     private void EnterBootloader()
     {
-        if (!_vm.IsDeviceConnected) return;
+        if (!_vm.CanEnterBootloader) return;
         var device = _vm.Device;
         _ = Task.Run(() => { try { device.EnterBootloaderMode(); } catch { } });
     }
@@ -411,13 +420,19 @@ internal sealed class ViewModelFirmwareVerifier : IFirmwareVerifier, IDisposable
 
     /// <summary>For a new run: a board left connected from the last one has
     /// not been rewritten, so it must drop off before it can count.</summary>
-    public void Reset() => _sawDisconnected = !_vm.IsDeviceConnected;
+    public void Reset() => _sawDisconnected = _vm.EffectiveFirmwareVersion == null;
 
     public void Dispose() => _vm.PropertyChanged -= OnVmPropertyChanged;
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.IsDeviceConnected) && !_vm.IsDeviceConnected) _sawDisconnected = true;
+        if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected)
+            or nameof(MainViewModel.LegacyFirmwareVersion)
+            or nameof(MainViewModel.EffectiveFirmwareVersion)
+            && _vm.EffectiveFirmwareVersion == null)
+        {
+            _sawDisconnected = true;
+        }
     }
 
     public async Task<FirmwareVersion?> AwaitDeviceVersionAsync(TimeSpan timeout, CancellationToken cancel)
@@ -435,7 +450,7 @@ internal sealed class ViewModelFirmwareVerifier : IFirmwareVerifier, IDisposable
     {
         var done = new TaskCompletionSource<FirmwareVersion?>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_dispatcher.TryEnqueue(() =>
-                done.TrySetResult(_sawDisconnected && _vm.IsDeviceConnected ? _vm.DeviceFirmwareVersion : null)))
+                done.TrySetResult(_sawDisconnected ? _vm.EffectiveFirmwareVersion : null)))
             done.TrySetResult(null);
         return done.Task;
     }

@@ -1,5 +1,6 @@
 ﻿using System.ComponentModel;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
@@ -130,6 +131,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             || e.PropertyName == nameof(MainViewModel.I2sBckPinSlave)
             || e.PropertyName == nameof(MainViewModel.I2sSlaveActive)
             || e.PropertyName == nameof(MainViewModel.I2sRxPin)
+            || e.PropertyName == nameof(MainViewModel.I2sInputEnabled)
             || e.PropertyName == nameof(MainViewModel.I2sInputChannels)
             || e.PropertyName == nameof(MainViewModel.InputI2sSupported))
         {
@@ -222,6 +224,8 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         ClockHeading.Visibility = Vis(input);
         InputDivider.Visibility = Vis(input);
         InputHeading.Visibility = Vis(input);
+        I2sInputEnableCard.Visibility = Vis(input);
+        if (input) I2sInputEnableToggle.IsOn = Vm.I2sInputEnabled;
 
         // Channel selector only on parts with more than one stereo pair (RP2350).
         bool multi = input && Vm.I2sMaxInputChannels > 2;
@@ -291,6 +295,52 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     private void RefreshConflicts()
     {
         if (Vm == null) return;
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            bool bckHeld = Vm.AnySlotIsI2S || Vm.ActiveInputSource == InputSource.I2s;
+            byte currentBck = Vm.I2SBckPin;
+            var bckChoices = Vm.BuildPinChoices(
+                PinAvailKey.Bck(0),
+                bckHeld ? PinPickerMode.Claim : PinPickerMode.Store,
+                PinFunction.I2sClock,
+                index: 0,
+                current: currentBck);
+            HardwarePins.SyncPinCombo(BckPinCombo, bckChoices, currentBck, ref _suppress);
+
+            if (Vm.I2sClockPinModeSupported)
+            {
+                bool slaveHeld = Vm.I2sClockPinMode == PinIOConfig.ClockPinModeSplit
+                    && Vm.I2sClockMode == PinIOConfig.ClockModeSlave
+                    && Vm.ActiveInputSource == InputSource.I2s;
+                byte currentSlave = Vm.I2sBckPinSlave;
+                var slaveChoices = Vm.BuildPinChoices(
+                    PinAvailKey.Bck(1),
+                    slaveHeld ? PinPickerMode.Claim : PinPickerMode.Store,
+                    PinFunction.I2sClock,
+                    index: 1,
+                    current: currentSlave);
+                HardwarePins.SyncPinCombo(SlaveBckCombo, slaveChoices, currentSlave, ref _suppress);
+            }
+
+            if (Vm.InputI2sSupported)
+            {
+                int pairs = System.Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
+                for (int pair = 0; pair < pairs; pair++)
+                {
+                    bool rxHeld = Vm.ActiveInputSource == InputSource.I2s && pair < Vm.I2sActivePairs;
+                    byte currentRx = Vm.I2sRxPinAt(pair);
+                    var rxChoices = Vm.BuildPinChoices(
+                        PinAvailKey.I2sRx(pair),
+                        rxHeld ? PinPickerMode.Claim : PinPickerMode.Store,
+                        PinFunction.I2sRx,
+                        index: pair,
+                        current: currentRx);
+                    HardwarePins.SyncPinCombo(_rxCombos[pair], rxChoices, currentRx, ref _suppress);
+                }
+            }
+            return;
+        }
 
         _suppress = true;
         try
@@ -383,7 +433,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             // so a combo offers the pins other parked pairs hold too.
             if (Vm.InputI2sSupported)
             {
-                int pairs = Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
+                int pairs = System.Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
                 for (int pair = 0; pair < _rxCombos.Length; pair++)
                 {
                     if (pair >= pairs) continue; // hidden card — skip
@@ -575,6 +625,34 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     }
 
     // ── Input handlers ──────────────────────────────────────────────────────
+
+    private async void OnI2sInputEnableToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        bool on = I2sInputEnableToggle.IsOn;
+        if (on == Vm.I2sInputEnabled) return;
+
+        ClearStatus();
+        var status = await Task.Run(() => Vm.SetI2sRxEnable(on));
+        HardwarePins.RaisePinAssignmentsChanged();
+        if (status == PinConfigResult.Success)
+        {
+            ShowStatus($"I2S input {(on ? "enabled" : "disabled")}", false);
+        }
+        else
+        {
+            _suppress = true;
+            I2sInputEnableToggle.IsOn = Vm.I2sInputEnabled;
+            _suppress = false;
+            if (status == PinConfigResult.OutputActive)
+                ShowStatus("Switch the input source away from I2S first.", true);
+            else if (status == PinConfigResult.PinInUse)
+                ShowStatus("A pin conflict blocked enabling the I2S input — assign different GPIOs.", true);
+            else
+                ShowStatus($"Failed to {(on ? "enable" : "disable")} I2S input (0x{status:X2})", true);
+        }
+        DispatcherQueue.TryEnqueue(Refresh);
+    }
 
     private async void OnChannelsChanged(object sender, SelectionChangedEventArgs e)
     {

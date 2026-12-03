@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using DSPiConsole.Core;
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Protocol;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Transport;
 
@@ -22,15 +23,19 @@ public class DspDeviceTransportTests
         public string? ErrorMessage { get; set; }
         public DSPiDeviceInfo? SelectedDevice { get; set; }
         public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get; set; } = Array.Empty<DSPiDeviceInfo>();
+        public ProtocolState ProtocolState { get; set; } = ProtocolState.Unprobed;
+        public ProtocolVersion? ProtocolVersion => ProtocolState.Version;
 
         public event EventHandler<DSPiDeviceInfo>? Connected;
         public event EventHandler? Disconnected;
         public event EventHandler? AvailableDevicesChanged;
         public event EventHandler? ErrorMessageChanged;
         public event EventHandler? SelectedDeviceChanged;
+        public event EventHandler<ProtocolState>? ProtocolStateChanged;
         public event EventHandler<LinkNotification>? NotificationReceived;
 
         public Func<byte, ushort, int, (LinkStatus, byte[])> OnIn = (_, _, _) => (LinkStatus.Error, Array.Empty<byte>());
+        public Func<byte, ushort, ushort, byte[], LinkStatus>? OnOut;
         public List<(byte Request, ushort Value, ushort Index, byte[] Data)> Outs = new();
         public List<(byte Request, ushort Value, ushort Index, int Length, bool Exclusive)> Ins = new();
         public bool InExclusive;
@@ -42,18 +47,36 @@ public class DspDeviceTransportTests
         public void Reconnect() { }
         public void Disconnect() { }
 
-        public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+        public LinkStatus ControlOut(VendorCommand command, ushort value, ReadOnlySpan<byte> data)
         {
-            Outs.Add((request, value, index, data.ToArray()));
+            var copy = data.ToArray();
+            Outs.Add((command.Number, value, command.UsbIndex, copy));
+            if (OnOut != null) return OnOut(command.Number, value, command.UsbIndex, copy);
             return IsConnected ? LinkStatus.Ok : LinkStatus.NoDevice;
         }
 
-        public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data)
+        public LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data)
         {
-            Ins.Add((request, value, index, length, InExclusive));
-            var (status, bytes) = OnIn(request, value, length);
+            Ins.Add((command.Number, value, command.UsbIndex, length, InExclusive));
+            var (status, bytes) = OnIn(command.Number, value, length);
             data = bytes;
             return status;
+        }
+
+        public LinkStatus LegacyBootloaderStatus { get; set; } = LinkStatus.Unsupported;
+        public int LegacyBootloaderCalls { get; private set; }
+        public LinkStatus EnterLegacyBootloader()
+        {
+            LegacyBootloaderCalls++;
+            return LegacyBootloaderStatus;
+        }
+        public Func<VendorCommand, bool, bool?>? OnImplements { get; set; }
+        public bool? Implements(VendorCommand command, bool set = false) => OnImplements?.Invoke(command, set);
+
+        public void SetProtocolState(ProtocolState state)
+        {
+            ProtocolState = state;
+            ProtocolStateChanged?.Invoke(this, state);
         }
 
         public T Exclusive<T>(Func<T> body)
@@ -64,8 +87,8 @@ public class DspDeviceTransportTests
         }
 
         /// <summary>As over USB: the chunked read, in one exclusive section.</summary>
-        public byte[]? ReadBulkParams() => Exclusive(() => BulkRead.Chunked((request, value, length) =>
-            ControlIn(request, value, 2, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
+        public byte[]? ReadBulkParams() => Exclusive(() => BulkRead.Chunked((command, value, length) =>
+            ControlIn(command, value, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
 
         public bool MarkedDisconnected;
         public void MarkDisconnected() => MarkedDisconnected = true;
@@ -207,8 +230,8 @@ public class DspDeviceTransportTests
 
         Assert.Equal("Living room", d.GetChannelNameFromDevice(0));
         var call = Assert.Single(t.Ins);
-        Assert.Equal(VendorCommands.GetChannelName, call.Request);
-        Assert.Equal((ushort)2, call.Index);
+        Assert.Equal(VC.ROUTE.CHANNEL_NAME.Number, call.Request);
+        Assert.Equal(VC.ROUTE.CHANNEL_NAME.UsbIndex, call.Index);
     }
 
     /// <summary>A failed or empty GET reads as no answer, as it always did.</summary>
@@ -236,7 +259,7 @@ public class DspDeviceTransportTests
         image[7] = total >> 8;
         t.OnIn = (req, offset, len) =>
         {
-            Assert.Equal(VendorCommands.GetAllParamsChunk, req);
+            Assert.Equal(VC.STORE.ALL_PARAMS_CHUNK.Number, req);
             return (LinkStatus.Ok, image.AsSpan(offset, Math.Min(len, total - offset)).ToArray());
         };
 
@@ -302,10 +325,10 @@ public class DspDeviceTransportTests
     {
         var (d, t, _) = Make();
         t.Connect(Board);
-        t.OnIn = (_, _, _) => (LinkStatus.Ok, [1]);
+        t.OnOut = (_, _, _, _) => LinkStatus.Ok;
         d.EnterBootloaderMode();
         Assert.Equal(["Installing firmware"], t.LockRequests);
-        Assert.Equal(VendorCommands.EnterBootloader, Assert.Single(t.Ins).Request);
+        Assert.Equal(VC.SYS.ENTER_BOOTLOADER.Number, Assert.Single(t.Outs).Request);
         Assert.Equal(0, t.LockReleases);
     }
 
@@ -388,6 +411,99 @@ public class DspDeviceTransportTests
         t.Notify(UserVolumePacket(-3f, ParamSource.HostSet), origin: 1);
 
         Assert.Equal(["raw:1:0", "raw:16:1", "typed"], order);
+    }
+
+    [Fact]
+    public void FilterBandReadAndWriteUsePagedFilterBand()
+    {
+        var (d, t, _) = Make();
+        t.Connect(Board);
+        var sent = new ManualResetEventSlim(false);
+        t.OnOut = (_, _, _, _) => { sent.Set(); return LinkStatus.Ok; };
+
+        var fp = new Core.Models.FilterParams
+        {
+            Type = Core.Models.FilterType.LinkwitzTransform,
+            Bypass = true,
+            Frequency = 80f,
+            Q = 0.5f,
+            Gain = 0f,
+            Qp = 0.707f,
+        };
+        Assert.True(d.SetFilter(0, 3, fp));
+        Assert.True(sent.Wait(2000));
+
+        var outCall = Assert.Single(t.Outs);
+        Assert.Equal(VC.FILTER.BAND.Number, outCall.Request);
+        Assert.Equal(VC.FILTER.BAND.UsbIndex, outCall.Index);
+        Assert.Equal((ushort)0x0003, outCall.Value);
+        Assert.Equal(16, outCall.Data.Length);
+        Assert.Equal((byte)Core.Models.FilterType.LinkwitzTransform, outCall.Data[0]);
+        Assert.Equal((byte)1, outCall.Data[1]);
+
+        t.OnIn = (req, val, len) =>
+        {
+            Assert.Equal(VC.FILTER.BAND.Number, req);
+            Assert.Equal((ushort)0x0003, val);
+            return (LinkStatus.Ok, outCall.Data);
+        };
+        var read = d.GetFilter(0, 3);
+        Assert.NotNull(read);
+        Assert.Equal(Core.Models.FilterType.LinkwitzTransform, read!.Type);
+        Assert.True(read.Bypass);
+        Assert.Equal(80f, read.Frequency);
+    }
+
+    [Fact]
+    public void MatrixRouteWritePutsInputOutputInWValue()
+    {
+        var (d, t, _) = Make();
+        t.Connect(Board);
+        Assert.True(d.SetMatrixRoute(1, 4, enabled: true, invert: false, gain: -6.0f));
+        var call = Assert.Single(t.Outs);
+        Assert.Equal(VC.ROUTE.MATRIX_ROUTE.Number, call.Request);
+        Assert.Equal(VC.ROUTE.MATRIX_ROUTE.UsbIndex, call.Index);
+        Assert.Equal((ushort)0x0104, call.Value);
+        Assert.Equal(8, call.Data.Length);
+    }
+
+    [Fact]
+    public void StatusSelectorsReadPagedSysAndInputBlocks()
+    {
+        var (d, t, _) = Make();
+        t.Connect(Board);
+        var sys = new byte[16];
+        BitConverter.GetBytes(48000u).CopyTo(sys, 4);
+        BitConverter.GetBytes((ushort)1100).CopyTo(sys, 8);
+        BitConverter.GetBytes((short)3450).CopyTo(sys, 10);
+
+        t.OnIn = (req, _, _) => req == VC.SYS.SYSTEM_STATUS.Number
+            ? (LinkStatus.Ok, sys)
+            : (LinkStatus.VcUnknown, Array.Empty<byte>());
+
+        Assert.Equal(48000u, d.GetStatusUInt32(15));
+        Assert.Equal(1100u, d.GetStatusUInt32(14));
+        Assert.Equal(3450, d.GetStatusInt32(16));
+    }
+
+    [Fact]
+    public void LegacyActionMapsRefusalStatusToPinAndPresetCodes()
+    {
+        var (d, t, _) = Make();
+        t.Connect(Board);
+        t.OnOut = (_, _, _, _) => LinkStatus.VcPinInUse;
+        Assert.Equal(PinConfigResult.PinInUse, d.SetOutputPin(0, 12));
+
+        t.OnOut = (_, _, _, _) => LinkStatus.VcAddress;
+        Assert.Equal(PresetResult.InvalidSlot, d.SavePreset(99));
+
+        t.OnIn = (req, _, _) => req == VC.STORE.PRESET_ACTIVE.Number
+            ? (LinkStatus.Ok, new byte[] { 2 })
+            : (LinkStatus.Error, Array.Empty<byte>());
+        t.OnOut = (req, val, _, _) => req == VC.STORE.PRESET_SAVE.Number && val == 2
+            ? LinkStatus.Ok
+            : LinkStatus.VcState;
+        Assert.Equal(FlashResult.Ok, d.SaveParams());
     }
 }
 

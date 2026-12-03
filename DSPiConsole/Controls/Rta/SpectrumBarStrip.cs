@@ -123,6 +123,9 @@ public sealed class SpectrumBarStrip : UserControl
         Rebuild(force: true);
     }
 
+    /// <summary>Disposes all Win2D bar views before window teardown.</summary>
+    public void Dispose() => Detach();
+
     private void Detach()
     {
         if (!_loaded) return;

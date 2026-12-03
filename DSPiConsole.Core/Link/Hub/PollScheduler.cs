@@ -1,3 +1,5 @@
+using DSPiConsole.Core.Protocol;
+
 namespace DSPiConsole.Core.Link.Hub;
 
 /// <summary>
@@ -34,7 +36,10 @@ public sealed class PollScheduler : IDisposable
 {
     /// <summary>One poll's full identity. Subscriptions with the same tuple are
     /// the same physical read and are executed once (spec 7.6).</summary>
-    public readonly record struct PollSpec(byte Handle, byte Req, ushort WValue, ushort WIndex, ushort Len);
+    public readonly record struct PollSpec(byte Handle, byte Req, ushort WValue, ushort WIndex, ushort Len)
+    {
+        public ushort CommandId => (ushort)((WIndex & 0xFF00) | Req);
+    }
 
     /// <summary>One entry of a <c>poll.subscribe</c>.</summary>
     public readonly record struct PollRequest(int Slot, PollSpec Spec, double Hz);
@@ -137,7 +142,7 @@ public sealed class PollScheduler : IDisposable
             {
                 if (request.Slot is < 0 or > MaxSlot) continue;
                 RemoveSlotLocked(session, request.Slot);
-                if (!IsPollable(role, request.Spec.Req)) continue;
+                if (!IsPollable(role, request.Spec.CommandId)) continue;
                 // NaN and negatives are refused along with zero.
                 if (!(request.Hz > 0)) continue;
 
@@ -188,14 +193,14 @@ public sealed class PollScheduler : IDisposable
     /// 7.15, a poll of 0x0B/0x0C/0x0F counts as watching). Takes only the
     /// scheduler's lock, which is never held across a device read.
     /// </summary>
-    public bool SessionsSubscribed(IReadOnlySet<byte> codes, ushort excluding)
+    public bool SessionsSubscribed(IReadOnlySet<ushort> commandIds, ushort excluding)
     {
-        ArgumentNullException.ThrowIfNull(codes);
+        ArgumentNullException.ThrowIfNull(commandIds);
         lock (_lock)
         {
             foreach (var state in _specs.Values)
             {
-                if (!codes.Contains(state.Spec.Req)) continue;
+                if (!commandIds.Contains(state.Spec.CommandId)) continue;
                 foreach (var key in state.Subs.Keys)
                     if (key.Session != excluding) return true;
             }
@@ -394,10 +399,11 @@ public sealed class PollScheduler : IDisposable
     /// <summary>A read the session's role allows, and not the bulk blob
     /// (0xA0-0xA3): polling a full chunked read many times a second would
     /// crowd the router, and device.snapshot exists for it.</summary>
-    private bool IsPollable(LinkRole role, byte req) =>
-        req is < 0xA0 or > 0xA3
-        && _policy.Classify(req, LinkDirection.Get) == LinkCommandClass.Read
-        && _policy.IsAllowed(role, req, LinkDirection.Get);
+    private bool IsPollable(LinkRole role, ushort commandId) =>
+        commandId != VC.STORE.ALL_PARAMS.Id
+        && commandId != VC.STORE.ALL_PARAMS_CHUNK.Id
+        && _policy.Classify(commandId, LinkDirection.Get) == LinkCommandClass.Read
+        && _policy.IsAllowed(role, commandId, LinkDirection.Get);
 
     private bool IsCurrentLocked(SpecState state) =>
         !_stopped && _specs.TryGetValue(state.Spec, out var current) && ReferenceEquals(current, state);

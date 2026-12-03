@@ -1,5 +1,6 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
+using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Core.Tests.Link.Hub;
 
@@ -42,15 +43,21 @@ public class CommandRouterTests
     private static readonly RouterSession Other = new(3, LinkRole.Control);
     private static readonly RouterSession Viewer = new(4, LinkRole.Viewer);
 
-    private const byte SetMasterVolume = 0xD2;   // control (spec 11.1)
-    private const byte GetPlatform = 0x7F;       // read
-    private const byte EnterBootloader = 0xF0;   // config
+    private static readonly VendorCommand SetMasterVolume = VC.ROUTE.MASTER_VOLUME; // control
+    private static readonly VendorCommand GetPlatform = VC.SYS.PLATFORM;            // read
+    private static readonly VendorCommand EnterBootloader = VC.SYS.ENTER_BOOTLOADER; // config
 
-    private static LinkCmdRequest Set(byte code = SetMasterVolume, ushort value = 0, ushort tag = 1) =>
-        new(tag, 0, LinkDirection.Set, code, value, 2, payload: new byte[] { 1, 2, 3, 4 });
+    private static LinkCmdRequest Set(VendorCommand? cmd = null, ushort value = 0, ushort tag = 1)
+    {
+        var c = cmd ?? SetMasterVolume;
+        return new(tag, 0, LinkDirection.Set, c.Number, value, c.UsbIndex, payload: new byte[] { 1, 2, 3, 4 });
+    }
 
-    private static LinkCmdRequest Get(byte code = GetPlatform, ushort tag = 1) =>
-        new(tag, 0, LinkDirection.Get, code, 0, 2, 7);
+    private static LinkCmdRequest Get(VendorCommand? cmd = null, ushort tag = 1)
+    {
+        var c = cmd ?? GetPlatform;
+        return new(tag, 0, LinkDirection.Get, c.Number, 0, c.UsbIndex, 7);
+    }
 
     private static RoutedResult Run(CommandRouter router, LinkCmdRequest request, RouterSession session)
     {
@@ -281,8 +288,14 @@ public class CommandRouterTests
 
     // ── Analyser sharing (spec 7.15) ──
 
-    private static LinkCmdRequest RtaBands(ushort tag = 1) => new(tag, 0, LinkDirection.Get, 0x0B, 0, 2, 82);
-    private static LinkCmdRequest RtaControl(ushort value) => new(1, 0, LinkDirection.Get, 0x0E, value, 2, 1);
+    private static LinkCmdRequest RtaBands(ushort tag = 1) =>
+        new(tag, 0, LinkDirection.Get, VC.MEAS.RTA_BANDS.Number, 0, VC.MEAS.RTA_BANDS.UsbIndex, 82);
+    private static LinkCmdRequest RtaStart() =>
+        new(1, 0, LinkDirection.Set, VC.MEAS.RTA_START.Number, 0, VC.MEAS.RTA_START.UsbIndex);
+    private static LinkCmdRequest RtaStop(ushort tag = 1) =>
+        new(tag, 0, LinkDirection.Set, VC.MEAS.RTA_STOP.Number, 0, VC.MEAS.RTA_STOP.UsbIndex);
+    private static LinkCmdRequest RtaReset() =>
+        new(1, 0, LinkDirection.Set, VC.MEAS.RTA_RESET.Number, 0, VC.MEAS.RTA_RESET.UsbIndex);
 
     [Fact]
     public void AStopIsSwallowedWhileAnotherSessionWatches()
@@ -291,10 +304,10 @@ public class CommandRouterTests
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy) { Now = () => now };
         Run(router, RtaBands(), Remote);
-        var stop = Run(router, RtaControl(0), Other);
+        var stop = Run(router, RtaStop(), Other);
         Assert.Equal(LinkStatus.Ok, stop.Response.Status);
-        Assert.Equal(new byte[] { 1 }, stop.Response.Payload);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0x0E);
+        Assert.Empty(stop.Response.Payload);
+        Assert.DoesNotContain(device.Executed, r => r.CommandId == VC.MEAS.RTA_STOP.Id);
     }
 
     [Fact]
@@ -305,8 +318,8 @@ public class CommandRouterTests
         using var router = new CommandRouter(0, device, Policy) { Now = () => now };
         Run(router, RtaBands(), Remote);
         now += TimeSpan.FromSeconds(6);   // the other watcher went quiet
-        Run(router, RtaControl(0), Other);
-        Assert.Contains(device.Executed, r => r.BRequest == 0x0E);
+        Run(router, RtaStop(), Other);
+        Assert.Contains(device.Executed, r => r.CommandId == VC.MEAS.RTA_STOP.Id);
     }
 
     [Fact]
@@ -315,21 +328,21 @@ public class CommandRouterTests
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy);
         Run(router, RtaBands(), Remote);
-        Run(router, RtaControl(0), Remote);
-        Assert.Contains(device.Executed, r => r.BRequest == 0x0E);
+        Run(router, RtaStop(), Remote);
+        Assert.Contains(device.Executed, r => r.CommandId == VC.MEAS.RTA_STOP.Id);
     }
 
     [Fact]
     public void AnotherSessionsPollCountsAsWatching()
     {
         var device = new FakeHubDevice();
-        using var router = new CommandRouter(0, device, Policy) { OtherSessionPolls = (codes, excluding) => excluding != Remote.Id && codes.Contains(0x0B) };
-        Run(router, RtaControl(0), Other);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0x0E);
+        using var router = new CommandRouter(0, device, Policy) { OtherSessionPolls = (codes, excluding) => excluding != Remote.Id && codes.Contains(VC.MEAS.RTA_BANDS.Id) };
+        Run(router, RtaStop(), Other);
+        Assert.DoesNotContain(device.Executed, r => r.CommandId == VC.MEAS.RTA_STOP.Id);
     }
 
     private static int StopsReachingDevice(FakeHubDevice device) =>
-        device.Executed.Count(r => r.BRequest == 0x0E && r.WValue == 0);
+        device.Executed.Count(r => r.CommandId == VC.MEAS.RTA_STOP.Id);
 
     [Fact]
     public void AStopIsSwallowedJustInsideTheWatchWindow()
@@ -339,9 +352,9 @@ public class CommandRouterTests
         using var router = new CommandRouter(0, device, Policy) { Now = () => now };
         Run(router, RtaBands(), Remote);
         now += TimeSpan.FromSeconds(4.9);
-        var stop = Run(router, RtaControl(0) with { Tag = 2 }, Other);
+        var stop = Run(router, RtaStop(tag: 2), Other);
         Assert.Equal((ushort)2, stop.Response.Tag);
-        Assert.Equal(new byte[] { 1 }, stop.Response.Payload);
+        Assert.Empty(stop.Response.Payload);
         Assert.Equal(0, StopsReachingDevice(device));
     }
 
@@ -354,10 +367,10 @@ public class CommandRouterTests
         var stop = new TaskCompletionSource<RoutedResult>();
         router.Submit(Get(), Local, r => first.TrySetResult(r));   // holds the queue
         router.Submit(RtaBands(), Remote, _ => { });
-        router.Submit(RtaControl(0), Other, r => stop.TrySetResult(r));
+        router.Submit(RtaStop(), Other, r => stop.TrySetResult(r));
         device.Gate.Set();
         Assert.True(stop.Task.Wait(5000));
-        Assert.Equal(new byte[] { 1 }, stop.Task.Result.Response.Payload);
+        Assert.Empty(stop.Task.Result.Response.Payload);
         Assert.Equal(0, StopsReachingDevice(device));
     }
 
@@ -369,12 +382,12 @@ public class CommandRouterTests
         using var router = new CommandRouter(0, device, Policy) { Now = () => now };
         var third = new RouterSession(5, LinkRole.Control);
         var fourth = new RouterSession(6, LinkRole.Control);
-        Run(router, RtaControl(1), Remote);
-        Run(router, RtaControl(0), Other);
-        Run(router, new LinkCmdRequest(3, 0, LinkDirection.Get, 0x0C, 0, 2, 64), third);
+        Run(router, RtaStart(), Remote);
+        Run(router, RtaStop(), Other);
+        Run(router, new LinkCmdRequest(3, 0, LinkDirection.Get, VC.MEAS.RTA_BINS.Number, 0, VC.MEAS.RTA_BINS.UsbIndex, 64), third);
         now += TimeSpan.FromSeconds(6);
-        Run(router, new LinkCmdRequest(3, 0, LinkDirection.Get, 0x0F, 0, 2, 64), fourth);
-        Run(router, RtaControl(0), Other);
+        Run(router, new LinkCmdRequest(3, 0, LinkDirection.Get, VC.MEAS.RTA_BANDS_ALL.Number, 0, VC.MEAS.RTA_BANDS_ALL.UsbIndex, 64), fourth);
+        Run(router, RtaStop(), Other);
         Assert.Equal(0, StopsReachingDevice(device));
     }
 
@@ -385,8 +398,8 @@ public class CommandRouterTests
         using var router = new CommandRouter(0, device, Policy);
         Run(router, RtaBands(), Remote);
         router.SessionDidClose(Remote.Id);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0x0E);
-        Run(router, RtaControl(0), Other);
+        Assert.DoesNotContain(device.Executed, r => r.CommandId == VC.MEAS.RTA_STOP.Id);
+        Run(router, RtaStop(), Other);
         Assert.Equal(1, StopsReachingDevice(device));
     }
 
@@ -396,9 +409,10 @@ public class CommandRouterTests
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy);
         Run(router, RtaBands(), Remote);
-        Run(router, RtaControl(1), Other);
-        Run(router, RtaControl(2), Other);
-        Assert.Equal(new ushort[] { 1, 2 }, device.Executed.Where(r => r.BRequest == 0x0E).Select(r => r.WValue));
+        Run(router, RtaStart(), Other);
+        Run(router, RtaReset(), Other);
+        Assert.Equal(new[] { VC.MEAS.RTA_START.Id, VC.MEAS.RTA_RESET.Id },
+            device.Executed.Where(r => r.CommandId == VC.MEAS.RTA_START.Id || r.CommandId == VC.MEAS.RTA_RESET.Id).Select(r => r.CommandId));
     }
 
     /// <summary>START, STOP and reset never notify, so they leave nothing in
@@ -408,16 +422,16 @@ public class CommandRouterTests
     {
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy);
-        Run(router, RtaControl(1), Local);
-        Run(router, new LinkCmdRequest(1, 0, LinkDirection.Set, 0x08, 0, 2, payload: new byte[12]), Remote);
+        Run(router, RtaStart(), Local);
+        Run(router, new LinkCmdRequest(1, 0, LinkDirection.Set, VC.MEAS.RTA_CONFIG.Number, 0, VC.MEAS.RTA_CONFIG.UsbIndex, payload: new byte[12]), Remote);
         Assert.Equal(Remote.Id, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
     }
 
     [Fact]
     public void TheEqParameterKeyNamesChannelAndBand()
     {
-        var a = new LinkCmdRequest(1, 0, LinkDirection.Set, 0x42, 0, 2, payload: new byte[] { 3, 5, 0, 0 });
-        var b = new LinkCmdRequest(1, 0, LinkDirection.Set, 0x42, 0, 2, payload: new byte[] { 3, 6, 0, 0 });
+        var a = new LinkCmdRequest(1, 0, LinkDirection.Set, VC.FILTER.BAND.Number, (3 << 8) | 5, VC.FILTER.BAND.UsbIndex, payload: new byte[16]);
+        var b = new LinkCmdRequest(1, 0, LinkDirection.Set, VC.FILTER.BAND.Number, (3 << 8) | 6, VC.FILTER.BAND.UsbIndex, payload: new byte[16]);
         Assert.NotEqual(CommandRouter.ParameterKey(a), CommandRouter.ParameterKey(b));
     }
 }
