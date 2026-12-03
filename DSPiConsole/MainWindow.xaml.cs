@@ -174,12 +174,13 @@ public sealed partial class MainWindow : Window
             // its own — secondary windows (Stats, Matrix, Leveller, Crossfeed,
             // Loudness, Graph) and the ViewModel's background threads (poll
             // timer + notify reader on EP3) would otherwise keep the process
-            // alive. Dispose the ViewModel first so the USB handle and threads
-            // are torn down before Application.Exit closes the remaining
-            // windows. The quit's prompts already ran in RequestQuit.
-            // The quit is committed: a launch from now on (the user's, or the
-            // launcher's after an update) starts a new copy rather than
-            // handing itself to this one on its way out.
+            // alive. Remove Win2D CanvasControls from the visual tree first,
+            // then dispose the ViewModel before Application.Exit closes the
+            // remaining windows.
+            try { BodePlot.Dispose(); }
+            catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.Closed.BodePlot", ex); }
+            try { _barStrip.Dispose(); }
+            catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.Closed.BarStrip", ex); }
             try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); }
             catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.Closed.UnregisterKey", ex); }
             // The notification icon and the power requests go first.
@@ -194,7 +195,14 @@ public sealed partial class MainWindow : Window
             // An update staged this session: the launcher installs it once
             // this process has gone.
             Services.AppUpdater.Shared.OnAppExiting();
-            Application.Current.Exit();
+            // Let RemoveFromVisualTree() finish on the current tick and
+            // finalize Win2D CCWs before ShutdownQueue tears down CoreCLR.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Application.Current.Exit();
+            });
         };
         ViewModel.MasterPeqLinked = AppSettings.Instance.MasterPeqLinked;
         for (int pair = 1; pair <= 3; pair++)

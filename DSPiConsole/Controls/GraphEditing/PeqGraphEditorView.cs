@@ -151,7 +151,11 @@ public sealed class PeqGraphEditorView : UserControl
         _editor.Apply(_config);
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e)
+    private void OnUnloaded(object sender, RoutedEventArgs e) => Dispose();
+
+    /// <summary>Stops rendering and removes the Win2D CanvasControl from the
+    /// visual tree before the host window tears down.</summary>
+    public void Dispose()
     {
         StopRendering();
         if (_editor != null)
