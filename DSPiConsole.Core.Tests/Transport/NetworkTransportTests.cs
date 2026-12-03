@@ -409,7 +409,71 @@ public class NetworkTransportTests : IDisposable
             await hub.SendAsync(new LinkErr(LinkErrorCode.Locked, req.Id));
             Assert.False(await acquire);
             Assert.True(Volatile.Read(ref posted) >= 1);
+            Assert.Equal(LinkLockNotice.Message, LinkLockNotice.LastRefusal);
         }
         finally { LinkLockNotice.Posted -= onPosted; }
+    }
+
+    [Fact]
+    public async Task ViewerDeniedLockPostsViewOnlyWording()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        int posted = 0;
+        EventHandler onPosted = (_, _) => Interlocked.Increment(ref posted);
+        LinkLockNotice.Posted += onPosted;
+        try
+        {
+            var acquire = Task.Run(() => t.AcquireDeviceLock("Saving preset", TimeSpan.FromSeconds(5)));
+            var req = await hub.ExpectAsync<LinkLockAcquire>();
+            await hub.SendAsync(new LinkErr(LinkErrorCode.Denied, req.Id));
+            Assert.False(await acquire);
+            Assert.True(t.LastLockRefused);
+            Assert.True(Volatile.Read(ref posted) >= 1);
+            Assert.Equal(LinkLockNotice.DeniedMessage, LinkLockNotice.LastRefusal);
+        }
+        finally { LinkLockNotice.Posted -= onPosted; }
+    }
+
+    [Theory]
+    [InlineData(LinkStatus.Busy)]
+    [InlineData(LinkStatus.VcBusy)]
+    public async Task BusyRefusalRetriesAutomatically(LinkStatus busyStatus)
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        var call = Task.Run(() =>
+        {
+            var status = t.ControlIn(VC.SYS.PLATFORM, 0, 7, out var data);
+            return (status, data);
+        });
+
+        var first = await hub.ExpectAsync<LinkCmdRequest>();
+        await hub.SendAsync(new LinkCmdResponse(first.Tag, busyStatus));
+
+        var second = await hub.ExpectAsync<LinkCmdRequest>();
+        Assert.Equal(VC.SYS.PLATFORM.Id, second.CommandId);
+        await hub.SendAsync(new LinkCmdResponse(second.Tag, LinkStatus.Ok, [1, 2, 3, 4, 5, 6, 7]));
+
+        var (status, data) = await call;
+        Assert.Equal(LinkStatus.Ok, status);
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], data);
+    }
+
+    [Fact]
+    public async Task DeviceProtocolStateReflectsRemoteProtocolVersion()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        var paged = new LinkDeviceInfo(3, Serial, "Board", 1, "1.1.7", State: LinkDeviceState.Online,
+            Protocol: new LinkDeviceProtocol(1, 0));
+        await hub.SendAsync(new LinkDeviceChanged(paged));
+        await Until(() => t.ProtocolState.IsPaged);
+        Assert.Equal(new ProtocolVersion(1, 0), t.ProtocolState.Version);
+
+        var unsupported = paged with { Protocol = new LinkDeviceProtocol(2, 0) };
+        await hub.SendAsync(new LinkDeviceChanged(unsupported));
+        await Until(() => t.ProtocolState.IsUnsupported);
+        Assert.Equal(LinkStatus.Unsupported, t.ControlIn(VC.SYS.PLATFORM, 0, 7, out _));
     }
 }

@@ -136,6 +136,7 @@ public sealed class UsbHubDevice : IHubDevice
             // unknown (spec 7.4).
             FirmwareBeta: p.Length >= 7 ? p[6] : null,
             Link: LinkDeviceLinkKind.Usb,
-            BoardName: boardName);
+            BoardName: boardName,
+            Protocol: usb.ProtocolState.Version is { } pv ? new LinkDeviceProtocol(pv.Major, pv.Minor) : null);
     }
 }

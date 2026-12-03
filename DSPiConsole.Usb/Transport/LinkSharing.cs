@@ -121,7 +121,10 @@ public sealed class LinkSharing : IDisposable
             if (_server is not { IsRunning: true, BoundPort: { } bound } server) return;
             port = bound;
             name = _hub.Auth.HubName;
-            var serials = _hub.Registry.Devices.Select(d => d.Info.Serial).ToList();
+            var serials = _hub.Registry.Devices
+                .Where(d => d.State == LinkDeviceState.Online)
+                .Select(d => d.Info.Serial)
+                .ToList();
             txt = new LinkTxtRecord(1, _hub.Auth.HubId.ToString(), LinkHubKind.Console, _hub.Auth.AuthMode,
                 serials.Count, serials, Web: server.ServesWeb);
             var key = name + "\n" + string.Join(";", txt.ToDictionary().OrderBy(p => p.Key).Select(p => p.Key + "=" + p.Value));
@@ -145,7 +148,10 @@ public sealed class LinkSharing : IDisposable
             new LinkHubInfo(auth.HubId.ToString(), auth.HubName, LinkHubKind.Console, LinkSessionHandler.AppVersion),
             auth.AuthMode,
             LinkService.DefaultPath,
-            Devices: _hub.Registry.Devices.Select(d => new LinkInfoDevice(d.Info.Serial, d.Name)).ToList()).Encode();
+            Devices: _hub.Registry.Devices
+                .Where(d => d.State == LinkDeviceState.Online)
+                .Select(d => new LinkInfoDevice(d.Info.Serial, d.Name))
+                .ToList()).Encode();
     }
 
     private void Raise()

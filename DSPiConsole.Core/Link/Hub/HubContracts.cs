@@ -29,7 +29,9 @@ public sealed record HubDeviceInfo(
     LinkDeviceLinkKind Link = LinkDeviceLinkKind.Usb,
     /// <summary>The board's own name: null when the firmware can't store one,
     /// empty when it can but is unnamed.</summary>
-    string? BoardName = null);
+    string? BoardName = null,
+    /// <summary>Vendor command protocol version; present on paged boards, null on 1.1.6 legacy.</summary>
+    LinkDeviceProtocol? Protocol = null);
 
 /// <summary>One device the hub drives. <see cref="Execute"/> blocks; the
 /// router calls it from that device's own worker, never the UI thread.</summary>

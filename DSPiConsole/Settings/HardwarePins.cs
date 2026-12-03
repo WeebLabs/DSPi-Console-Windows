@@ -207,10 +207,9 @@ internal static class HardwarePins
         if (vm.MckEnabled && !excludeMckSelf)
             Claim(vm.MckPin, "MCK", PinRole.Clock, PageMasterClock);
 
-        // S/PDIF RX input pins. With multiple selectable inputs, only the
-        // ENABLED inputs actually claim a GPIO (a disabled input's pin is just a
-        // stored preference). excludeSpdifRxIndex keeps a row's own pin pickable.
-        if (vm.InputSourceSupported)
+        // S/PDIF RX input pins. Only the ENABLED inputs actually claim a GPIO
+        // (a disabled input's pin is just a stored pin).
+        if (vm.InputSourceSupported && vm.SpdifRxEnabled)
         {
             if (vm.MultiSpdifSupported)
             {
@@ -228,12 +227,9 @@ internal static class HardwarePins
             }
         }
 
-        // I2S input data pins (V12+). One pin per ACTIVE stereo pair, for every
-        // consumer including another pair (firmware 1.1.6 is_pin_in_use and
-        // check_i2s_rx_pin, bcf1f64): an unused pair's pin is parked and
-        // reserves nothing. A channel-count raise re-checks the parked pins of
-        // the pairs it brings up, against everything and each other.
-        if (vm.InputI2sSupported)
+        // I2S input data pins (V12+). One pin per ACTIVE stereo pair while the
+        // I2S input block is enabled; when off, its pins are stored pins.
+        if (vm.InputI2sSupported && vm.I2sInputEnabled)
         {
             int pairs = vm.I2sActivePairs;
             // Numbered on a part that has more than one pair, whether or not the

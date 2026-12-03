@@ -180,6 +180,9 @@ public static class PresetFileService
             };
         }
 
+        if (vm.DecodeConfigSupported)
+            doc.Decode = PresetDecodeBlock.From(vm.DecodeConfig);
+
         if (vm.TubeSupported)
         {
             doc.Tube = new PresetTubeBlock
@@ -294,15 +297,19 @@ public static class PresetFileService
         for (int i = 0; i < io.SpdifRxPins.Length; i++)
             io.SpdifRxPins[i] = vm.SpdifRxPinAt(i);
         io.SpdifRxPin4 = vm.SpdifRxPinAt(3);
+        io.SpdifInputEnabled = vm.SpdifRxEnabled;
+        io.SpdifInputCount = vm.SpdifRxCount;
         byte spdifMask = 0;
-        for (int i = 1; i < 4; i++)
-            if (vm.SpdifInputEnabled(i)) spdifMask |= (byte)(1 << (i - 1));
+        if (vm.SpdifRxEnabled)
+            for (int i = 1; i < Math.Min(vm.SpdifRxCount, 4); i++)
+                spdifMask |= (byte)(1 << (i - 1));
         io.SpdifEnabledExt = spdifMask;
 
         for (int pair = 0; pair < io.I2sRxPins.Length; pair++)
             io.I2sRxPins[pair] = vm.I2sRxPinAt(pair);
         io.I2sInputChannels = vm.I2sInputChannels;
         io.I2sInputRateHz = vm.I2sInputRateHz;
+        io.I2sInputEnabled = vm.I2sInputEnabled;
 
         io.AdatEnabled = vm.AdatEnabled;
         io.AdatPin = vm.AdatPin;
@@ -448,6 +455,7 @@ public static class PresetFileService
         {
             await ApplyIoAsync(vm, doc, report);
             ApplyLimiters(vm, byId, report);
+            ApplyDecode(vm, doc, report);
             Tick();
         }
 
@@ -549,6 +557,19 @@ public static class PresetFileService
             return;
         }
         vm.ApplyLimiterSettings(targets);
+    }
+
+    /// <summary>AC-3 / DTS decode settings. Like the limiters they follow the
+    /// firmware's output_config_mode, so they travel with the hardware IO.</summary>
+    private static void ApplyDecode(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
+    {
+        if (doc.Decode is not { } block) return;
+        if (!vm.DecodeConfigSupported)
+        {
+            report.Skipped.Add("AC-3 / DTS decode settings (not supported by this firmware)");
+            return;
+        }
+        vm.SetDecodeConfig(block.ToConfig());
     }
 
     private static async Task ApplyChannelsAsync(
@@ -898,7 +919,8 @@ public static class PresetFileService
         // page calls them from a background task for exactly this reason:
         // running the block on the UI thread would freeze the window.
         var current = vm.CapturePinIOConfig();
-        await Task.Run(() => ApplyIoPins(vm, current, io, rejections));
+        int docInputSource = doc.Global?.InputSource ?? 0;
+        await Task.Run(() => ApplyIoPins(vm, current, io, docInputSource, rejections));
         report.Skipped.AddRange(rejections);
 
         if (io.DacHwMute is { } dm)
@@ -925,7 +947,7 @@ public static class PresetFileService
     /// Applies the GPIO, clocking, and input-wiring block via 4-phase
     /// conflict-free <see cref="PinIOApply"/>.
     /// </summary>
-    private static void ApplyIoPins(MainViewModel vm, PinIOConfig current, PresetIoBlock io, List<string> rejections)
+    private static void ApplyIoPins(MainViewModel vm, PinIOConfig current, PresetIoBlock io, int docInputSource, List<string> rejections)
     {
         var target = new PinIOConfig();
 
@@ -965,16 +987,13 @@ public static class PresetFileService
             if (vm.MultiSpdifSupported)
             {
                 int applied = Math.Min(io.SpdifRxPinCount, vm.SpdifInputCount);
-                int count = 1;
-                for (int i = 1; i < applied; i++)
-                {
-                    if ((io.SpdifEnabledExt & (1 << (i - 1))) != 0) count = i + 1;
-                }
-                target.SpdifCount = count;
-                int extraBits = io.SpdifEnabledExt >> Math.Max(applied - 1, 0);
-                if (extraBits != 0) rejections.Add("S/PDIF inputs beyond this firmware's count");
+                int wantCount = io.ResolvedSpdifCount;
+                target.SpdifCount = Math.Min(wantCount, vm.SpdifInputCount);
+                target.SpdifEnabled = io.ResolvedSpdifEnabled;
+                if (wantCount > vm.SpdifInputCount)
+                    rejections.Add("S/PDIF inputs beyond this firmware's count");
             }
-            else if (io.SpdifEnabledExt != 0)
+            else if (io.SpdifEnabledExt != 0 || io.ResolvedSpdifCount > 1)
             {
                 rejections.Add("Additional S/PDIF inputs (not supported by this firmware)");
             }
@@ -987,6 +1006,7 @@ public static class PresetFileService
             for (int p = 0; p < maxPairs; p++)
                 rxPins[p] = p < io.I2sRxPins.Length ? io.I2sRxPins[p] : vm.I2sRxPinAt(p);
             target.I2sRxPins = rxPins;
+            target.I2sEnabled = io.ResolvedI2sEnabled(docInputSource);
             if (io.I2sInputChannels is 2 or 4 or 6 or 8)
                 target.I2sChannels = Math.Min(io.I2sInputChannels, vm.I2sMaxInputChannels);
             target.I2sRate = io.I2sInputRateHz;

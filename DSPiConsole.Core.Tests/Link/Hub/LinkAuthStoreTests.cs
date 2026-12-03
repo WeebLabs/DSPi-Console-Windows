@@ -520,7 +520,7 @@ public sealed class LinkAuthStoreTests : IDisposable
     }
 
     [Fact]
-    public void SwitchingToOpenClosesThePairingWindowButKeepsClients()
+    public void SwitchingAuthModeRevokesAllClientsAndClosesPairingWindow()
     {
         var store = MakeStore();
         store.AuthMode = LinkAuthMode.Pin;
@@ -529,9 +529,9 @@ public sealed class LinkAuthStoreTests : IDisposable
 
         store.AuthMode = LinkAuthMode.None;
         Assert.Null(store.ActivePin);
-        Assert.Single(store.Clients);
+        Assert.Empty(store.Clients);
         store.AuthMode = LinkAuthMode.Pin;
-        Assert.True(store.Authenticate(pairing.Token!, "10.0.0.1").Succeeded);
+        Assert.False(store.Authenticate(pairing.Token!, "10.0.0.1").Succeeded);
     }
 
     // ── Rate limiting (spec 6.2) ──

@@ -131,6 +131,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             || e.PropertyName == nameof(MainViewModel.I2sBckPinSlave)
             || e.PropertyName == nameof(MainViewModel.I2sSlaveActive)
             || e.PropertyName == nameof(MainViewModel.I2sRxPin)
+            || e.PropertyName == nameof(MainViewModel.I2sInputEnabled)
             || e.PropertyName == nameof(MainViewModel.I2sInputChannels)
             || e.PropertyName == nameof(MainViewModel.InputI2sSupported))
         {
@@ -223,6 +224,8 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         ClockHeading.Visibility = Vis(input);
         InputDivider.Visibility = Vis(input);
         InputHeading.Visibility = Vis(input);
+        I2sInputEnableCard.Visibility = Vis(input);
+        if (input) I2sInputEnableToggle.IsOn = Vm.I2sInputEnabled;
 
         // Channel selector only on parts with more than one stereo pair (RP2350).
         bool multi = input && Vm.I2sMaxInputChannels > 2;
@@ -622,6 +625,34 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     }
 
     // ── Input handlers ──────────────────────────────────────────────────────
+
+    private async void OnI2sInputEnableToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        bool on = I2sInputEnableToggle.IsOn;
+        if (on == Vm.I2sInputEnabled) return;
+
+        ClearStatus();
+        var status = await Task.Run(() => Vm.SetI2sRxEnable(on));
+        HardwarePins.RaisePinAssignmentsChanged();
+        if (status == PinConfigResult.Success)
+        {
+            ShowStatus($"I2S input {(on ? "enabled" : "disabled")}", false);
+        }
+        else
+        {
+            _suppress = true;
+            I2sInputEnableToggle.IsOn = Vm.I2sInputEnabled;
+            _suppress = false;
+            if (status == PinConfigResult.OutputActive)
+                ShowStatus("Switch the input source away from I2S first.", true);
+            else if (status == PinConfigResult.PinInUse)
+                ShowStatus("A pin conflict blocked enabling the I2S input — assign different GPIOs.", true);
+            else
+                ShowStatus($"Failed to {(on ? "enable" : "disable")} I2S input (0x{status:X2})", true);
+        }
+        DispatcherQueue.TryEnqueue(Refresh);
+    }
 
     private async void OnChannelsChanged(object sender, SelectionChangedEventArgs e)
     {

@@ -332,9 +332,9 @@ public partial class MainViewModel
             PinIOOpKind.MckPin => _vm.SetMckPin(op.ByteArg),
             PinIOOpKind.MckMultiplier => _vm.SetMckMultiplier(op.IntArg),
             PinIOOpKind.SpdifPin => _vm.SetSpdifRxPin(op.ByteArg, op.Index),
-            PinIOOpKind.SpdifEnable => PinIOApply.StatusSuccess,
-            PinIOOpKind.SpdifCount => SetSpdifCount(op.IntArg),
-            PinIOOpKind.I2sEnable => PinIOApply.StatusSuccess,
+            PinIOOpKind.SpdifEnable => _vm.SetSpdifRxEnable(op.BoolArg),
+            PinIOOpKind.SpdifCount => _vm.SetSpdifInputCount(op.IntArg),
+            PinIOOpKind.I2sEnable => _vm.SetI2sRxEnable(op.BoolArg),
             PinIOOpKind.I2sChannels => _vm.SetI2sInputChannels(op.IntArg),
             PinIOOpKind.I2sRxPin => _vm.SetI2sRxPin(op.ByteArg, op.Index),
             PinIOOpKind.I2sRate => _vm.SetI2sInputRate(op.UintArg) ? PinIOApply.StatusSuccess : (byte)0xFF,
@@ -358,18 +358,6 @@ public partial class MainViewModel
         {
             _vm.SetI2sClockMode(mode);
             return PinIOApply.StatusSuccess;
-        }
-
-        private byte SetSpdifCount(int count)
-        {
-            if (!_vm.MultiSpdifSupported) return PinIOApply.StatusSuccess;
-            byte last = PinIOApply.StatusSuccess;
-            for (int i = 1; i < _vm.SpdifInputCount; i++)
-            {
-                byte st = _vm.SetSpdifInputEnable(i, i < count);
-                if (st != PinIOApply.StatusSuccess) last = st;
-            }
-            return last;
         }
 
         public bool WaitForApply(PinIOOp op)
