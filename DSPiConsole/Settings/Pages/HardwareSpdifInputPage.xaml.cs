@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
@@ -55,6 +56,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         {
             fetchVm.FetchSpdifInputConfig();
             fetchVm.FetchLgSoundSync();
+            fetchVm.FetchBitstreamStatus();
         }).ContinueWith(_ => DispatcherQueue.TryEnqueue(Refresh));
     }
 
@@ -82,10 +84,16 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MainViewModel.SpdifRxPin)
+            || e.PropertyName == nameof(MainViewModel.SpdifRxEnabled)
+            || e.PropertyName == nameof(MainViewModel.SpdifRxCount)
             || e.PropertyName == nameof(MainViewModel.SpdifInputCount)
             || e.PropertyName == nameof(MainViewModel.MultiSpdifSupported)
             || e.PropertyName == nameof(MainViewModel.LgSoundSyncEnabled)
-            || e.PropertyName == nameof(MainViewModel.LgSoundSyncSupported))
+            || e.PropertyName == nameof(MainViewModel.LgSoundSyncSupported)
+            || e.PropertyName == nameof(MainViewModel.DecodeConfigSupported)
+            || e.PropertyName == nameof(MainViewModel.DecodeConfig)
+            || e.PropertyName == nameof(MainViewModel.BitstreamStatus)
+            || e.PropertyName == nameof(MainViewModel.Platform))
         {
             DispatcherQueue.TryEnqueue(Refresh);
         }
@@ -112,14 +120,18 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         if (Vm == null) return;
 
         bool multi = Vm.MultiSpdifSupported;
-        int count = multi ? Vm.SpdifEnabledCount : 1;
         int available = multi ? Vm.SpdifInputCount : 1;
+        int count = multi ? System.Math.Clamp(Vm.SpdifRxCount, 1, available) : 1;
 
         InstancesCard.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
         // The fourth instance only exists on firmware that reports four inputs.
         Instances4Item.Visibility = available >= 4 ? Visibility.Visible : Visibility.Collapsed;
         _suppress = true;
-        try { InstancesCombo.SelectedIndex = System.Math.Clamp(count - 1, 0, available - 1); }
+        try
+        {
+            SpdifEnableToggle.IsOn = Vm.SpdifRxEnabled;
+            InstancesCombo.SelectedIndex = System.Math.Clamp(count - 1, 0, available - 1);
+        }
         finally { _suppress = false; }
 
         RxPinCard0.Header = multi ? "S/PDIF 1 Input" : "S/PDIF Input";
@@ -129,6 +141,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
 
         RefreshConflicts();
         RefreshLgSoundSync();
+        RefreshBitstreamDecode();
     }
 
     /// <summary>Refresh per-item enablement + selection on every RX pin combo so
@@ -178,6 +191,34 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         }
     }
 
+    private async void OnSpdifEnableToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        bool on = SpdifEnableToggle.IsOn;
+        if (on == Vm.SpdifRxEnabled) return;
+
+        ClearStatus();
+        var status = await Task.Run(() => Vm.SetSpdifRxEnable(on));
+        HardwarePins.RaisePinAssignmentsChanged();
+        if (status == PinConfigResult.Success)
+        {
+            ShowStatus($"S/PDIF input {(on ? "enabled" : "disabled")}", false);
+        }
+        else
+        {
+            _suppress = true;
+            SpdifEnableToggle.IsOn = Vm.SpdifRxEnabled;
+            _suppress = false;
+            if (status == PinConfigResult.OutputActive)
+                ShowStatus("Switch the input source away from S/PDIF first.", true);
+            else if (status == PinConfigResult.PinInUse)
+                ShowStatus("A pin conflict blocked enabling the S/PDIF input — assign different GPIOs.", true);
+            else
+                ShowStatus($"Failed to {(on ? "enable" : "disable")} S/PDIF input (0x{status:X2})", true);
+        }
+        DispatcherQueue.TryEnqueue(Refresh);
+    }
+
     private async void OnInstancesChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
@@ -185,36 +226,29 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         if (item.Tag is not string s || !int.TryParse(s, out int target)) return;
 
         ClearStatus();
-        // Ask before touching the device. The raise applies input by input, so
-        // a clash the device discovered mid-raise left every input after the
-        // blocked one already on - cancelling the prompt then walked away from
-        // a half-applied raise. The claims map knows every pin the firmware
-        // would refuse on, so a clean check here means the raise goes through
-        // whole, and a dirty one prompts with nothing yet changed.
-        var claims = HardwarePins.BuildAssignmentMap(Vm);
-        bool wouldClash = false;
-        for (int i = 1; i < target && !wouldClash; i++)
-            wouldClash = !Vm.SpdifInputEnabled(i) && claims.ContainsKey(Vm.SpdifRxPinAt(i));
-        if (wouldClash)
+        // When the block is on, check whether any newly claimed input pin clashes.
+        if (Vm.SpdifRxEnabled)
         {
-            await PromptForInputPinAsync(target);
-            DispatcherQueue.TryEnqueue(Refresh);
-            return;
+            var claims = HardwarePins.BuildAssignmentMap(Vm);
+            bool wouldClash = false;
+            for (int i = 1; i < target && !wouldClash; i++)
+                wouldClash = !Vm.SpdifInputEnabled(i) && claims.ContainsKey(Vm.SpdifRxPinAt(i));
+            if (wouldClash)
+            {
+                await PromptForInputPinAsync(target);
+                DispatcherQueue.TryEnqueue(Refresh);
+                return;
+            }
         }
 
-        int before = Vm.SpdifEnabledCount;
         var status = await Task.Run(() => Vm.SetSpdifInputCount(target));
         HardwarePins.RaisePinAssignmentsChanged();
         if (status == PinConfigResult.Success)
-            ShowStatus($"{target} S/PDIF input{(target == 1 ? "" : "s")} active", false);
+            ShowStatus($"{target} S/PDIF input{(target == 1 ? "" : "s")} configured", false);
+        else if (status == PinConfigResult.OutputActive)
+            ShowStatus("Switch the input source away from that S/PDIF input first.", true);
         else if (status == PinConfigResult.PinInUse)
-        {
-            // The map said clear, so this is a rule it does not model. Put the
-            // count back rather than leave the raise half-applied.
-            await Task.Run(() => Vm.SetSpdifInputCount(before));
-            HardwarePins.RaisePinAssignmentsChanged();
             ShowStatus("A pin conflict blocked enabling an input — assign different GPIOs.", true);
-        }
         else
             ShowStatus($"Failed to change instance count (0x{status:X2})", true);
         DispatcherQueue.TryEnqueue(Refresh);
@@ -322,6 +356,86 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     {
         if (_suppress || Vm == null) return;
         Vm.LgSoundSyncEnabled = LgSoundSyncToggle.IsOn;
+    }
+
+    private void RefreshBitstreamDecode()
+    {
+        if (Vm == null) return;
+        bool supported = Vm.DecodeConfigSupported;
+        DecodeSection.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        if (!supported) return;
+
+        bool capable = Vm.BitstreamDecodeCapable;
+        var config = Vm.DecodeConfig;
+        var status = Vm.BitstreamStatus;
+
+        DecodeStreamBadge.Text = status.Badge;
+        DecodeStreamCard.Description = BitstreamStatusDetail(status, config, capable);
+
+        var capVis = capable ? Visibility.Visible : Visibility.Collapsed;
+        DecodeEnabledCard.Visibility = capVis;
+        DecodeDrcCard.Visibility = capVis;
+        DecodeDialnormCard.Visibility = capVis;
+
+        DecodeDrcCard.IsEnabled = config.Enabled;
+        DecodeDialnormCard.IsEnabled = config.Enabled;
+
+        _suppress = true;
+        try
+        {
+            DecodeEnabledToggle.IsOn = config.Enabled;
+            DecodeDrcCombo.SelectedIndex = config.DrcMode switch
+            {
+                DecodeDrcMode.Off => 0,
+                DecodeDrcMode.Half => 1,
+                _ => 2, // Full
+            };
+            DecodeDialnormCombo.SelectedIndex = config.DialnormMode == DecodeDialnormMode.Ignore ? 0 : 1;
+        }
+        finally { _suppress = false; }
+
+        DecodeFooterText.Text = capable
+            ? "Decoding adds a delay inherent to each format: 32 ms for AC-3 and 16 ms for DTS. Output latency below 4 ms runs as 4 ms while decoding."
+            : "This device detects AC-3 and DTS on the S/PDIF input and mutes them so they never play as noise. Decoding needs an RP2350 device.";
+    }
+
+    private static string BitstreamStatusDetail(SpdifBitstreamStatus status, DecodeConfig config, bool capable)
+    {
+        if (status.IsDecoding)
+        {
+            var text = $"Decoding {status.CodecName}";
+            if (status.LayoutString is { } layout) text += $" {layout}";
+            text += " into inputs 1-6.";
+            if (config.DialnormMode == DecodeDialnormMode.Apply && status.Dialnorm > 0)
+            {
+                int db = status.Format == SpdifStreamFormat.Ac3 ? 31 - status.Dialnorm : status.Dialnorm;
+                if (db > 0) text += $" Dialogue normalisation: -{db} dB.";
+            }
+            return text;
+        }
+        if (status.MuteReason(config.Enabled, capable) is { } reason)
+            return reason;
+        return "No encoded stream on the S/PDIF input.";
+    }
+
+    private void OnDecodeEnabledToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        Vm.SetDecodeConfig(Vm.DecodeConfig with { Enabled = DecodeEnabledToggle.IsOn });
+    }
+
+    private void OnDecodeDrcChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        if (DecodeDrcCombo.SelectedItem is ComboBoxItem { Tag: string tag } && byte.TryParse(tag, out byte mode))
+            Vm.SetDecodeConfig(Vm.DecodeConfig with { DrcMode = mode });
+    }
+
+    private void OnDecodeDialnormChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        if (DecodeDialnormCombo.SelectedItem is ComboBoxItem { Tag: string tag } && byte.TryParse(tag, out byte mode))
+            Vm.SetDecodeConfig(Vm.DecodeConfig with { DialnormMode = mode });
     }
 
     private void ShowStatus(string msg, bool isError)

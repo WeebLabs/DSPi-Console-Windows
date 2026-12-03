@@ -46,12 +46,17 @@ public partial class MainViewModel
     }
 
     partial void OnUsbInputChannelCountChanged(int value) => RaiseActiveInputsChanged();
-    partial void OnActiveInputSourceChanged(Usb.InputSource value) => RaiseActiveInputsChanged();
+    partial void OnActiveInputSourceChanged(Usb.InputSource value)
+    {
+        RaiseActiveInputsChanged();
+        OnPropertyChanged(nameof(SpdifDecodeActive));
+    }
 
     /// <summary>Number of input channels the UI currently shows. Driven by the
     /// active input source: USB uses the Windows format count; I2S uses its
-    /// channel count; ADAT is 8; SPDIF is stereo. Always at least the stereo pair,
-    /// clamped to the platform's input capability (2 on RP2040, up to 8 on RP2350).</summary>
+    /// channel count; ADAT is 8; SPDIF is stereo, or 6 while AC-3/DTS decodes.
+    /// Always at least the stereo pair, clamped to the platform's input
+    /// capability (2 on RP2040, up to 8 on RP2350).</summary>
     public int ActiveInputChannelCount
     {
         get
@@ -63,7 +68,7 @@ public partial class MainViewModel
                 InputSource.Usb => UsbInputChannelCount,
                 InputSource.I2s => I2sInputChannels,
                 InputSource.Adat => 8,
-                _ => 2   // SPDIF / SPDIF2 / SPDIF3 are stereo
+                _ => BitstreamStatus.IsDecoding ? BitstreamDecodeWire.DecodedInputChannels : 2
             };
             return Math.Clamp(n, 2, max);
         }

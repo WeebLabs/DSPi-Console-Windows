@@ -106,6 +106,20 @@ public class NotifyDecoderTests
     }
 
     [Fact]
+    public void SpdifFormatAndDecodeParams()
+    {
+        Assert.Equal("[  5] v2.SpdifFormat                AC-3 type=1 muted=0 flags=0x04",
+            NotifyDecoder.Decode(new byte[] { 2, 0x0E, 0, 5, 1, 1, 0, 0x04 }));
+        Assert.Equal("[  6] v2.SpdifFormat                PCM type=- muted=0 flags=0x00",
+            NotifyDecoder.Decode(new byte[] { 2, 0x0E, 0, 6, 0, 0xFF, 0, 0x00 }));
+
+        Assert.Equal(("decode.enabled_p1", "on"), NotifyDecoder.Param(6284, 1, new byte[] { 2 }));
+        Assert.Equal(("decode.drc_mode_p1", "half"), NotifyDecoder.Param(6285, 1, new byte[] { 3 }));
+        Assert.Equal(("decode.dialnorm_mode_p1", "ignore"), NotifyDecoder.Param(6286, 1, new byte[] { 1 }));
+        Assert.Equal(("decode.enabled_p1", "0 (absent)"), NotifyDecoder.Param(6284, 1, new byte[] { 0 }));
+    }
+
+    [Fact]
     public void UnknownOffsetFallsBackToHex()
     {
         var (name, value) = NotifyDecoder.Param(6200, 2, new byte[] { 0xAB, 0x01 });
