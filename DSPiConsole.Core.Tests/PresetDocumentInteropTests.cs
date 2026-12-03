@@ -96,4 +96,51 @@ public class PresetDocumentInteropTests
         Assert.Equal(doc.Io.I2sRxPins, again.Io.I2sRxPins);
         Assert.Equal(doc.Io.SpdifEnabledExt, again.Io.SpdifEnabledExt);
     }
+
+    [Fact]
+    public void InputBlockMigrationFromOldDocument()
+    {
+        var io = new PresetIoBlock();
+        Assert.True(io.ResolvedSpdifEnabled);
+        Assert.Equal(1, io.ResolvedSpdifCount);
+
+        io.SpdifEnabledExt = 0b001;
+        Assert.Equal(2, io.ResolvedSpdifCount);
+        io.SpdifEnabledExt = 0b010; // sparse: only input 3
+        Assert.Equal(3, io.ResolvedSpdifCount);
+        io.SpdifEnabledExt = 0b111;
+        Assert.Equal(4, io.ResolvedSpdifCount);
+
+        Assert.True(io.ResolvedI2sEnabled(2));  // INPUT_SOURCE_I2S
+        Assert.False(io.ResolvedI2sEnabled(1)); // INPUT_SOURCE_SPDIF
+
+        // Additive fields win over legacy migration.
+        io.SpdifInputEnabled = false;
+        io.SpdifInputCount = 2;
+        io.I2sInputEnabled = false;
+        Assert.False(io.ResolvedSpdifEnabled);
+        Assert.Equal(2, io.ResolvedSpdifCount);
+        Assert.False(io.ResolvedI2sEnabled(2));
+    }
+
+    [Fact]
+    public void RoundTripPreservesInputBlockFields()
+    {
+        var doc = new PresetDocument();
+        doc.Io.SpdifInputEnabled = false;
+        doc.Io.SpdifInputCount = 3;
+        doc.Io.I2sInputEnabled = true;
+
+        string json = JsonSerializer.Serialize(doc, PresetDocumentJson.WriteOptions);
+        using var parsed = JsonDocument.Parse(json);
+        var ioJson = parsed.RootElement.GetProperty("io");
+        Assert.False(ioJson.GetProperty("spdifInputEnabled").GetBoolean());
+        Assert.Equal(3, ioJson.GetProperty("spdifInputCount").GetInt32());
+        Assert.True(ioJson.GetProperty("i2sInputEnabled").GetBoolean());
+
+        var back = Read(json);
+        Assert.Equal(false, back.Io.SpdifInputEnabled);
+        Assert.Equal(3, back.Io.SpdifInputCount);
+        Assert.Equal(true, back.Io.I2sInputEnabled);
+    }
 }

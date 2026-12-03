@@ -120,10 +120,18 @@ public class BulkParams
     public byte[] I2sRxPinExt = new byte[3];   // I2S RX GPIOs for pairs 1..3
     public bool HasI2sInputConfig;
 
-    // Optional SPDIF inputs 2/3 (stored enable-mask PLUS ONE on the wire).
+    // Optional SPDIF inputs 2/3 (pre-V34: stored enable-mask PLUS ONE on the wire).
     public byte[] SpdifRxPinExt = new byte[2];      // SPDIF RX 2/3/4 GPIOs (0 = absent); 3 entries at V28+
     public byte SpdifRxEnabledExt;                  // decoded enable mask (0 = all disabled)
     public bool HasSpdifExtInputs;
+
+    // Input blocks (V34+): spdif_rx_count at tail+0 (1..4, 0 = absent) and
+    // input_enable_p1 at tail+3 (mask+1: SPDIF=0x01, I2S=0x02, ADAT=0x04; 0 = absent).
+    public byte SpdifRxCount;
+    public bool HasSpdifRxCount;
+    public bool SpdifRxEnabled;
+    public bool I2sInputEnabled;
+    public bool HasInputEnableMask;
 
     // I2S clock master/slave mode (input-config byte, V21+). 0=master, 1=slave.
     public byte I2sClockMode;
@@ -248,7 +256,11 @@ public static class BulkParamsParser
     public const int PacketSizeV32 = 6136;       // + 108-byte limiter section
     public const int PacketSizeV37 = BitstreamDecodeWire.BulkParamsSizeV37; // + 8-byte decode section at 6284
     public const byte MinFormatVersion = 16;     // unified channel model floor
-    public const byte CurrentFormatVersion = 32; // V32: output limiter
+    public const byte CurrentFormatVersion = 34; // V34: input blocks (spdif_rx_count + input_enable_p1)
+
+    public const byte InputEnableSpdif = 0x01;
+    public const byte InputEnableI2s   = 0x02;
+    public const byte InputEnableAdat  = 0x04;
 
     /// <summary>Number of spdif_rx_pin_ext entries in WireInputConfig for a given
     /// wire version. V28 grew it from 2 to 3 (S/PDIF 4), which shifts every field
@@ -460,12 +472,25 @@ public static class BulkParamsParser
             p.SpdifRxPinExt[i] = buffer[OffsetInputCfg + 8 + i];
         // Everything below the pin array shifts with its length.
         int tail = OffsetInputCfg + InputCfgTailOffset(p.FormatVersion);
-        // Enable mask is stored PLUS ONE (0 = absent/keep-live); decode by subtracting 1.
-        byte spdifEnP1 = buffer[tail + 0];
-        if (spdifEnP1 != 0)
+        if (p.FormatVersion >= 34)
         {
-            p.HasSpdifExtInputs = true;
-            p.SpdifRxEnabledExt = (byte)(spdifEnP1 - 1);
+            // V34+: tail+0 is spdif_rx_count (1..4, 0 = absent).
+            byte spdifCount = buffer[tail + 0];
+            if (spdifCount != 0)
+            {
+                p.HasSpdifRxCount = true;
+                p.SpdifRxCount = spdifCount;
+            }
+        }
+        else
+        {
+            // Pre-V34: enable mask stored PLUS ONE (0 = absent/keep-live).
+            byte spdifEnP1 = buffer[tail + 0];
+            if (spdifEnP1 != 0)
+            {
+                p.HasSpdifExtInputs = true;
+                p.SpdifRxEnabledExt = (byte)(spdifEnP1 - 1);
+            }
         }
 
         // I2S clock master/slave mode (V21+, plain 0/1).
@@ -475,14 +500,28 @@ public static class BulkParamsParser
             p.I2sClockMode = buffer[tail + 1];
         }
 
-        // ADAT input (V24+, RP2350). pin (0xFF = unset), then enable and clock
-        // mode, both +1-encoded so 0 = absent.
+        // ADAT input (V24+, RP2350). pin (0xFF = unset), then enable/switches
+        // and clock mode (+1-encoded so 0 = absent).
         if (p.FormatVersion >= 24)
         {
             p.HasAdatInput = true;
             p.AdatInputPin = buffer[tail + 2];
-            byte adatEnP1 = buffer[tail + 3];
-            p.AdatInputEnabled = adatEnP1 == 2;   // 1=disabled, 2=enabled
+            byte enP1 = buffer[tail + 3];
+            if (p.FormatVersion >= 34)
+            {
+                if (enP1 != 0)
+                {
+                    byte mask = (byte)(enP1 - 1);
+                    p.HasInputEnableMask = true;
+                    p.SpdifRxEnabled = (mask & InputEnableSpdif) != 0;
+                    p.I2sInputEnabled = (mask & InputEnableI2s) != 0;
+                    p.AdatInputEnabled = (mask & InputEnableAdat) != 0;
+                }
+            }
+            else
+            {
+                p.AdatInputEnabled = enP1 == 2;   // 1=disabled, 2=enabled
+            }
             byte adatClkP1 = buffer[tail + 4];
             p.AdatInputClockMode = (byte)(adatClkP1 == 2 ? 1 : 0); // 1=master, 2=slave
         }

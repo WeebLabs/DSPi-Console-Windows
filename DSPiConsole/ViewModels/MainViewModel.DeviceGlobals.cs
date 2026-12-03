@@ -117,12 +117,12 @@ public partial class MainViewModel
 
     public string InputSourceTitle(InputSource source) => InputSourceTitle((int)source);
 
-    /// <summary>The built-in label. The first S/PDIF input is numbered once a
-    /// second one is enabled.</summary>
+    /// <summary>The built-in label. The first S/PDIF input is numbered once the
+    /// block holds more than one.</summary>
     public string BuiltInInputSourceTitle(int source) => (InputSource)source switch
     {
         InputSource.Usb => "USB",
-        InputSource.Spdif => (MultiSpdifSupported ? SpdifEnabledCount : 1) > 1 ? "S/PDIF 1" : "S/PDIF",
+        InputSource.Spdif => (MultiSpdifSupported ? SpdifRxCount : 1) > 1 ? "S/PDIF 1" : "S/PDIF",
         InputSource.Spdif2 => "S/PDIF 2",
         InputSource.Spdif3 => "S/PDIF 3",
         InputSource.Spdif4 => "S/PDIF 4",
@@ -131,23 +131,39 @@ public partial class MainViewModel
         _ => $"Source {source}",
     };
 
-    /// <summary>The selectable sources for the current device configuration, in
-    /// menu order: USB, S/PDIF 1, any enabled optional S/PDIF inputs, I2S, and
-    /// ADAT once it is enabled with a pin. After the macOS Console's
-    /// inputSourceOptions.</summary>
-    public IReadOnlyList<InputSource> InputSourceOptions
+    /// <summary>Every source this board has, selectable or not, in menu order.
+    /// Source names are independent of the input blocks, so they list these.</summary>
+    public IReadOnlyList<InputSource> AllInputSources
     {
         get
         {
             var list = new List<InputSource> { InputSource.Usb, InputSource.Spdif };
             if (MultiSpdifSupported)
                 for (int i = 1; i < SpdifInputCount && i <= 3; i++)
-                    if (SpdifInputEnabled(i)) list.Add((InputSource)((int)InputSource.Spdif2 + i - 1));
+                    list.Add((InputSource)((int)InputSource.Spdif2 + i - 1));
             if (InputI2sSupported) list.Add(InputSource.I2s);
-            if (AdatInputSelectable) list.Add(InputSource.Adat);
+            if (AdatInputSupported) list.Add(InputSource.Adat);
             return list;
         }
     }
+
+    /// <summary>Whether the device would accept <paramref name="source"/> now.</summary>
+    public bool InputSourceSelectable(InputSource source) =>
+        InputSourceFormatting.IsSelectable(
+            (int)source,
+            SpdifRxEnabled,
+            MultiSpdifSupported ? Math.Min(SpdifRxCount, SpdifInputCount) : 1,
+            InputI2sSupported,
+            I2sInputEnabled,
+            AdatInputSupported,
+            AdatInputEnabled,
+            AdatInputPin);
+
+    /// <summary>The selectable sources for the current device configuration, in
+    /// menu order. Filtered to inputs whose block is on (plus the live source
+    /// so the picker always shows what is playing).</summary>
+    public IReadOnlyList<InputSource> InputSourceOptions =>
+        AllInputSources.Where(s => InputSourceSelectable(s) || s == ActiveInputSource).ToList();
 
     /// <summary>Where a source physically comes in, so similar sources can be
     /// told apart in Settings.</summary>
@@ -155,9 +171,7 @@ public partial class MainViewModel
     {
         InputSource.Usb => "Audio from the computer",
         InputSource.I2s => "External I2S device",
-        InputSource.Adat => AdatInputPin == AdatInputPinUnset
-            ? "Lightpipe, no pin assigned"
-            : $"Lightpipe on GPIO {AdatInputPin}",
+        InputSource.Adat => InputSourceFormatting.AdatDetail(AdatInputPin),
         InputSource.Spdif => SpdifDetail(0),
         InputSource.Spdif2 => SpdifDetail(1),
         InputSource.Spdif3 => SpdifDetail(2),
@@ -166,7 +180,7 @@ public partial class MainViewModel
     };
 
     private string SpdifDetail(int index) =>
-        SpdifRxPinAt(index) is var pin && pin != 0 ? $"Receiver on GPIO {pin}" : "S/PDIF receiver";
+        InputSourceFormatting.SpdifDetail(SpdifRxPinAt(index));
 
     /// <summary>Read every source name. Older firmware answers source 0 with
     /// its 4-byte legacy gain, so only that probe decides support; a later
