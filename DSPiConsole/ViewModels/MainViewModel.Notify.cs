@@ -91,6 +91,10 @@ public partial class MainViewModel
             Task.Run(FetchDecodeConfig);
             return;
         }
+        if (off >= BulkParamsParser.OffsetSpatial)
+        { Task.Run(FetchSpatial); return; }
+        if (off >= BulkParamsParser.OffsetUpmix2)
+        { Task.Run(FetchUpmix); return; }
         if (off >= BulkParamsParser.OffsetLimiter)
         { Task.Run(FetchLimiter); return; }
         if (off >= BulkParamsParser.OffsetTube)

@@ -2064,6 +2064,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             FirstOrderPassSupported = bp.FormatVersion >= 28;
             SeedPsybassFromBulk(bp);
             SeedUpmixFromBulk(bp);
+            SeedSpatialFromBulk(bp);
             SeedSubharmFromBulk(bp);
             SeedInputChannelDelaysFromBulk(bp);
             SeedTubeFromBulk(bp);

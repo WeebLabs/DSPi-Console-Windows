@@ -93,3 +93,35 @@ public static class ToolWindowChrome
             appWindow.Move(new PointInt32(pos.X, Math.Max(work.Y, pos.Y - overBottom)));
     }
 }
+
+/// <summary>Centered placeholder shown inside tool windows when no device is connected.</summary>
+internal static class DisconnectedOverlay
+{
+    public static Microsoft.UI.Xaml.FrameworkElement Create(string title, string detail)
+    {
+        var panel = new Microsoft.UI.Xaml.Controls.StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 6,
+            Padding = new Thickness(24),
+        };
+        panel.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock
+        {
+            Text = title,
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+        panel.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock
+        {
+            Text = detail,
+            FontSize = 12,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+        return panel;
+    }
+}

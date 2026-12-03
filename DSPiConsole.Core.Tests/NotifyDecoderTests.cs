@@ -122,8 +122,8 @@ public class NotifyDecoderTests
     [Fact]
     public void UnknownOffsetFallsBackToHex()
     {
-        var (name, value) = NotifyDecoder.Param(6200, 2, new byte[] { 0xAB, 0x01 });
-        Assert.Equal("offset=0x1838 size=2", name);
+        var (name, value) = NotifyDecoder.Param(6300, 2, new byte[] { 0xAB, 0x01 });
+        Assert.Equal("offset=0x189C size=2", name);
         Assert.Equal("AB 01", value);
     }
 }

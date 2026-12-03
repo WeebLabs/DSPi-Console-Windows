@@ -61,6 +61,7 @@ public sealed partial class MainWindow : Window
     private SpectrumAnalyserWindow? _spectrumWindow;
     private readonly Controls.Rta.SpectrumBarStrip _barStrip;
     private UpmixerWindow? _upmixerWindow;
+    private SpatializerWindow? _spatialWindow;
     private VolumeLevellerWindow? _levellerWindow;
     private MatrixMixerWindow? _matrixMixerWindow;
     private TestSignalsWindow? _testSignalsWindow;
@@ -5589,6 +5590,21 @@ public sealed partial class MainWindow : Window
             _upmixerWindow.Closed += (s, e) => _upmixerWindow = null;
         }
         _upmixerWindow.Activate();
+    }
+
+    private async void OnSpatialClick(object sender, RoutedEventArgs e)
+    {
+        // Refresh from the device so a value changed elsewhere (control surface,
+        // preset load) is reflected; the window shows an unsupported notice if absent.
+        if (ViewModel.IsDeviceConnected)
+            await Task.Run(() => ViewModel.FetchSpatial());
+
+        if (_spatialWindow == null)
+        {
+            _spatialWindow = new SpatializerWindow(ViewModel);
+            _spatialWindow.Closed += (s, e) => _spatialWindow = null;
+        }
+        _spatialWindow.Activate();
     }
 
     private async void OnMatrixMixerClick(object sender, RoutedEventArgs e)

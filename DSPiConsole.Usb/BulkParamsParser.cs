@@ -224,6 +224,16 @@ public class BulkParams
     public LimiterOutputSettings[] Limiter = Array.Empty<LimiterOutputSettings>();
     public bool HasLimiter;
 
+    // ── Stereo upmixer v2 (offset 6136, 116 bytes) — appended V35+ ──
+    // Profile 0's 36-byte extension (+0), then profile 1's 44-byte base (+36)
+    // and 36-byte extension (+80). Profile 0's base stays at OffsetUpmix (5900).
+    public UpmixProfile[] UpmixProfiles = Array.Empty<UpmixProfile>();
+    public bool HasUpmix2;
+
+    // ── Stereo spatializer (offset 6252, 32 bytes) — appended V36+ ──
+    public SpatialConfig? Spatial;
+    public bool HasSpatial;
+
     // ── AC-3 / DTS decode settings (offset 6284, 8 bytes) — appended V37+ ──
     public DecodeConfig Decode = DecodeConfig.Defaults;
     public bool HasDecode;
@@ -254,9 +264,11 @@ public static class BulkParamsParser
     public const int PacketSizeV30 = 5980;       // subharm section grows to 36 bytes
     public const int PacketSizeV31 = 6028;       // + 48-byte tube section
     public const int PacketSizeV32 = 6136;       // + 108-byte limiter section
+    public const int PacketSizeV35 = 6252;       // + 116-byte upmixer v2 section
+    public const int PacketSizeV36 = 6284;       // + 32-byte spatializer section
     public const int PacketSizeV37 = BitstreamDecodeWire.BulkParamsSizeV37; // + 8-byte decode section at 6284
     public const byte MinFormatVersion = 16;     // unified channel model floor
-    public const byte CurrentFormatVersion = 34; // V34: input blocks (spdif_rx_count + input_enable_p1)
+    public const byte CurrentFormatVersion = 37; // V37: AC-3 / DTS decode settings
 
     public const byte InputEnableSpdif = 0x01;
     public const byte InputEnableI2s   = 0x02;
@@ -305,11 +317,15 @@ public static class BulkParamsParser
     public const int OffsetSubharm = 5944;      // 16 (V29), 36 (V30+)
     public const int OffsetTube = 5980;         // 48 (appended V31+)
     public const int OffsetLimiter = 6028;      // 108 (9 × 12, appended V32+)
+    public const int OffsetUpmix2 = 6136;       // 116 (p0 ext 36 + p1 base 44 + p1 ext 36, appended V35+)
+    public const int OffsetSpatial = 6252;      // 32 (appended V36+)
     public const int OffsetDecode = BitstreamDecodeWire.BulkDecodeOffset; // 8 (appended V37+)
     public const int SubharmSizeV29 = 16;
     public const int SubharmSizeV30 = 36;
     public const int TubeSize = 48;
     public const int LimiterSize = WireMaxOutputChannels * LimiterOutputSettings.WireSize;
+    public const int Upmix2Size = UpmixProfile.WireV2SectionSize;
+    public const int SpatialSize = SpatialConfig.WireSize;
     public const int DecodeSize = BitstreamDecodeWire.WireDecodeParamsSize;
 
     public static BulkParams? Parse(byte[] buffer)
@@ -632,6 +648,26 @@ public static class BulkParamsParser
             p.Limiter = new LimiterOutputSettings[WireMaxOutputChannels];
             for (int k = 0; k < WireMaxOutputChannels; k++)
                 p.Limiter[k] = LimiterOutputSettings.FromBytes(buffer, OffsetLimiter + k * LimiterOutputSettings.WireSize);
+        }
+
+        // ── Stereo upmixer v2 (116 bytes, V35+) ──
+        if (p.FormatVersion >= 35 && buffer.Length >= PacketSizeV35)
+        {
+            p.HasUpmix2 = true;
+            var p0 = new UpmixProfile();
+            p0.DecodeBase(buffer, OffsetUpmix);
+            p0.DecodeExt(buffer, OffsetUpmix2);
+            var p1 = new UpmixProfile();
+            p1.DecodeBase(buffer, OffsetUpmix2 + UpmixProfile.ExtWireSize);
+            p1.DecodeExt(buffer, OffsetUpmix2 + UpmixProfile.ExtWireSize + UpmixProfile.BaseWireSize);
+            p.UpmixProfiles = new[] { p0, p1 };
+        }
+
+        // ── Stereo spatializer (32 bytes, V36+) ──
+        if (p.FormatVersion >= 36 && buffer.Length >= PacketSizeV36)
+        {
+            p.Spatial = SpatialConfig.FromBytes(buffer, OffsetSpatial);
+            p.HasSpatial = p.Spatial != null;
         }
 
         // ── AC-3 / DTS decode settings (8 bytes, V37+) ──
