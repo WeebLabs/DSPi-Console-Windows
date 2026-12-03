@@ -1,4 +1,5 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Core.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
@@ -11,7 +12,7 @@ namespace DSPiConsole.Usb.Transport;
 /// local UI, a remote hub over DSPi Link). Port of the macOS Console's
 /// DeviceTransport.
 /// </summary>
-public interface IDspTransport : IDisposable
+public interface IDspTransport : IPinMapTransport, IDisposable
 {
     /// <summary>This transport's own session id, for echo suppression: a
     /// notification whose origin is this id is the echo of our own write.</summary>
@@ -19,7 +20,7 @@ public interface IDspTransport : IDisposable
 
     /// <summary>Bumps every time the underlying device connection is
     /// replaced, so work queued for one device isn't applied to the next.</summary>
-    ulong Generation { get; }
+    new ulong Generation { get; }
 
     bool IsConnected { get; }
     string? ErrorMessage { get; }
@@ -58,7 +59,7 @@ public interface IDspTransport : IDisposable
 
     /// <summary>A 16-bit paged vendor GET (device to host): the bytes the device
     /// returned (possibly fewer than asked) with <see cref="LinkStatus.Ok"/>, or a failure.</summary>
-    LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data);
+    new LinkStatus ControlIn(VendorCommand command, ushort value, int length, out byte[] data);
 
     /// <summary>Enters the USB bootloader on a Legacy device (0xF0). Returns
     /// <see cref="LinkStatus.Unsupported"/> on non-legacy or remote transports.</summary>

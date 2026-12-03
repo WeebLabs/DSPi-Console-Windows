@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Dispatching;
@@ -212,6 +213,36 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
     private void RefreshConflicts()
     {
         if (Vm == null) return;
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            if (Vm.AdatSupported)
+            {
+                var outChoices = Vm.BuildPinChoices(
+                    PinAvailKey.AdatTx,
+                    Vm.AdatEnabled ? PinPickerMode.Claim : PinPickerMode.Store,
+                    PinFunction.AdatTx,
+                    current: Vm.AdatPin);
+                HardwarePins.SyncPinCombo(OutPinCombo, outChoices, Vm.AdatPin, ref _suppress);
+            }
+            if (Vm.AdatInputSupported)
+            {
+                var rawChoices = Vm.BuildPinChoices(
+                    PinAvailKey.AdatRx,
+                    Vm.AdatInputEnabled ? PinPickerMode.Claim : PinPickerMode.Store,
+                    PinFunction.AdatRx,
+                    current: Vm.AdatInputPin == MainViewModel.AdatInputPinUnset ? null : Vm.AdatInputPin);
+                var inChoices = new List<PinChoice>(rawChoices.Count + 1)
+                {
+                    new(MainViewModel.AdatInputPinUnset, true, null)
+                };
+                inChoices.AddRange(rawChoices);
+                HardwarePins.SyncPinCombo(InPinCombo, inChoices, Vm.AdatInputPin, ref _suppress,
+                    p => p == MainViewModel.AdatInputPinUnset ? "(Not set)" : $"GPIO {p}");
+            }
+            return;
+        }
+
         _suppress = true;
         try
         {

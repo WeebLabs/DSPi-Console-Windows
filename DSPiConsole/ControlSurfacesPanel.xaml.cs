@@ -2177,6 +2177,22 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     /// <summary>GPIOs not claimed by any other feature (or another CS slot).</summary>
     private IEnumerable<byte> FreePins(int slot, bool adcOnly)
     {
+        if (_vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            var choices = _vm.BuildCsPinChoices(slot, (int)_drafts[slot].Type);
+            if (choices.Count > 0)
+            {
+                var poolSet = adcOnly ? new HashSet<byte>(CsLimits.AdcPins) : null;
+                foreach (var c in choices)
+                {
+                    if (!c.Enabled) continue;
+                    if (poolSet != null && !poolSet.Contains(c.Pin)) continue;
+                    yield return c.Pin;
+                }
+                yield break;
+            }
+        }
+
         var owners = HardwarePins.BuildOwnerMap(_vm, excludeCsSlot: slot);
         var pool = adcOnly ? CsLimits.AdcPins : HardwarePins.ValidPins;
         foreach (var pin in pool)

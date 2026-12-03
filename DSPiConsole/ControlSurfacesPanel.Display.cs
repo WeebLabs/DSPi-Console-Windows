@@ -1160,7 +1160,8 @@ public sealed partial class ControlSurfacesPanel
     /// overlap outright, so offering it could only build a pair that fails.</summary>
     private IEnumerable<byte> I2cSdaCandidates(int slot)
     {
-        var owners = HardwarePins.BuildOwnerMap(_vm, excludeCsSlot: slot);
+        bool usePinMap = _vm.PinMapSnapshot.Support == PinMapSupport.Supported;
+        var owners = usePinMap ? null : HardwarePins.BuildOwnerMap(_vm, excludeCsSlot: slot);
         var valid = new HashSet<byte>(HardwarePins.ValidPins);
         int? blockedInstance = _vm.ControlInterfacesSupported && _vm.CtrlIfaceStatus?.I2cLive == true
             ? (_vm.I2cCtrlConfig.SdaPin >> 1) & 1
@@ -1171,7 +1172,16 @@ public sealed partial class ControlSurfacesPanel
             if (blockedInstance != null && ((sda >> 1) & 1) == blockedInstance) continue;
             // Keep whatever this display already holds selectable.
             if (_drafts[slot].Type == CsType.Display && sda == _drafts[slot].Gpio0) { yield return sda; continue; }
-            if (owners.ContainsKey(sda) || owners.ContainsKey((byte)(sda + 1))) continue;
+            if (usePinMap)
+            {
+                if (PinOwnership.HeldOwnerLabel(_vm.PinMapSnapshot, sda, _vm.PinNamingOpts, PinFunction.ControlSurface, slot) != null ||
+                    PinOwnership.HeldOwnerLabel(_vm.PinMapSnapshot, (byte)(sda + 1), _vm.PinNamingOpts, PinFunction.ControlSurface, slot) != null)
+                    continue;
+            }
+            else if (owners!.ContainsKey(sda) || owners.ContainsKey((byte)(sda + 1)))
+            {
+                continue;
+            }
             yield return sda;
         }
     }

@@ -103,6 +103,8 @@ public class NotifyDecoderTests
         Assert.Equal("UART", NotifyDecoder.SourceName(8));
         Assert.Equal("[  2] v2.PresetLoaded                slot=5",
             NotifyDecoder.Decode(new byte[] { 2, 0x04, 0, 2, 5, 0, 0, 0 }));
+        Assert.Equal("[  6] v2.PinMapChanged               gen=12",
+            NotifyDecoder.Decode(new byte[] { 2, 0x11, 0, 6, 12, 0, 0, 0 }));
     }
 
     [Fact]

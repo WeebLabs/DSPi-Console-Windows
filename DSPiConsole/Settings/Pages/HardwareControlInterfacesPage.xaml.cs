@@ -242,6 +242,26 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     private void RefreshConflicts()
     {
         if (Vm == null) return;
+
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            var uartMode = _uartDraft.Enabled ? PinPickerMode.Claim : PinPickerMode.Store;
+            var i2cMode = _i2cDraft.Enabled ? PinPickerMode.Claim : PinPickerMode.Store;
+            HardwarePins.SyncPinCombo(UartTxCombo,
+                Vm.BuildPinChoices(PinAvailKey.Uart, uartMode, PinFunction.UartCtrl, role: 0, current: _uartDraft.TxPin),
+                _uartDraft.TxPin, ref _suppress);
+            HardwarePins.SyncPinCombo(UartRxCombo,
+                Vm.BuildPinChoices(PinAvailKey.Uart, uartMode, PinFunction.UartCtrl, role: 1, current: _uartDraft.RxPin),
+                _uartDraft.RxPin, ref _suppress);
+            HardwarePins.SyncPinCombo(I2cSdaCombo,
+                Vm.BuildPinChoices(PinAvailKey.I2c, i2cMode, PinFunction.I2cCtrl, role: 0, current: _i2cDraft.SdaPin),
+                _i2cDraft.SdaPin, ref _suppress);
+            HardwarePins.SyncPinCombo(I2cSclCombo,
+                Vm.BuildPinChoices(PinAvailKey.I2c, i2cMode, PinFunction.I2cCtrl, role: 1, current: _i2cDraft.SclPin),
+                _i2cDraft.SclPin, ref _suppress);
+            return;
+        }
+
         var uartOwners = HardwarePins.BuildOwnerMap(Vm, excludeUartSelf: true);
         GreyOwnedPins(UartTxCombo, uartOwners, _uartDraft.TxPin);
         GreyOwnedPins(UartRxCombo, uartOwners, _uartDraft.RxPin);

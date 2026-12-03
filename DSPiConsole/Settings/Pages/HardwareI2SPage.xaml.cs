@@ -1,5 +1,6 @@
 ﻿using System.ComponentModel;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
@@ -295,6 +296,52 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     {
         if (Vm == null) return;
 
+        if (Vm.PinMapSnapshot.Support == PinMapSupport.Supported)
+        {
+            bool bckHeld = Vm.AnySlotIsI2S || Vm.ActiveInputSource == InputSource.I2s;
+            byte currentBck = Vm.I2SBckPin;
+            var bckChoices = Vm.BuildPinChoices(
+                PinAvailKey.Bck(0),
+                bckHeld ? PinPickerMode.Claim : PinPickerMode.Store,
+                PinFunction.I2sClock,
+                index: 0,
+                current: currentBck);
+            HardwarePins.SyncPinCombo(BckPinCombo, bckChoices, currentBck, ref _suppress);
+
+            if (Vm.I2sClockPinModeSupported)
+            {
+                bool slaveHeld = Vm.I2sClockPinMode == PinIOConfig.ClockPinModeSplit
+                    && Vm.I2sClockMode == PinIOConfig.ClockModeSlave
+                    && Vm.ActiveInputSource == InputSource.I2s;
+                byte currentSlave = Vm.I2sBckPinSlave;
+                var slaveChoices = Vm.BuildPinChoices(
+                    PinAvailKey.Bck(1),
+                    slaveHeld ? PinPickerMode.Claim : PinPickerMode.Store,
+                    PinFunction.I2sClock,
+                    index: 1,
+                    current: currentSlave);
+                HardwarePins.SyncPinCombo(SlaveBckCombo, slaveChoices, currentSlave, ref _suppress);
+            }
+
+            if (Vm.InputI2sSupported)
+            {
+                int pairs = System.Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
+                for (int pair = 0; pair < pairs; pair++)
+                {
+                    bool rxHeld = Vm.ActiveInputSource == InputSource.I2s && pair < Vm.I2sActivePairs;
+                    byte currentRx = Vm.I2sRxPinAt(pair);
+                    var rxChoices = Vm.BuildPinChoices(
+                        PinAvailKey.I2sRx(pair),
+                        rxHeld ? PinPickerMode.Claim : PinPickerMode.Store,
+                        PinFunction.I2sRx,
+                        index: pair,
+                        current: currentRx);
+                    HardwarePins.SyncPinCombo(_rxCombos[pair], rxChoices, currentRx, ref _suppress);
+                }
+            }
+            return;
+        }
+
         _suppress = true;
         try
         {
@@ -386,7 +433,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             // so a combo offers the pins other parked pairs hold too.
             if (Vm.InputI2sSupported)
             {
-                int pairs = Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
+                int pairs = System.Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
                 for (int pair = 0; pair < _rxCombos.Length; pair++)
                 {
                     if (pair >= pairs) continue; // hidden card — skip
