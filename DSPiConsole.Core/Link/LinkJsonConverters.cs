@@ -155,3 +155,80 @@ internal sealed class LinkNonNullListConverterFactory : JsonConverterFactory
             JsonSerializer.Serialize(writer, value.ToArray(), options);
     }
 }
+
+/// <summary>
+/// Lenient enum reader with a safe fallback for unknown string spellings
+/// (e.g., unknown auth mode -> Pin, unknown role in auth.ok -> Viewer, spec 1.3).
+/// Non-string tokens still throw JsonException.
+/// </summary>
+internal abstract class LinkLenientEnumConverter<T>(T fallback) : JsonConverter<T> where T : struct, Enum
+{
+    private static readonly Dictionary<string, T> ByName = LinkEnumNames<T>.ByName;
+    private static readonly Dictionary<T, string> ByValue = LinkEnumNames<T>.ByValue;
+
+    public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"A {typeof(T).Name} is a string.");
+        return ByName.TryGetValue(reader.GetString()!, out var value) ? value : fallback;
+    }
+
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(ByValue.TryGetValue(value, out var name) ? name
+            : throw new JsonException($"{typeof(T).Name} {value} has no wire spelling."));
+}
+
+internal sealed class LinkLenientAuthModeConverter() : LinkLenientEnumConverter<LinkAuthMode>(LinkAuthMode.Pin);
+
+internal sealed class LinkLenientRoleConverter() : LinkLenientEnumConverter<LinkRole>(LinkRole.Viewer);
+
+/// <summary>Reads hello.caps leniently, keeping string elements and dropping
+/// any non-string entries (spec 1.3, 10.3).</summary>
+internal sealed class LinkLenientStringListConverter : JsonConverter<IReadOnlyList<string>>
+{
+    public override IReadOnlyList<string> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray) throw new JsonException("Expected an array.");
+        var list = new List<string>();
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType == JsonTokenType.String)
+                list.Add(reader.GetString()!);
+            else
+                reader.Skip();
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<string> value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value.ToArray(), options);
+}
+
+/// <summary>Reads device.list devices leniently, skipping any element that
+/// cannot be decoded as a LinkDeviceInfo (spec 1.3, 10.3).</summary>
+internal sealed class LinkLenientDeviceListConverter : JsonConverter<IReadOnlyList<LinkDeviceInfo>>
+{
+    public override IReadOnlyList<LinkDeviceInfo> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray) throw new JsonException("Expected an array.");
+        var list = new List<LinkDeviceInfo>();
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType == JsonTokenType.Null) continue;
+            try
+            {
+                using var doc = JsonDocument.ParseValue(ref reader);
+                var device = doc.RootElement.Deserialize<LinkDeviceInfo>(options);
+                if (device != null) list.Add(device);
+            }
+            catch (JsonException)
+            {
+                // Skip unreadable device entry so the rest of the list still loads.
+            }
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<LinkDeviceInfo> value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value.ToArray(), options);
+}

@@ -169,6 +169,7 @@ public sealed class LinkHub : IDisposable
     public void AttachDevice(IHubDevice device)
     {
         DetachDevice();
+        bool returning = Registry.Device(device.Info.Serial) != null;
         var registered = Registry.DeviceOnline(device.Info);
         var router = new CommandRouter(registered.Handle, device, Policy) { CommandTimeout = CommandTimeout, BulkTimeout = BulkTimeout };
         // Polls take their turn in the router like any command, so one can
@@ -189,6 +190,7 @@ public sealed class LinkHub : IDisposable
         }
         AttachedChanged?.Invoke(this, true);
         Changed?.Invoke(this, EventArgs.Empty);
+        if (returning) _relay.ResyncAll(registered.Handle, (byte)LinkResyncReason.DeviceReattached);
         _ = Task.Run(WarmSnapshot);
 
         // An accepted write retires the stored name at once, so adoption runs
@@ -231,7 +233,6 @@ public sealed class LinkHub : IDisposable
         _snapshot.Invalidate();
         AttachedChanged?.Invoke(this, false);
         Changed?.Invoke(this, EventArgs.Empty);
-        _relay.ResyncAll(handle, (byte)LinkResyncReason.DeviceReattached);
     }
 
     private CommandRouter? CurrentRouter
@@ -255,6 +256,7 @@ public sealed class LinkHub : IDisposable
     /// Monitor.</summary>
     public ushort Ingest(LinkNotification note)
     {
+        if (!IsDeviceAttached) return LinkNotification.Unattributed;
         // The USB reader only knows a packet was host-written; which
         // session's write it was, only the router knows.
         ushort origin = LinkNotifyAttribution.IsHostSourced(note.Packet)
@@ -360,6 +362,8 @@ public sealed class LinkHub : IDisposable
 
     // ── Snapshot (spec 7.5) ──
 
+    private int _warmingSnapshot;
+
     /// <summary>Reads the bulk blob through the router as the hub's own
     /// session, so it takes its turn and respects locks like any command.</summary>
     private void WarmSnapshot()
@@ -367,6 +371,7 @@ public sealed class LinkHub : IDisposable
         // Only clients read it: with none, the local UI isn't made to wait
         // behind a whole-blob read nobody will use.
         if (RemoteSessionCount == 0 || CurrentRouter is not { } router) return;
+        if (Interlocked.CompareExchange(ref _warmingSnapshot, 1, 0) != 0) return;
         var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0,
             VC.STORE.ALL_PARAMS.UsbIndex, ushort.MaxValue);
         // Changes landing while the (chunked) read runs are replayed onto it;
@@ -374,6 +379,7 @@ public sealed class LinkHub : IDisposable
         var started = _snapshot.BeginRead();
         router.Submit(request, InternalSession, r =>
         {
+            Volatile.Write(ref _warmingSnapshot, 0);
             if (r.Response.Status != LinkStatus.Ok || r.Response.Payload.Length == 0)
             {
                 LinkLog.Write($"hub: snapshot read answered {r.Response.Status}");
@@ -398,6 +404,43 @@ public sealed class LinkHub : IDisposable
     }
 
     public DeviceSnapshot? CurrentSnapshot() => _snapshot.Snapshot();
+
+    /// <summary>Serves a cold snapshot on demand through the router as the
+    /// requesting session (spec 7.5).</summary>
+    public void ReadSnapshotForSession(ushort sessionId, byte handle, Action<DeviceSnapshot?, LinkStatus> completion)
+    {
+        if (_snapshot.Snapshot() is { } cached && handle == CurrentHandle && IsDeviceAttached)
+        {
+            completion(cached, LinkStatus.Ok);
+            return;
+        }
+        CommandRouter? router;
+        byte attachedHandle;
+        lock (_deviceLock)
+        {
+            router = _router;
+            attachedHandle = _attachedHandle;
+        }
+        if (Session(sessionId) is not { } session || router == null || handle != attachedHandle)
+        {
+            completion(null, LinkStatus.NoDevice);
+            return;
+        }
+        var request = new LinkCmdRequest(0, attachedHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0,
+            VC.STORE.ALL_PARAMS.UsbIndex, ushort.MaxValue);
+        var started = _snapshot.BeginRead();
+        var routed = new RouterSession(session.Id, session.Role, ExemptFromInflightCap: session.Id == LinkSessionIds.Local);
+        router.Submit(request, routed, r =>
+        {
+            if (r.Response.Status != LinkStatus.Ok || r.Response.Payload.Length == 0)
+            {
+                completion(null, r.Response.Status == LinkStatus.Ok ? LinkStatus.Error : r.Response.Status);
+                return;
+            }
+            _snapshot.SetBulk(r.Response.Payload, started);
+            completion(_snapshot.Snapshot(), LinkStatus.Ok);
+        });
+    }
 
     // ── Sessions ──
 
@@ -491,35 +534,37 @@ public sealed class LinkHub : IDisposable
             foreach (var id in affected) ReleaseLock(id);
     }
 
+    private readonly object _authModeGate = new();
+
+    /// <summary>Serializes hello/auth handshakes against auth mode switches so a
+    /// racing handshake cannot leave a tokenless admin session in pin mode.</summary>
+    internal void WithAuthGate(Action action)
+    {
+        lock (_authModeGate) action();
+    }
+
     /// <summary>
-    /// Require Pairing turned on: the sessions that came in under open access
-    /// (no paired client behind them) are closed with 4002, so they pair to
-    /// come back; otherwise a stranger let in while it was open would stay an
-    /// admin. A paired session goes back to its client's stored role, which
-    /// open access had raised to admin. Turned off: every session is an admin
-    /// again (spec 6.1).
+    /// Require Pairing turned on: every token was revoked, so every remote
+    /// session is closed with 4002 to re-pair. Turned off: every session is an
+    /// admin again (spec 6.1, 6.2, 7.12).
     /// </summary>
     private void AuthModeChanged(LinkAuthMode mode)
     {
         List<LinkHubSession> sessions;
-        lock (_sessionLock) sessions = _sessions.Values.Where(s => s.Id != LinkSessionIds.Local).ToList();
-        if (mode == LinkAuthMode.None)
+        lock (_authModeGate)
         {
-            foreach (var s in sessions) s.Role = LinkRole.Admin;
-            return;
-        }
-        foreach (var s in sessions)
-        {
-            if (s.ClientId is { } cid && Auth.Client(cid) is { } client)
+            lock (_sessionLock) sessions = _sessions.Values.Where(s => s.Id != LinkSessionIds.Local).ToList();
+            if (mode == LinkAuthMode.None)
             {
-                s.Role = client.Role;
-                if (client.Role == LinkRole.Viewer) ReleaseLock(s.Id);
-                continue;
+                foreach (var s in sessions) s.Role = LinkRole.Admin;
+                return;
             }
-            // Let in while open, or its client forgotten since.
-            var tell = s.OnClosedByHub;   // CloseSession clears it
-            CloseSession(s.Id);
-            tell?.Invoke();
+            foreach (var s in sessions)
+            {
+                var tell = s.OnClosedByHub;   // CloseSession clears it
+                CloseSession(s.Id);
+                tell?.Invoke();
+            }
         }
     }
 
@@ -560,10 +605,10 @@ public sealed class LinkHub : IDisposable
 
     // ── Polls and locks ──
 
-    public IReadOnlyList<LinkPollGrant> SubscribePolls(ushort sessionId, byte handle, IReadOnlyList<LinkPollSpec> polls)
+    public IReadOnlyList<LinkPollGrant>? SubscribePolls(ushort sessionId, byte handle, IReadOnlyList<LinkPollSpec> polls)
     {
-        if (Session(sessionId) is not { } session || CurrentScheduler is not { } scheduler || handle != CurrentHandle)
-            return polls.Select(p => new LinkPollGrant(p.Slot, 0)).ToList();
+        if (Session(sessionId) is not { } session || CurrentScheduler is not { } scheduler || !IsDeviceAttached || handle != CurrentHandle)
+            return null;
         var requests = polls.Select(p => new PollScheduler.PollRequest(p.Slot,
             new PollScheduler.PollSpec(handle, (byte)p.Req, (ushort)p.Val, (ushort)p.Idx, (ushort)p.Len), p.Hz)).ToList();
         return scheduler.Subscribe(sessionId, session.Role, requests)
@@ -598,8 +643,20 @@ public sealed class LinkHub : IDisposable
         session.OnPoll?.Invoke(new LinkPollFrame(session.NextPollTag(), handle, (byte)slot, payload));
     }
 
-    private void DeliverPollError(ushort sessionId, int slot, byte handle, LinkStatus status) =>
-        Session(sessionId)?.OnPollError?.Invoke(new LinkPollError(handle, slot, LinkErrorCode.Busy, $"Poll failing ({status})"));
+    private void DeliverPollError(ushort sessionId, int slot, byte handle, LinkStatus status)
+    {
+        var code = status switch
+        {
+            LinkStatus.NoDevice => LinkErrorCode.NoDevice,
+            LinkStatus.Busy or LinkStatus.BulkLocked or LinkStatus.VcBusy => LinkErrorCode.Busy,
+            LinkStatus.RateLimited => LinkErrorCode.RateLimited,
+            LinkStatus.Locked => LinkErrorCode.Locked,
+            LinkStatus.Denied => LinkErrorCode.Denied,
+            LinkStatus.Unsupported or LinkStatus.VcUnsupported or LinkStatus.VcUnknown => LinkErrorCode.Unsupported,
+            _ => LinkErrorCode.Internal,
+        };
+        Session(sessionId)?.OnPollError?.Invoke(new LinkPollError(handle, slot, code, $"poll failing with status 0x{(byte)status:X2}"));
+    }
 
     private void OnRegistryEvent(object? sender, DeviceRegistryEvent e)
     {
