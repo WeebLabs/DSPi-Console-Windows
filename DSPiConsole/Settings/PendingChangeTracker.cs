@@ -120,7 +120,7 @@ internal sealed class PendingChangeTracker : IPendingChangeTracker
             else
             {
                 failures.Add((change, status == ViewModels.MainViewModel.LockRefusedStatus
-                    ? Usb.Transport.LinkLockNotice.Message
+                    ? Usb.Transport.LinkLockNotice.LastRefusal
                     : $"firmware status 0x{status:X2}"));
             }
         }

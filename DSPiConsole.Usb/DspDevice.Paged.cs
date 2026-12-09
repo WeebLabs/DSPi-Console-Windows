@@ -29,17 +29,56 @@ public partial class DspDevice
         }
     }
 
-    /// <summary>Retries of a request the board answered VC_ERR_BUSY (two quick
-    /// FILTER.BAND writes, a queued Control Surfaces edit, the bulk buffer held).</summary>
-    internal int BusyRetries { get; set; } = 3;
-    internal TimeSpan BusyRetryDelay { get; set; } = TimeSpan.FromMilliseconds(2);
+    /// <summary>Waits before each resend of a command answered with a status that
+    /// says it did not run (Link spec 8.1: BUSY, BULK_LOCKED, CRC_ERROR,
+    /// RATE_LIMITED, VC_ERR_BUSY), three at most.</summary>
+    internal TimeSpan[] RetryDelays { get; set; } =
+        { TimeSpan.FromMilliseconds(30), TimeSpan.FromMilliseconds(60), TimeSpan.FromMilliseconds(120) };
 
-    /// <summary>Retries of a GET that timed out: a write that saves to flash or
-    /// restarts the outputs makes the board miss requests for tens of milliseconds
-    /// (guide section 4). Only reads are retried; a timed-out write may have run,
-    /// so it is confirmed by reading it back instead.</summary>
-    internal int TimeoutRetries { get; set; } = 3;
+    /// <summary>The wait before the one retry of a timed-out GET (spec 8.1, D6).
+    /// A timed-out SET may have run, so it is not resent; the caller confirms it
+    /// by reading it back.</summary>
     internal TimeSpan TimeoutRetryDelay { get; set; } = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>
+    /// FILTER.BAND and FILTER.BAND_BYPASS share one pending slot on the board, which
+    /// applies it in a millisecond or two and refuses a second band meanwhile with
+    /// VC_ERR_BUSY (migration guide 13.2.7). Such a write is resent every
+    /// <see cref="BandRetryDelay"/> for <see cref="BandBusyBudget"/> (the firmware's
+    /// own UART/I2C retry gives up after about 50 ms too), then once more for the
+    /// same budget after <see cref="BandBusyBackoff"/>, as a flash write can hold
+    /// the slot for tens of milliseconds. Writes are already coalesced and
+    /// serialised above this (the view model's live and deferred sends under its
+    /// filter write gate), so this is the macOS band writer's retry without its queue.
+    /// </summary>
+    internal TimeSpan BandRetryDelay { get; set; } = TimeSpan.FromMilliseconds(1.5);
+    internal TimeSpan BandBusyBudget { get; set; } = TimeSpan.FromMilliseconds(50);
+    internal TimeSpan BandBusyBackoff { get; set; } = TimeSpan.FromMilliseconds(200);
+
+    private static bool IsBandWrite(VendorCommand command) =>
+        command == VC.FILTER.BAND || command == VC.FILTER.BAND_BYPASS;
+
+    /// <summary>Numbers every SET per (command, wValue), so a resend can tell that
+    /// a newer write to the same control has gone out since: the old value must
+    /// not land after it (spec 8.1).</summary>
+    private readonly Dictionary<(ushort Command, ushort WValue), long> _writeSequence = new();
+
+    private long BeginWrite(VendorCommand command, ushort wValue)
+    {
+        lock (_writeSequence)
+        {
+            var key = (command.Id, wValue);
+            long next = (_writeSequence.TryGetValue(key, out var n) ? n : 0) + 1;
+            _writeSequence[key] = next;
+            return next;
+        }
+    }
+
+    private bool IsLatestWrite(VendorCommand command, ushort wValue, long sequence)
+    {
+        lock (_writeSequence)
+            return _writeSequence.TryGetValue((command.Id, wValue), out var n) && n == sequence;
+    }
 
     /// <summary>
     /// Reads SYS.PAGE_LIST and one SYS.PAGE_COMMANDS per page: what this board
@@ -90,13 +129,20 @@ public partial class DspDevice
     {
         data = Array.Empty<byte>();
         if (Precheck(command, get: true, payloadLength: 0) is { } refused) return refused;
-        for (int attempt = 0; ; attempt++)
+        var status = _transport.ControlIn(command.Number, wValue, command.WIndex(VendorIndex), length, out data);
+        foreach (var delay in RetryDelays)
         {
-            var status = _transport.ControlIn(command.Number, wValue, command.WIndex(VendorIndex), length, out data);
-            if (status == LinkStatus.VcBusy && attempt < BusyRetries) { Pause(BusyRetryDelay); continue; }
-            if (status == LinkStatus.Timeout && attempt < TimeoutRetries) { Pause(TimeoutRetryDelay); continue; }
-            return status;
+            if (!status.IsRetryable()) break;
+            Pause(delay);
+            status = _transport.ControlIn(command.Number, wValue, command.WIndex(VendorIndex), length, out data);
         }
+        // A read changes nothing, so one that timed out is tried once more.
+        if (status == LinkStatus.Timeout)
+        {
+            Pause(TimeoutRetryDelay);
+            status = _transport.ControlIn(command.Number, wValue, command.WIndex(VendorIndex), length, out data);
+        }
+        return status;
     }
 
     /// <summary>A paged GET of the registry's reply length (256, the protocol's
@@ -120,11 +166,39 @@ public partial class DspDevice
     public LinkStatus Set(VendorCommand command, ushort wValue = 0, ReadOnlySpan<byte> payload = default)
     {
         if (Precheck(command, get: false, payload.Length) is { } refused) return refused;
-        for (int attempt = 0; ; attempt++)
+        long sequence = BeginWrite(command, wValue);
+        if (IsBandWrite(command)) return SetBand(command, wValue, payload, sequence);
+        var status = _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
+        foreach (var delay in RetryDelays)
+        {
+            if (!status.IsRetryable()) break;
+            Pause(delay);
+            // A newer write to this control has gone out: it carries the intent.
+            if (!IsLatestWrite(command, wValue, sequence)) return LinkStatus.Ok;
+            status = _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
+        }
+        return status;
+    }
+
+    /// <summary>A band write, resent on a retryable status within the band budget
+    /// (see <see cref="BandRetryDelay"/>).</summary>
+    private LinkStatus SetBand(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload, long sequence)
+    {
+        bool backedOff = false;
+        var window = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
         {
             var status = _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
-            if (status == LinkStatus.VcBusy && attempt < BusyRetries) { Pause(BusyRetryDelay); continue; }
-            return status;
+            if (!status.IsRetryable()) return status;
+            if (window.Elapsed >= BandBusyBudget)
+            {
+                if (backedOff) return status;
+                backedOff = true;
+                Pause(BandBusyBackoff);
+                window.Restart();
+            }
+            else Pause(BandRetryDelay);
+            if (!IsLatestWrite(command, wValue, sequence)) return LinkStatus.Ok;
         }
     }
 
@@ -158,7 +232,17 @@ public partial class DspDevice
 
     private static void Pause(TimeSpan delay)
     {
-        if (delay > TimeSpan.Zero) Thread.Sleep(delay);
+        if (delay <= TimeSpan.Zero) return;
+        // Thread.Sleep rounds up to the system tick (often 15 ms), which would
+        // turn a band's 1.5 ms retry into ten times that: spin short waits.
+        if (delay < TimeSpan.FromMilliseconds(5))
+        {
+            var until = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(delay.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+            var spin = new SpinWait();
+            while (System.Diagnostics.Stopwatch.GetTimestamp() < until) spin.SpinOnce(-1);
+            return;
+        }
+        Thread.Sleep(delay);
     }
 }
 

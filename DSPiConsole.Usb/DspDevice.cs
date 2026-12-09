@@ -620,9 +620,18 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     /// <summary>
     /// Send a vendor control OUT transfer (host to device). False on any failure.
+    /// These writes have already been shown in the UI, and their callers do not
+    /// word a refusal themselves, so one is reported to <see cref="DeviceRefusal"/>,
+    /// which tells the user and has the view model re-read the device. Call
+    /// <see cref="Set"/> to handle the status yourself.
     /// </summary>
-    private bool ControlTransferOut(VendorCommand command, ushort value = 0, byte[]? data = null) =>
-        Set(command, value, data ?? Array.Empty<byte>()) == LinkStatus.Ok;
+    private bool ControlTransferOut(VendorCommand command, ushort value = 0, byte[]? data = null)
+    {
+        var status = Set(command, value, data ?? Array.Empty<byte>());
+        if (status == LinkStatus.Ok) return true;
+        DeviceRefusal.Post(new VendorRefusal(command, value, status));
+        return false;
+    }
 
     /// <summary>
     /// Send a vendor control IN transfer (device to host). Null on any failure
@@ -2286,8 +2295,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// 0xFF on a transfer failure. Blocking — call off the UI thread.</summary>
     public byte SetUartCtrlConfig(UartCtrlConfig config)
     {
-        if (!ControlTransferOut(VC.XPORT.UART_CONFIG, 0, config.ToBytes()))
-            return 0xFF;
+        // 1.1.7 refuses a bad baud or pin at once and leaves XPORT.STATUS alone,
+        // so the status read below would report the previous apply.
+        if (CtrlIfaceRefusal(Set(VC.XPORT.UART_CONFIG, 0, config.ToBytes())) is { } refused)
+            return refused;
         System.Threading.Thread.Sleep(250); // deferred apply + ~45 ms flash blackout
         var st = GetCtrlIfaceStatus();
         return st?.UartLastStatus ?? (byte)0xFF;
@@ -2297,12 +2308,18 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// apply; outcome read back via 0xF9 (I2cLastStatus).</summary>
     public byte SetI2cCtrlConfig(I2cCtrlConfig config)
     {
-        if (!ControlTransferOut(VC.XPORT.I2C_CONFIG, 0, config.ToBytes()))
-            return 0xFF;
+        if (CtrlIfaceRefusal(Set(VC.XPORT.I2C_CONFIG, 0, config.ToBytes())) is { } refused)
+            return refused;
         System.Threading.Thread.Sleep(250);
         var st = GetCtrlIfaceStatus();
         return st?.I2cLastStatus ?? (byte)0xFF;
     }
+
+    /// <summary>The PIN_CONFIG_* byte the Settings page words for a refused
+    /// control-interface SET (VC_ERR_VALUE becomes INVALID_PARAM, the pin errors
+    /// their pin codes), 0xFF for no verdict, or null when the board accepted it.</summary>
+    internal static byte? CtrlIfaceRefusal(LinkStatus status) =>
+        status == LinkStatus.Ok ? null : LegacyStatus.FromRefusal(LegacyStatusFamily.Pin, status) ?? 0xFF;
 
     // ── Stereo upmixer (0x4A–0x4E, RP2350 only) ──────────────────────────────
 

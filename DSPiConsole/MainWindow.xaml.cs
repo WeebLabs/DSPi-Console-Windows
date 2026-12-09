@@ -5477,7 +5477,7 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog
         {
             Title = locked ? "Device in use" : "Error",
-            Content = locked ? Usb.Transport.LinkLockNotice.Message + ". Nothing was changed; try again in a moment." : message,
+            Content = locked ? $"{Usb.Transport.LinkLockNotice.LastRefusal}. Nothing was changed{Usb.Transport.LinkLockNotice.RetryHint}." : message,
             CloseButtonText = "OK",
             XamlRoot = Content.XamlRoot
         };
@@ -6635,7 +6635,7 @@ public sealed partial class MainWindow : Window
     {
         if (report.LockRefused)
         {
-            await ShowInfoDialog(Usb.Transport.LinkLockNotice.Message + ". Nothing was imported; try again in a moment.");
+            await ShowInfoDialog($"{Usb.Transport.LinkLockNotice.LastRefusal}. Nothing was imported{Usb.Transport.LinkLockNotice.RetryHint}.");
             return;
         }
         var lines = new List<string>

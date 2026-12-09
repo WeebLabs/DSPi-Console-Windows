@@ -258,6 +258,13 @@ Mac 7bbbf01, 8cf940c, 6c24be2, 82adb81, 709cecc.
 
 **UART/I2C.** A refused config maps to the existing PIN_CONFIG_* text. `XPORT.STATUS` is read only after an accepted config.
 
+**Status 2026-12-09:** code done, uncommitted; 1120 tests pass and the app builds. Not yet seen in the running app.
+- **Refusals:** `DeviceRefusal` (`DSPiConsole.Usb/Transport/DeviceRefusal.cs`) words them with the Mac's current table (it extends the one above to Link codes, and an unknown code shows as hex). `DspDevice.ControlTransferOut`, the helper whose callers drop the status, posts each refusal. That matches the Mac's `send`; callers that word their own failure (`Set`, the status-family actions) do not post. The status row has an orange line beside the lock notice, and the lock notice takes precedence. `MainViewModel.ScheduleRefusalResync` re-reads everything once per burst and keeps the preset baseline. `DeviceRefusal.Show` is ready for the Mac's other outcomes; Windows has neither pin ownership nor revert yet.
+- **Band writer:** Windows band writes are already synchronous, coalesced (live and deferred sends) and serialised under `_filterWriteGate`, so there is no queue. `DspDevice.Set` resends FILTER.BAND and BAND_BYPASS every 1.5 ms (spun, not slept) for 50 ms, then once more after a 200 ms backoff.
+- **Retries:** `Set` and `Get` resend on the `IsRetryable` codes after 30, 60 and 120 ms. A resend gives way (`Ok`) once a newer write to the same command and wValue has gone out. A timed-out read is retried once after 150 ms (D6; it was three times).
+- **Locks:** `LinkLockNotice.LastRefusal` is reset at each attempt and carries the refusal's own words. A viewer's denied lock reads "This console has view-only access..." and drops "try again". A save to the active slot takes "Saving to flash" (`MainViewModel.PresetSaveLockFlow`).
+- **Watch for:** a write the board lacks now shows "not supported by this firmware" where it used to fail silently. Also watch for reads right after a flash save, which now get one timeout retry instead of three.
+
 ### P5: DSPi Link spec 1.3 (L, about 1-1.5 weeks)
 Mac bea9981 and the 2026-11-28 batch. Wait for D2 and D4. Releasable only after this phase.
 

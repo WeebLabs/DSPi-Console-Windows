@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     private void InitializeLink()
     {
         LinkLockNotice.Posted += (_, _) => DispatcherQueue.TryEnqueue(ShowLockNotice);
+        DeviceRefusal.Shown += m => DispatcherQueue.TryEnqueue(() => ShowRefusalNotice(m));
         LinkNetwork.Shared.Start(PromptForHubPinAsync);
     }
 
@@ -27,8 +28,9 @@ public sealed partial class MainWindow
     /// refusal (spec 7.7).</summary>
     private void ShowLockNotice()
     {
-        LockNoticeText.Text = LinkLockNotice.Message;
+        LockNoticeText.Text = LinkLockNotice.LastRefusal;
         LockNoticeText.Visibility = Visibility.Visible;
+        UpdateRefusalNoticeVisibility();
         _lockNoticeTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _lockNoticeTimer.Tick -= HideLockNotice;
         _lockNoticeTimer.Tick += HideLockNotice;
@@ -40,7 +42,38 @@ public sealed partial class MainWindow
     {
         _lockNoticeTimer?.Stop();
         LockNoticeText.Visibility = Visibility.Collapsed;
+        UpdateRefusalNoticeVisibility();
     }
+
+    private DispatcherTimer? _refusalNoticeTimer;
+    private bool _refusalNoticeActive;
+
+    /// <summary>"Device refused a change: reason" for 5 s, with the command in
+    /// the tooltip, or an outcome such as a partial revert for 8 s.</summary>
+    private void ShowRefusalNotice(DeviceRefusalMessage message)
+    {
+        RefusalNoticeText.Text = message.Text;
+        ToolTipService.SetToolTip(RefusalNotice, message.Detail);
+        _refusalNoticeActive = true;
+        UpdateRefusalNoticeVisibility();
+        _refusalNoticeTimer ??= new DispatcherTimer();
+        _refusalNoticeTimer.Tick -= HideRefusalNotice;
+        _refusalNoticeTimer.Tick += HideRefusalNotice;
+        _refusalNoticeTimer.Stop();
+        _refusalNoticeTimer.Interval = message.Duration;
+        _refusalNoticeTimer.Start();
+    }
+
+    private void HideRefusalNotice(object? sender, object e)
+    {
+        _refusalNoticeTimer?.Stop();
+        _refusalNoticeActive = false;
+        UpdateRefusalNoticeVisibility();
+    }
+
+    private void UpdateRefusalNoticeVisibility() =>
+        RefusalNotice.Visibility = _refusalNoticeActive && LockNoticeText.Visibility != Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
     /// Asks for a hub's PIN, worded from its pin_source (spec 6.2). Called from

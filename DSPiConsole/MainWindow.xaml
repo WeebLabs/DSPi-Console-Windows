@@ -496,11 +496,20 @@
                         <controls:CpuMeter x:Name="Cpu0Meter" Core="0" Label="CPU" VerticalAlignment="Center" />
                         <controls:CpuMeter x:Name="Cpu1Meter" Core="1" Visibility="Collapsed" />
 
-                        <!-- DSPi Link: shown for a few seconds when another console holds the device lock. -->
-                        <TextBlock x:Name="LockNoticeText" Grid.Column="1" FontSize="11" Margin="8,0"
-                                   HorizontalAlignment="Right" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" Visibility="Collapsed"
-                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        <Grid Grid.Column="1" Margin="8,0" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <!-- DSPi Link: shown for a few seconds when another console holds the device lock. -->
+                            <TextBlock x:Name="LockNoticeText" FontSize="11" HorizontalAlignment="Right"
+                                       TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                       Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                            <!-- A write the device refused (the view model re-reads it, so the control springs
+                                 back), or another outcome of the same kind. Gives way to the lock notice. -->
+                            <StackPanel x:Name="RefusalNotice" Orientation="Horizontal" Spacing="4"
+                                        HorizontalAlignment="Right" Visibility="Collapsed">
+                                <FontIcon Glyph="&#xE7BA;" FontSize="11" Foreground="#F7630C" VerticalAlignment="Center" />
+                                <TextBlock x:Name="RefusalNoticeText" FontSize="11" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" Foreground="#F7630C" />
+                            </StackPanel>
+                        </Grid>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
                                     VerticalAlignment="Center">

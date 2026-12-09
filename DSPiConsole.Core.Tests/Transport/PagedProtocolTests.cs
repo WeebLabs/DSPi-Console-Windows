@@ -210,7 +210,13 @@ public class PagedProtocolTests
     private static (DspDevice Device, PagedFake Fake) Make(VendorProtocolState state = VendorProtocolState.Paged)
     {
         var fake = new PagedFake { Protocol = state };
-        var device = new DspDevice(fake) { BusyRetryDelay = TimeSpan.Zero, TimeoutRetryDelay = TimeSpan.Zero };
+        var device = new DspDevice(fake)
+        {
+            RetryDelays = new[] { TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero },
+            TimeoutRetryDelay = TimeSpan.Zero,
+            BandRetryDelay = TimeSpan.Zero,
+            BandBusyBackoff = TimeSpan.Zero,
+        };
         return (device, fake);
     }
 
@@ -256,23 +262,69 @@ public class PagedProtocolTests
         Assert.Empty(fake.Sent);
     }
 
-    [Fact]
-    public void BusyIsRetriedAndThenReported()
+    [Theory]
+    [InlineData(LinkStatus.VcBusy)]
+    [InlineData(LinkStatus.Busy)]
+    [InlineData(LinkStatus.BulkLocked)]
+    [InlineData(LinkStatus.CrcError)]
+    [InlineData(LinkStatus.RateLimited)]
+    public void ARetryableStatusIsResentThreeTimesThenReported(LinkStatus retryable)
     {
         var (device, fake) = Make();
         int busy = 2;
-        fake.Answer = (_, _, _, _) => (busy-- > 0 ? LinkStatus.VcBusy : LinkStatus.Ok, Array.Empty<byte>());
-        Assert.Equal(LinkStatus.Ok, device.Set(VC.FILTER.BAND, 0, new byte[16]));
+        fake.Answer = (_, _, _, _) => (busy-- > 0 ? retryable : LinkStatus.Ok, Array.Empty<byte>());
+        Assert.Equal(LinkStatus.Ok, device.Set(VC.ROUTE.OUTPUT_GAIN, 0, new byte[4]));
         Assert.Equal(3, fake.Sent.Count);
 
         fake.Sent.Clear();
-        fake.Answer = (_, _, _, _) => (LinkStatus.VcBusy, Array.Empty<byte>());
-        Assert.Equal(LinkStatus.VcBusy, device.Set(VC.FILTER.BAND, 0, new byte[16]));
+        fake.Answer = (_, _, _, _) => (retryable, Array.Empty<byte>());
+        Assert.Equal(retryable, device.Set(VC.ROUTE.OUTPUT_GAIN, 0, new byte[4]));
         Assert.Equal(4, fake.Sent.Count);   // the first try and three retries
+
+        fake.Sent.Clear();
+        Assert.Equal(retryable, device.Get(VC.ROUTE.OUTPUT_GAIN, 0, 4, out _));
+        Assert.Equal(4, fake.Sent.Count);
     }
 
     [Fact]
-    public void OnlyReadsAreRetriedAfterATimeout()
+    public void AResendNeverOvertakesANewerWriteToTheSameControl()
+    {
+        var (device, fake) = Make();
+        bool first = true;
+        fake.Answer = (_, _, value, _) =>
+        {
+            if (!first) return (LinkStatus.Ok, Array.Empty<byte>());
+            first = false;
+            // A newer write to the same command and address goes out while the
+            // first waits to be resent, and another to a different address.
+            Assert.Equal(LinkStatus.Ok, device.Set(VC.ROUTE.OUTPUT_GAIN, 0, new byte[4]));
+            Assert.Equal(LinkStatus.Ok, device.Set(VC.ROUTE.OUTPUT_GAIN, 1, new byte[4]));
+            return (LinkStatus.VcBusy, Array.Empty<byte>());
+        };
+        // The older write gives way: the newer one carries the intent.
+        Assert.Equal(LinkStatus.Ok, device.Set(VC.ROUTE.OUTPUT_GAIN, 0, new byte[4]));
+        Assert.Equal(3, fake.Sent.Count);
+    }
+
+    [Fact]
+    public void ABandStillBusyAfterItsBudgetIsTriedOnceMoreThenReported()
+    {
+        var (device, fake) = Make();
+        device.BandBusyBudget = TimeSpan.Zero;
+        fake.Answer = (_, _, _, _) => (LinkStatus.VcBusy, Array.Empty<byte>());
+        Assert.Equal(LinkStatus.VcBusy, device.Set(VC.FILTER.BAND, 0, new byte[16]));
+        Assert.Equal(2, fake.Sent.Count);   // one window, the backoff, one more window
+
+        fake.Sent.Clear();
+        device.BandBusyBudget = TimeSpan.FromSeconds(5);
+        int busy = 20;
+        fake.Answer = (_, _, _, _) => (busy-- > 0 ? LinkStatus.VcBusy : LinkStatus.Ok, Array.Empty<byte>());
+        Assert.Equal(LinkStatus.Ok, device.Set(VC.FILTER.BAND_BYPASS, 0x0102, new byte[] { 1 }));
+        Assert.Equal(21, fake.Sent.Count);  // resent for as long as the budget allows
+    }
+
+    [Fact]
+    public void OnlyReadsAreRetriedAfterATimeoutAndOnlyOnce()
     {
         var (device, fake) = Make();
         int timeouts = 1;
@@ -280,11 +332,71 @@ public class PagedProtocolTests
         Assert.Equal(LinkStatus.Ok, device.Get(VC.ROUTE.OUTPUT_GAIN, 0, 4, out _));
         Assert.Equal(2, fake.Sent.Count);
 
+        fake.Sent.Clear();
+        fake.Answer = (_, _, _, _) => (LinkStatus.Timeout, new byte[4]);
+        Assert.Equal(LinkStatus.Timeout, device.Get(VC.ROUTE.OUTPUT_GAIN, 0, 4, out _));
+        Assert.Equal(2, fake.Sent.Count);   // spec 8.1: once
+
         // A write that timed out may have run: report it, don't send it again.
         fake.Sent.Clear();
         fake.Answer = (_, _, _, _) => (LinkStatus.Timeout, Array.Empty<byte>());
         Assert.Equal(LinkStatus.Timeout, device.Set(VC.STORE.PRESET_SAVE, 0));
         Assert.Single(fake.Sent);
+    }
+
+    [Fact]
+    public void AWriteWhoseStatusIsThrownAwayReportsItsRefusal()
+    {
+        var (device, fake) = Make();
+        var seen = new List<VendorRefusal>();
+        void Seen(VendorRefusal r) { if (r.Command == VC.ROUTE.MASTER_VOLUME) lock (seen) seen.Add(r); }
+        DeviceRefusal.Refused += Seen;
+        try
+        {
+            fake.Answer = (_, _, _, _) => (LinkStatus.VcValue, Array.Empty<byte>());
+            Assert.False(device.SetMasterVolume(-6f));
+            var refusal = Assert.Single(seen);
+            Assert.Equal(LinkStatus.VcValue, refusal.Status);
+            Assert.Equal("Device refused a change: value out of range", refusal.Message);
+            Assert.Equal("ROUTE.MASTER_VOLUME (wValue 0): value out of range", refusal.Detail);
+
+            // A lost link and another console's lock have their own indicators.
+            seen.Clear();
+            fake.Answer = (_, _, _, _) => (LinkStatus.Locked, Array.Empty<byte>());
+            Assert.False(device.SetMasterVolume(-6f));
+            fake.Answer = (_, _, _, _) => (LinkStatus.NoDevice, Array.Empty<byte>());
+            Assert.False(device.SetMasterVolume(-6f));
+            Assert.Empty(seen);
+        }
+        finally { DeviceRefusal.Refused -= Seen; }
+    }
+
+    [Theory]
+    [InlineData(LinkStatus.VcPinInvalid, "that pin cannot be used for this")]
+    [InlineData(LinkStatus.VcBlocked, "available over USB only")]
+    [InlineData(LinkStatus.VcBusy, "the device stayed busy")]
+    [InlineData(LinkStatus.Timeout, "no answer in time; it may not have been applied")]
+    [InlineData(LinkStatus.Denied, "not permitted for this console")]
+    [InlineData((LinkStatus)0x30, "status 0x30")]
+    public void ARefusalIsWordedForTheUser(LinkStatus status, string reason)
+    {
+        var refusal = new VendorRefusal(VC.FILTER.BAND, 0x0102, status);
+        Assert.True(refusal.IsReportable);
+        Assert.Equal(reason, refusal.Reason);
+    }
+
+    [Theory]
+    [InlineData(LinkStatus.VcPinInvalid, (byte)1)]
+    [InlineData(LinkStatus.VcPinInUse, (byte)2)]
+    [InlineData(LinkStatus.VcValue, (byte)5)]
+    [InlineData(LinkStatus.Timeout, (byte)0xFF)]
+    public void ARefusedControlInterfaceConfigIsWordedAsItsPinStatusAndNotReadBack(LinkStatus status, byte expected)
+    {
+        var (device, fake) = Make();
+        fake.Answer = (get, _, _, _) => (get ? LinkStatus.Ok : status, new byte[8]);
+        Assert.Equal(expected, device.SetUartCtrlConfig(new UartCtrlConfig()));
+        // 1.1.7 leaves XPORT.STATUS alone on a refusal: reading it would report the last apply.
+        Assert.DoesNotContain(fake.Sent, x => x.IsGet);
     }
 
     [Fact]

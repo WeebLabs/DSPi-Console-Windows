@@ -855,6 +855,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
             });
         };
 
+        // A refused write leaves the optimistic UI state wrong; re-read the
+        // device so every control shows what it really holds.
+        DeviceRefusal.Refused += _ => ScheduleRefusalResync();
+
         // Active input source switch — fires when firmware's main loop applies
         // a deferred source change. Catches the race where BULK_INVALIDATED is
         // sent before the deferred apply lands, leaving the bulk fetch with
@@ -3433,6 +3437,37 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }, PresetResult.FlashWriteError));
     }
 
+    private int _refusalResyncPending;
+
+    /// <summary>Re-reads every setting after a refused write, once per burst of
+    /// refusals. Keeps the preset baseline: the user's other edits stay dirty.</summary>
+    private void ScheduleRefusalResync()
+    {
+        if (!IsDeviceConnected) return;
+        if (Interlocked.Exchange(ref _refusalResyncPending, 1) == 1) return;
+        Task.Run(async () =>
+        {
+            await Task.Delay(300);
+            Interlocked.Exchange(ref _refusalResyncPending, 0);
+            if (!IsDeviceConnected) return;
+            _suppressDirtyCheck = true;
+            try { FetchAll(); }
+            finally
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    _suppressDirtyCheck = false;
+                    CheckDirty();
+                });
+            }
+        });
+    }
+
+    /// <summary>Firmware 1.1.7 has no separate flash save: a save to the active
+    /// slot is it, and other consoles see it under that name (spec 7.7).</summary>
+    public static LinkLockFlow PresetSaveLockFlow(int slot, int activeSlot) =>
+        slot == activeSlot ? LinkLockFlow.SavingToFlash : LinkLockFlow.SavingPreset;
+
     public async Task<byte> SavePreset(int slot, string? name)
     {
         if (!IsDeviceConnected) return PresetResult.FlashWriteError;
@@ -3440,7 +3475,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // doesn't change on the next read (a 31-character name with accents is
         // longer than that).
         if (name != null) name = ChannelNameLimit.Fit(name);
-        return await Task.Run(() => _device.WithLock(LinkLockFlow.SavingPreset, () =>
+        // Read here, on the caller's thread, before the save moves off it.
+        var flow = PresetSaveLockFlow(slot, ActivePreset);
+        return await Task.Run(() => _device.WithLock(flow, () =>
         {
             if (!string.IsNullOrEmpty(name))
                 _device.SetPresetName(slot, name);

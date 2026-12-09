@@ -10,13 +10,37 @@ public static class LinkLockNotice
 {
     public const string Message = "Another console is applying changes";
 
+    /// <summary>A viewer session asked for the lock: the hub refuses it as
+    /// denied (spec 7.7), and no other console is to blame.</summary>
+    public const string DeniedMessage = "This console has view-only access to this device and cannot make changes";
+
     /// <summary>Hubs cap a lock at 60 s (spec 7.7).</summary>
     public static readonly TimeSpan MaxTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>Raised on whatever thread saw the refusal.</summary>
     public static event EventHandler? Posted;
 
-    public static void Post() => Posted?.Invoke(null, EventArgs.Empty);
+    private static readonly object Gate = new();
+    private static string _lastRefusal = Message;
+
+    /// <summary>Why the last lock or command was refused, for a flow's own
+    /// alert: set on the poster's thread, so a flow turned away can word its
+    /// alert from it at once.</summary>
+    public static string LastRefusal { get { lock (Gate) return _lastRefusal; } }
+
+    /// <summary>Called at each lock attempt, so an alert never repeats an older
+    /// refusal from another hub.</summary>
+    public static void Reset() { lock (Gate) _lastRefusal = Message; }
+
+    /// <summary>"; try again in a moment" after an outcome, unless the refusal
+    /// was a viewer's, which waiting does not change.</summary>
+    public static string RetryHint => LastRefusal == DeniedMessage ? "" : "; try again in a moment";
+
+    public static void Post(string text = Message)
+    {
+        lock (Gate) _lastRefusal = text;
+        Posted?.Invoke(null, EventArgs.Empty);
+    }
 }
 
 /// <summary>A flow that takes the device lock (spec 7.7): its reason as the

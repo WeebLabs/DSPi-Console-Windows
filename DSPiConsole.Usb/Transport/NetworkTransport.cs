@@ -553,6 +553,7 @@ public sealed class NetworkTransport : IDspTransport
     public bool AcquireDeviceLock(string reason, TimeSpan timeout)
     {
         LastLockRefused = false;
+        LinkLockNotice.Reset();
         if (!_client.Supports(LinkCapability.Lock)) return true;
         if (BoundHandle is not { } handle) return false;
         // A release still waiting to go out must go first, or the hub would
@@ -574,12 +575,18 @@ public sealed class NetworkTransport : IDspTransport
             LastLockRefused = true;
             LinkLockNotice.Post();
         }
+        catch (AggregateException e) when (e.InnerException is LinkRequestException { Code: LinkErrorCode.Denied })
+        {
+            // A viewer may not take the lock: say so, not that someone else holds it.
+            LastLockRefused = true;
+            LinkLockNotice.Post(LinkLockNotice.DeniedMessage);
+        }
         catch (AggregateException) { }
         return false;
     }
 
     /// <summary>The last failed acquire was because another console holds the
-    /// device (not a dropped link or a viewer's role).</summary>
+    /// device, or because this console is a viewer (not a dropped link).</summary>
     public bool LastLockRefused { get; private set; }
 
     private Task? _pendingRelease;

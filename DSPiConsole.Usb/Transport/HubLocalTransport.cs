@@ -245,6 +245,7 @@ public sealed class HubLocalTransport : IDspTransport
     public bool AcquireDeviceLock(string reason, TimeSpan timeout)
     {
         LastLockRefused = false;
+        LinkLockNotice.Reset();
         if (!IsConnected) return true;
         if (_hub.AcquireLock(LinkSessionIds.Local, timeout < LinkLockNotice.MaxTimeout ? timeout : LinkLockNotice.MaxTimeout)) return true;
         LastLockRefused = true;

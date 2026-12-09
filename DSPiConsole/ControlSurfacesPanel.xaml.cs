@@ -2018,7 +2018,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             var device = _vm.Device;
             if (!device.AcquireLock(Usb.Transport.LinkLockFlow.LearningIrCode))
             {
-                DispatcherQueue.TryEnqueue(() => FinishLearn(sub, null, Usb.Transport.LinkLockNotice.Message + "."));
+                DispatcherQueue.TryEnqueue(() => FinishLearn(sub, null, Usb.Transport.LinkLockNotice.LastRefusal + "."));
                 return;
             }
             try
