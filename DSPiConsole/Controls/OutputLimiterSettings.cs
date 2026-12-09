@@ -196,10 +196,9 @@ public sealed class OutputLimiterSettings : UserControl
     }
 
     /// <summary>Outputs 1+2 in group 1, 3+4 in group 2 and so on, as far as the
-    /// four groups go. The PDM sub, the odd output out on both platforms, stays
-    /// unlinked.</summary>
+    /// four groups go.</summary>
     private int[] StereoPairGroups() =>
         Enumerable.Range(0, OutputCount)
-            .Select(o => o < _vm.PdmOutputIndex && o / 2 + 1 <= LimiterLimits.LinkGroupMax ? o / 2 + 1 : 0)
+            .Select(o => o / 2 + 1 <= LimiterLimits.LinkGroupMax ? o / 2 + 1 : 0)
             .ToArray();
 }

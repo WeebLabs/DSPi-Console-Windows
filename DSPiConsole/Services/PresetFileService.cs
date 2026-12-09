@@ -273,10 +273,10 @@ public static class PresetFileService
 
         // ── Physical IO ──
         var io = doc.Io;
-        // Indexed by pin-output id. Only the ids this board has are filled; the
-        // rest stay 0, and the import skips them the same way. Note that PDM's
-        // id is platform-dependent (2 on RP2040, 4 on RP2350), which is one
-        // more reason the IO block is opt-in on import.
+        // Indexed by pin-output id, one per output slot. Only the ids this
+        // board has are filled; the rest stay 0, and the import skips them the
+        // same way. Files from before firmware 1.1.7 carry the removed PDM pin
+        // after the slots (id 2 on RP2040, 4 on RP2350); nothing reads it.
         foreach (var pinOutput in HardwarePins.AllPinOutputs(vm.Platform))
             if (pinOutput.Id >= 0 && pinOutput.Id < io.OutputPins.Length)
                 io.OutputPins[pinOutput.Id] = vm.GetOutputPinValue(pinOutput.Id);
@@ -466,9 +466,10 @@ public static class PresetFileService
             return input >= 0 && input < Channel.AllInputs.Count ? (int)Channel.AllInputs[input].Id : null;
         if (block.OutputIndex is { } output)
             return MapOutputIndex(vm, doc, output) is { } o ? (int)vm.ActiveOutputs[o].Id : null;
-        // Older Windows files: a Windows channel id. Output ids are per board
-        // (6 is PDM on RP2040 but S/PDIF 3 L on RP2350), so an output from the
-        // other board goes through its output index.
+        // Older Windows files: a Windows channel id. An output from the other
+        // board goes through its output index; ids no output has any more
+        // (10, and 6 in an RP2040 file: the removed PDM output) resolve to
+        // nothing.
         var fileOutputs = MainViewModel.OutputsForPlatform(doc.Meta.Platform);
         if (block.IsOutput && fileOutputs.Count > 0 && doc.Meta.Platform != vm.Platform)
         {
@@ -481,22 +482,17 @@ public static class PresetFileService
 
     /// <summary>
     /// A file's output index as this device's, or null if the device has no
-    /// such output. The S/PDIF outputs share their indices on both boards, but
-    /// PDM comes after them: output 4 on RP2040 (two S/PDIF pairs) and output 8
-    /// on RP2350 (four). Matching by index alone would put an RP2040 file's
-    /// PDM settings on RP2350's S/PDIF 3 L, and the reverse would put S/PDIF 3 L
-    /// on RP2040's PDM. A file with no platform, or this device's, maps as is.
+    /// such output. Outputs share their indices on both boards (firmware 1.1.7
+    /// has no PDM), so this is the index, bounded by the file's board and this
+    /// one. A file from before 1.1.7 had the PDM output last (4 on RP2040, 8 on
+    /// RP2350): past this board's outputs, it maps to nothing, as on the Mac.
     /// </summary>
     private static int? MapOutputIndex(MainViewModel vm, PresetDocument doc, int fileOutput)
     {
-        var deviceOutputs = vm.ActiveOutputs;
         var fileOutputs = MainViewModel.OutputsForPlatform(doc.Meta.Platform);
-        if (fileOutputs.Count == 0 || doc.Meta.Platform == vm.Platform)
-            return fileOutput >= 0 && fileOutput < deviceOutputs.Count ? fileOutput : null;
-        if (fileOutput < 0 || fileOutput >= fileOutputs.Count || deviceOutputs.Count == 0) return null;
-        // PDM is the last output on both boards.
-        if (fileOutput == fileOutputs.Count - 1) return deviceOutputs.Count - 1;
-        return fileOutput < deviceOutputs.Count - 1 ? fileOutput : null;
+        if (fileOutput < 0 || fileOutput >= vm.ActiveOutputs.Count) return null;
+        if (fileOutputs.Count > 0 && fileOutput >= fileOutputs.Count) return null;
+        return fileOutput;
     }
 
     /// <summary>A per-output bit mask (bit k = output k) from the file, remapped
@@ -519,7 +515,7 @@ public static class PresetFileService
     {
         if (MainViewModel.OutputsForPlatform(doc.Meta.Platform).Count == 0 || doc.Meta.Platform == vm.Platform)
             return mask;
-        int pairs = (vm.ActiveOutputs.Count - 1) / 2;
+        int pairs = vm.ActiveOutputs.Count / 2;
         return mask & ((1 << pairs) - 1);
     }
 
@@ -555,8 +551,7 @@ public static class PresetFileService
         MainViewModel vm, Dictionary<int, PresetChannelBlock> byId,
         List<Channel> deviceChannels, bool splitDelays, PresetApplyReport report, Action tick)
     {
-        // Disable outputs first, then enable — an enable can conflict with a
-        // channel the document is about to turn off (PDM vs S/PDIF 3 on RP2040).
+        // Disable outputs first, then enable.
         foreach (bool enabling in new[] { false, true })
         {
             foreach (var channel in deviceChannels)
@@ -568,12 +563,6 @@ public static class PresetFileService
                 int outIndex = vm.GetOutputIndex((int)channel.Id);
                 if (outIndex < 0) continue;
                 if (vm.IsOutputEnabled(outIndex) == block.Enabled) continue;
-
-                if (block.Enabled && vm.WouldConflict(outIndex))
-                {
-                    report.Skipped.Add($"{block.Name} could not be enabled (conflicts with another output)");
-                    continue;
-                }
 
                 vm.SetOutputEnabled(outIndex, block.Enabled);
                 vm.SetOutputEnableUsb(outIndex, block.Enabled);
@@ -703,10 +692,12 @@ public static class PresetFileService
     private static void ApplyMatrix(MainViewModel vm, PresetDocument doc, PresetApplyReport report, Action tick)
     {
         int outputCount = Math.Min(vm.ActiveOutputs.Count, MainViewModel.MatrixMaxOutputs);
+        // The board's own input count: 1.1.7 refuses a crosspoint past it.
+        int inputCount = Math.Min(vm.NumInputChannels, MainViewModel.MatrixMaxInputs);
         foreach (var cp in doc.Matrix)
         {
             int? output = MapOutputIndex(vm, doc, cp.Output);
-            if (cp.Input < 0 || cp.Input >= MainViewModel.MatrixMaxInputs ||
+            if (cp.Input < 0 || cp.Input >= inputCount ||
                 output is not { } o || o >= outputCount)
             {
                 tick();
@@ -946,9 +937,8 @@ public static class PresetFileService
             Try($"Output {s + 1} type", () => vm.SetOutputSlotType(s, (OutputSlotType)io.OutputSlotTypes[s]));
         }
 
-        // Only the pin outputs this board actually has: the ids are contiguous
-        // but PDM sits at a different one per platform (2 on RP2040, 4 on
-        // RP2350), and writing an id the board lacks just earns InvalidOutput.
+        // Only the pin outputs this board actually has: writing an id the board
+        // lacks just earns InvalidOutput.
         foreach (var pinOutput in HardwarePins.AllPinOutputs(vm.Platform))
         {
             if (pinOutput.Id < 0 || pinOutput.Id >= io.OutputPins.Length) continue;
@@ -956,17 +946,6 @@ public static class PresetFileService
             if (vm.GetOutputPinValue(pinOutput.Id) == want) continue;
 
             byte status = vm.SetOutputPinValue(pinOutput.Id, want);
-
-            // The firmware refuses to move the PDM pin while PDM is enabled.
-            // Cycle it the way the Hardware settings page does, then restore
-            // whatever enable state the output is supposed to be in.
-            if (status == PinConfigResult.OutputActive && pinOutput.SlotIndex < 0)
-            {
-                int pdmIndex = vm.ActiveOutputs.Count - 1;
-                vm.Device.SetOutputEnable(pdmIndex, false);
-                status = vm.SetOutputPinValue(pinOutput.Id, want);
-                vm.Device.SetOutputEnable(pdmIndex, vm.IsOutputEnabled(pdmIndex));
-            }
 
             if (status != PinConfigResult.Success)
                 rejections.Add($"{pinOutput.Name} GPIO rejected by the device ({DescribePinResult(status)})");

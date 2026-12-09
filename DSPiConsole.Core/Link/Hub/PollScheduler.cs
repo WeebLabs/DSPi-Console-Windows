@@ -137,7 +137,7 @@ public sealed class PollScheduler : IDisposable
             {
                 if (request.Slot is < 0 or > MaxSlot) continue;
                 RemoveSlotLocked(session, request.Slot);
-                if (!IsPollable(role, request.Spec.Req)) continue;
+                if (!IsPollable(role, request.Spec)) continue;
                 // NaN and negatives are refused along with zero.
                 if (!(request.Hz > 0)) continue;
 
@@ -393,7 +393,14 @@ public sealed class PollScheduler : IDisposable
     /// for an admin) and the role must permit it (spec 6.3, 7.6).</summary>
     /// <summary>A read the session's role allows, and not the bulk blob
     /// (0xA0-0xA3): polling a full chunked read many times a second would
-    /// crowd the router, and device.snapshot exists for it.</summary>
+    /// crowd the router, and device.snapshot exists for it. Nothing paged
+    /// (a page in wIndex's high byte): polls run as the hub's own session,
+    /// past the router's paged check, and the policy still keys on the 1.1.6
+    /// opcodes, so they wait for the policy keyed by command ID (P5 of the
+    /// 1.1.7 port).</summary>
+    private bool IsPollable(LinkRole role, PollSpec spec) =>
+        IsPollable(role, spec.Req) && (spec.WIndex >> 8) == 0;
+
     private bool IsPollable(LinkRole role, byte req) =>
         req is < 0xA0 or > 0xA3
         && _policy.Classify(req, LinkDirection.Get) == LinkCommandClass.Read

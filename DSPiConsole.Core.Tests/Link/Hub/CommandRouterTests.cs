@@ -1,3 +1,4 @@
+using DSPiConsole.Core.Rta;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
 
@@ -399,6 +400,79 @@ public class CommandRouterTests
         Run(router, RtaControl(1), Other);
         Run(router, RtaControl(2), Other);
         Assert.Equal(new ushort[] { 1, 2 }, device.Executed.Where(r => r.BRequest == 0x0E).Select(r => r.WValue));
+    }
+
+    // ── The paged protocol (firmware 1.1.7) ──
+
+    private static LinkCmdRequest Paged(LinkDirection dir, ushort command, ushort value = 0, ushort length = 0, byte[]? payload = null) =>
+        new(1, 0, dir, (byte)command, value, (ushort)((command & 0xFF00) | 2), length, payload);
+
+    [Fact]
+    public void APagedRequestIsServedToThisConsoleOnly()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy);
+        var gain = Paged(LinkDirection.Get, 0x0521, 0, 4);
+        Assert.Equal(LinkStatus.Ok, Run(router, gain, Local).Response.Status);
+        // The policy still keys on the 1.1.6 opcodes: nothing paged for a
+        // remote session yet, even an admin's.
+        Assert.Equal(LinkStatus.Denied, Run(router, gain, Remote).Response.Status);
+        Assert.Equal(LinkStatus.Denied, Run(router, gain, new RouterSession(9, LinkRole.Admin)).Response.Status);
+        Assert.Single(device.Executed);
+    }
+
+    [Fact]
+    public void APagedSetIsAWriteAndAPagedGetIsNot()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy);
+        // GET 0x42 on page 5 (not the 1.1.6 SET_EQ_PARAM) leaves nothing to attribute.
+        Run(router, Paged(LinkDirection.Get, 0x0542, 0, 4), Local);
+        Assert.Equal((ushort)0, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
+        // ROUTE.OUTPUT_GAIN SET is attributed, whatever the 1.1.6 table says of 0x21.
+        Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Local);
+        Assert.Equal(Local.Id, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public void RepeatedPagedWritesMergePerCommandAndAddress()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy) { ServesPagedToRemotes = true };
+        Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Local);
+        Run(router, Paged(LinkDirection.Set, 0x0621, 1, payload: new byte[4]), Local);   // same number, another page
+        Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Local);   // a repeat: merges
+        Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Remote);
+        var window = TimeSpan.FromSeconds(1);
+        Assert.Equal(new[] { Local.Id, Local.Id, Remote.Id },
+            new[] { router.ConsumeAttribution(window), router.ConsumeAttribution(window), router.ConsumeAttribution(window) });
+    }
+
+    [Fact]
+    public void APagedStopIsSwallowedWhileAnotherSessionWatches()
+    {
+        var now = DateTime.UtcNow;
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy) { Now = () => now, ServesPagedToRemotes = true };
+        Run(router, Paged(LinkDirection.Get, RtaWire.Bins, 0, 256), Remote);
+        var stop = Run(router, Paged(LinkDirection.Set, RtaWire.Stop), Local);
+        Assert.Equal(LinkStatus.Ok, stop.Response.Status);
+        Assert.Empty(stop.Response.Payload);
+        Assert.DoesNotContain(device.Executed, r => CommandRouter.CommandId(r) == RtaWire.Stop);
+
+        now += TimeSpan.FromSeconds(6);   // the other watcher went quiet
+        Run(router, Paged(LinkDirection.Set, RtaWire.Stop), Local);
+        Assert.Contains(device.Executed, r => CommandRouter.CommandId(r) == RtaWire.Stop);
+    }
+
+    [Fact]
+    public void PagedAnalyserControlLeavesNoAttributionBehind()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy);
+        Run(router, Paged(LinkDirection.Set, RtaWire.Start), Local);
+        Run(router, Paged(LinkDirection.Set, RtaWire.ResetAverages), Local);
+        Assert.Equal((ushort)0, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
     }
 
     /// <summary>START, STOP and reset never notify, so they leave nothing in

@@ -1,3 +1,4 @@
+using DSPiConsole.Usb.Protocol;
 using System.Threading.Channels;
 using DSPiConsole.Core.Link;
 
@@ -520,7 +521,7 @@ public sealed class NetworkTransport : IDspTransport
     }
 
     /// <summary>No chunked sessions over Link: the snapshot when the hub keeps
-    /// one, else one REQ_GET_ALL_PARAMS (0xA0) for the whole blob.</summary>
+    /// one, else one STORE.ALL_PARAMS GET for the whole blob.</summary>
     public byte[]? ReadBulkParams()
     {
         if (BoundHandle is not { } handle) return null;
@@ -538,7 +539,7 @@ public sealed class NetworkTransport : IDspTransport
             catch (AggregateException) { /* fall through to a direct read */ }
             catch (System.Text.Json.JsonException) { }
         }
-        return ControlIn(VendorCommands.GetAllParams, 0, 2, BulkRead.SingleShotLength, out var blob) == LinkStatus.Ok
+        return ControlIn(VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.WIndex(2), BulkRead.SingleShotLength, out var blob) == LinkStatus.Ok
                && BulkRead.IsComplete(blob)
             ? blob
             : null;

@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -139,7 +140,7 @@ public partial class MainViewModel
     /// carries the character values as stored, so a saved Custom voicing stays.</summary>
     internal void SeedTubeFromBulk(BulkParams bp)
     {
-        TubeSupported = bp.HasTube;
+        TubeSupported = Has(VC.FX.TUBE_ENABLE);
         if (!TubeSupported) return;
         _tubeSuppress = true;
         try

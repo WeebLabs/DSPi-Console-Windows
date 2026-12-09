@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -107,7 +108,7 @@ public partial class MainViewModel
     /// <summary>Seed all psybass state from a bulk fetch without re-sending.</summary>
     internal void SeedPsybassFromBulk(BulkParams bp)
     {
-        PsybassSupported = bp.HasPsybass && bp.FormatVersion >= 23;
+        PsybassSupported = Has(VC.FX.PSYBASS_ENABLE);
         if (!PsybassSupported) return;
         _psybassSuppress = true;
         try

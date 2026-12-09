@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -228,7 +229,7 @@ public partial class MainViewModel
     /// recompute; gang them the way it will.</summary>
     internal void SeedLimiterFromBulk(BulkParams bp)
     {
-        LimiterSupported = bp.HasLimiter;
+        LimiterSupported = Has(VC.DYN.LIMITER_ENABLE);
         if (!LimiterSupported) return;
         for (int k = 0; k < _limiter.Length && k < bp.Limiter.Length; k++)
             _limiter[k] = SanitizeLimiter(bp.Limiter[k]);

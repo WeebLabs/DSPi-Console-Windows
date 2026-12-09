@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -140,8 +141,8 @@ public partial class MainViewModel
     /// <summary>Seed subharm state from a bulk read without re-sending.</summary>
     internal void SeedSubharmFromBulk(BulkParams bp)
     {
-        SubharmSupported = bp.HasSubharm;
-        SubharmExtendedSupported = bp.HasSubharmExtended;
+        SubharmSupported = Has(VC.FX.SUBHARM_ENABLE);
+        SubharmExtendedSupported = SubharmSupported && Has(VC.FX.SUBHARM_SELECT);
         if (!SubharmSupported) return;
         _subharmSuppress = true;
         try

@@ -123,18 +123,18 @@ public static class BufferFillThresholds
 }
 
 /// <summary>
-/// The output rings' counters and watermarks (REQ_GET_STATUS 26-33, firmware
-/// 1.1.6), with the latency target they are judged against. Underrun episodes,
-/// refused blocks and over-budget steps are cumulative; the lowest fill and the
-/// two gaps are watermarks that Reset Watermarks clears. Older firmware answers
-/// these indices with 0 rather than a STALL, so the output latency status read
-/// is the feature gate. Port of the macOS Console's RingHealth, plus indices
-/// 32 and 33, which the macOS Console does not read yet.
+/// The output rings' counters and watermarks (SYS.PIPELINE_STATS and
+/// SYS.USB_AUDIO_STATUS), with the latency target they are judged against
+/// (OUTPUT.LATENCY_STATUS, also the feature gate), and the S/PDIF input's rate
+/// and VCXO trim (INPUT.STATUS). Underrun episodes, refused blocks and
+/// over-budget steps are cumulative; the lowest fill and the two gaps are
+/// watermarks that Reset Watermarks clears. Port of the macOS Console's
+/// RingHealth, plus the rate and trim, which the macOS Console does not show.
 /// </summary>
 /// <param name="BatchFrames">Frames a stream input delivers per call; the fill swings by about this.</param>
 /// <param name="LowestPrewriteFill">Lowest fill seen just before a write, in frames; null before the first write.</param>
-/// <param name="SpdifInputRateMilliHz">Index 32: the S/PDIF input's measured rate in mHz; 0 when none is locked.</param>
-/// <param name="VcxoTrimCentiPpm">Index 33: the soft-VCXO trim in ppm × 100 (signed); 0 when not trimming.</param>
+/// <param name="SpdifInputRateMilliHz">INPUT.STATUS bytes 4-7: the S/PDIF input's measured rate in mHz; 0 when none is locked.</param>
+/// <param name="VcxoTrimCentiPpm">INPUT.STATUS bytes 8-11: the soft-VCXO trim in ppm × 100 (signed); 0 when not trimming.</param>
 public sealed record RingHealth(
     ushort TargetFrames,
     ushort TargetUs,

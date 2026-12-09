@@ -18,7 +18,7 @@ public sealed class HubLocalTransportTests : IDisposable
 
     /// <summary>A 7-byte platform reply: RP2350, major 1, the 4-byte form's
     /// minor/patch nibbles, 9 outputs, minor 1, patch 6, final.</summary>
-    private static readonly byte[] Platform = { 1, 1, 0x16, 9, 1, 6, 0 };
+    private static readonly byte[] Platform = { 1, 1, 0x17, 8, 1, 7, 3 };
 
     public HubLocalTransportTests()
     {
@@ -26,8 +26,8 @@ public sealed class HubLocalTransportTests : IDisposable
         _hub = new LinkHub(LinkPolicy.Embedded!, new LinkAuthStore(Path.Combine(_dir, "auth.json")), new DeviceRegistry(null));
         _usb.OnIn = (request, value, length) => request switch
         {
-            VendorCommands.GetPlatform => (LinkStatus.Ok, Platform),
-            VendorCommands.GetDeviceName => (LinkStatus.Error, Array.Empty<byte>()),
+            0x20 => (LinkStatus.Ok, Platform),                          // SYS.PLATFORM
+            0x24 => (LinkStatus.Error, Array.Empty<byte>()),            // SYS.DEVICE_NAME
             _ => (LinkStatus.Ok, new byte[Math.Min(length, 4)]),
         };
         _local = new HubLocalTransport(_usb, _hub) { IdentityRetryDelays = new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(10) } };
@@ -58,9 +58,10 @@ public sealed class HubLocalTransportTests : IDisposable
         Assert.True(_hub.IsDeviceAttached);
         var d = Assert.Single(_hub.Registry.Devices);
         Assert.Equal(Board.Serial, d.Info.Serial);
-        Assert.Equal("1.1.6", d.Info.Firmware);
-        Assert.Equal(9, d.Info.Outputs);
-        Assert.Null(d.Info.BoardName);   // the name read STALLed: older firmware
+        Assert.Equal("1.1.7", d.Info.Firmware);
+        Assert.Equal(3, d.Info.FirmwareBeta);
+        Assert.Equal(8, d.Info.Outputs);
+        Assert.Null(d.Info.BoardName);   // the name read failed
     }
 
     [Fact]
@@ -78,7 +79,7 @@ public sealed class HubLocalTransportTests : IDisposable
         ConnectAndWait();
         Assert.Equal(LinkStatus.Ok, _local.ControlOut(0xD2, 0, 2, new byte[] { 1, 2, 3, 4 }));
         Assert.Contains(_usb.Outs, o => o.Request == 0xD2);
-        Assert.Equal(LinkStatus.Ok, _local.ControlIn(0x7F, 0, 2, 7, out var data));
+        Assert.Equal(LinkStatus.Ok, _local.ControlIn(0x20, 0, 0x0102, 7, out var data));
         Assert.Equal(Platform, data);
     }
 
@@ -160,18 +161,19 @@ public sealed class HubLocalTransportTests : IDisposable
     [Fact]
     public void TheBulkReadIsChunkedInOneExclusiveSection()
     {
-        var blob = new byte[6000];
-        BitConverter.GetBytes((ushort)6000).CopyTo(blob, 6);
+        var blob = new byte[BulkRead.BlobLength];
+        BitConverter.GetBytes((ushort)BulkRead.BlobLength).CopyTo(blob, 6);
         _usb.OnIn = (request, value, length) => request switch
         {
-            VendorCommands.GetPlatform => (LinkStatus.Ok, Platform),
-            VendorCommands.GetAllParamsChunk => (LinkStatus.Ok, blob.Skip(value).Take(length).ToArray()),
+            0x20 => (LinkStatus.Ok, Platform),
+            0x41 => (LinkStatus.Ok, blob.Skip(value).Take(length).ToArray()),   // STORE.ALL_PARAMS_CHUNK
             _ => (LinkStatus.Error, Array.Empty<byte>()),
         };
         ConnectAndWait();
         var read = _local.ReadBulkParams();
         Assert.Equal(blob, read);
-        var chunks = _usb.Ins.Where(i => i.Request == VendorCommands.GetAllParamsChunk).ToList();
+        var chunks = _usb.Ins.Where(i => i.Request == 0x41).ToList();
+        Assert.All(chunks, c => Assert.Equal((ushort)0x0202, c.Index));
         // Three per read: the hub warms its snapshot cache at attach too.
         Assert.True(chunks.Count is 3 or 6);
         Assert.All(chunks, c => Assert.True(c.Exclusive));
@@ -184,10 +186,12 @@ public sealed class HubLocalTransportTests : IDisposable
         var remote = _hub.OpenSession(LinkRole.Admin);
         // The macOS Console names its audio interface (0); over WinUSB only
         // interface 2 is ours, and 0 would read as the board vanishing.
-        foreach (ushort index in new ushort[] { 0, 2, 0x0100 })
+        // A page in the high byte goes through (this console's paged requests;
+        // a remote's are refused until the policy is keyed by command ID).
+        foreach (var (index, session) in new (ushort, ushort)[] { (0, remote.Id), (2, remote.Id), (0x0100, LinkSessionIds.Local) })
         {
             var done = new TaskCompletionSource<LinkCmdResponse>();
-            _hub.Submit(new LinkCmdRequest(1, _hub.CurrentHandle, LinkDirection.Get, 0x0F, 0, index, 1312), remote.Id, r => done.SetResult(r));
+            _hub.Submit(new LinkCmdRequest(1, _hub.CurrentHandle, LinkDirection.Get, 0x0F, 0, index, 1312), session, r => done.SetResult(r));
             Assert.Equal(LinkStatus.Ok, done.Task.Result.Status);
         }
         var sent = _usb.Ins.Where(i => i.Request == 0x0F).Select(i => i.Index).ToList();
@@ -195,16 +199,18 @@ public sealed class HubLocalTransportTests : IDisposable
     }
 
     [Fact]
-    public void ARemotesWholeBlobWriteBecomesSequentialChunks()
+    public void AWholeBlobWriteBecomesSequentialChunks()
     {
         ConnectAndWait();
-        var remote = _hub.OpenSession(LinkRole.Admin);
-        var blob = Enumerable.Range(0, 5000).Select(i => (byte)i).ToArray();
+        var blob = Enumerable.Range(0, BulkRead.BlobLength).Select(i => (byte)i).ToArray();
         var done = new TaskCompletionSource<LinkCmdResponse>();
-        _hub.Submit(new LinkCmdRequest(1, _hub.CurrentHandle, LinkDirection.Set, VendorCommands.SetAllParams, 0, 2, payload: blob), remote.Id, r => done.SetResult(r));
+        // STORE.ALL_PARAMS SET, whatever interface the client names.
+        _hub.Submit(new LinkCmdRequest(1, _hub.CurrentHandle, LinkDirection.Set, 0x40, 0, 0x0200, payload: blob), LinkSessionIds.Local, r => done.SetResult(r));
         Assert.Equal(LinkStatus.Ok, done.Task.Result.Status);
-        var chunks = _usb.Outs.Where(o => o.Request == VendorCommands.SetAllParamsChunk).ToList();
+        Assert.DoesNotContain(_usb.Outs, o => o.Request == 0x40);
+        var chunks = _usb.Outs.Where(o => o.Request == 0x41).ToList();
         Assert.Equal(new ushort[] { 0, 2048, 4096 }, chunks.Select(c => c.Value));
+        Assert.All(chunks, c => Assert.Equal((ushort)0x0202, c.Index));
         Assert.Equal(blob, chunks.SelectMany(c => c.Data).ToArray());
     }
 }

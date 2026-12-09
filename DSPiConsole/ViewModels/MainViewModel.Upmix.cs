@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -148,8 +149,7 @@ public partial class MainViewModel
     /// RP2040 carries the section as zeros, so also gate on the platform.</summary>
     internal void SeedUpmixFromBulk(BulkParams bp)
     {
-        // The app is a V26 client of the upmixer (the presence control).
-        UpmixSupported = bp.HasUpmix && bp.FormatVersion >= 26 && Platform == "RP2350";
+        UpmixSupported = Platform == "RP2350" && Has(VC.FX.UPMIX_ENABLE);
         if (!UpmixSupported || bp.Upmix == null) return;
         ApplyUpmixConfig(bp.Upmix);
     }

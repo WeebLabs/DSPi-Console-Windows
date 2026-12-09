@@ -78,7 +78,8 @@ public sealed class LinkClient : IDisposable
     /// <summary>Bulk transfers: the hub waits 5 s for the device, and the blob
     /// is thousands of bytes behind that.</summary>
     public TimeSpan BulkTimeout { get; init; } = TimeSpan.FromSeconds(15);
-    private static readonly HashSet<byte> BulkOpcodes = [0xA0, 0xA1, 0xA2, 0xA3];
+    /// <summary>STORE.ALL_PARAMS and STORE.ALL_PARAMS_CHUNK, by command ID.</summary>
+    private static readonly HashSet<ushort> BulkCommands = [0x0240, 0x0241];
 
     /// <summary>The largest message accepted from a hub (its own max_frame is
     /// at least 16384; a snapshot carries the base64 bulk blob).</summary>
@@ -239,7 +240,7 @@ public sealed class LinkClient : IDisposable
             _pendingCommands[tag] = tcs;
         }
 
-        var timeout = BulkOpcodes.Contains(request.BRequest) ? BulkTimeout : RequestTimeout;
+        var timeout = BulkCommands.Contains(DSPiConsole.Core.Link.Hub.CommandRouter.CommandId(request)) ? BulkTimeout : RequestTimeout;
         _ = TimeOutCommandAsync(tag, tcs, timeout);
         _ = SendFrameAsync(request with { Tag = tag }, generation);
         return tcs.Task;

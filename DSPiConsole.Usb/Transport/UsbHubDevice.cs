@@ -8,11 +8,11 @@ namespace DSPiConsole.Usb.Transport;
 /// <summary>
 /// The board this PC has open over USB, as the hub drives it: a tunnelled
 /// request becomes the matching control transfer. A client's whole-blob
-/// REQ_GET_ALL_PARAMS (0xA0) / REQ_SET_ALL_PARAMS (0xA1) can't cross WinUSB's
-/// 4 KB control cap, so it runs as a chunked 0xA2 read / 0xA3 write inside
-/// one exclusive section of the USB link: the firmware abandons a chunk
-/// session if any other request lands between chunks (spec 9.1.1,
-/// firmware bulk_params_chunking.md). Port of the macOS Console's
+/// STORE.ALL_PARAMS (5920 bytes) can't cross WinUSB's 4 KB control cap, so
+/// it runs as a chunked STORE.ALL_PARAMS_CHUNK read or write inside one
+/// exclusive section of the USB link: the firmware ends a chunk session if
+/// any other request lands between chunks (firmware commands.md 19.2).
+/// Port of the macOS Console's
 /// USBHubDevice.
 /// </summary>
 public sealed class UsbHubDevice : IHubDevice
@@ -67,11 +67,8 @@ public sealed class UsbHubDevice : IHubDevice
         if (!IsConnected) return new LinkCmdResponse(request.Tag, LinkStatus.NoDevice);
         ushort index = LocalIndex(request.WIndex);
 
-        // The old bulk session lives on page 0 only (1.1.6's 0xA0-0xA3); on a
-        // paged board 0xA0 and 0xA1 are other commands (FX.UPMIX_ACTIVE_COUNTS,
-        // FX.UPMIX_BACK_OFFSET on page 8) and go through like any request.
-        bool legacyBulk = (request.WIndex >> 8) == 0;
-        if (legacyBulk && request.BRequest == VendorCommands.GetAllParams && request.Direction == LinkDirection.Get)
+        bool wholeBlob = BulkRead.IsWholeBlob(request.BRequest, request.WIndex);
+        if (wholeBlob && request.Direction == LinkDirection.Get)
         {
             var blob = _usb.ReadBulkParams();
             if (blob == null) return new LinkCmdResponse(request.Tag, IsConnected ? LinkStatus.Error : LinkStatus.NoDevice);
@@ -79,8 +76,8 @@ public sealed class UsbHubDevice : IHubDevice
             if (blob.Length > request.WLength) Array.Resize(ref blob, request.WLength);
             return new LinkCmdResponse(request.Tag, LinkStatus.Ok, blob);
         }
-        if (legacyBulk && request.BRequest == VendorCommands.SetAllParams && request.Direction == LinkDirection.Set)
-            return new LinkCmdResponse(request.Tag, WriteChunked(index, request.Payload));
+        if (wholeBlob && request.Direction == LinkDirection.Set)
+            return new LinkCmdResponse(request.Tag, WriteChunked(request.Payload));
 
         if (request.Direction == LinkDirection.Get)
         {
@@ -90,24 +87,11 @@ public sealed class UsbHubDevice : IHubDevice
         return new LinkCmdResponse(request.Tag, _usb.ControlOut(request.BRequest, request.WValue, index, request.Payload));
     }
 
-    /// <summary>Sequential, non-overlapping 0xA3 chunks from offset 0; the
-    /// device applies the blob when the final byte lands. A STALL anywhere
-    /// means the session is gone, so the whole write fails and the client
-    /// re-sends.</summary>
-    private LinkStatus WriteChunked(ushort index, byte[] blob)
-    {
-        if (blob.Length == 0) return LinkStatus.Error;
-        return _usb.Exclusive(() =>
-        {
-            for (int offset = 0; offset < blob.Length; offset += BulkRead.ChunkSize)
-            {
-                int n = Math.Min(BulkRead.ChunkSize, blob.Length - offset);
-                var status = _usb.ControlOut(VendorCommands.SetAllParamsChunk, (ushort)offset, index, blob.AsSpan(offset, n));
-                if (status != LinkStatus.Ok) return status;
-            }
-            return LinkStatus.Ok;
-        });
-    }
+    /// <summary>The whole blob as chunk SETs (<see cref="BulkRead.WriteChunked"/>)
+    /// in one exclusive section; the client re-sends on any failure.</summary>
+    private LinkStatus WriteChunked(byte[] blob) => _usb.Exclusive(() =>
+        BulkRead.WriteChunked(blob, (offset, chunk) => _usb.ControlOut(VC.STORE.ALL_PARAMS_CHUNK.Number, offset,
+            VC.STORE.ALL_PARAMS_CHUNK.WIndex(VendorInterface), chunk.Span)));
 
     /// <summary>Reads the open board's identity for the registry: the
     /// platform reply (7 bytes) and the board name. A paged board (1.1.7)

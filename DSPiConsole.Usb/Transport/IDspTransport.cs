@@ -71,7 +71,7 @@ public interface IDspTransport : IDisposable
 
     /// <summary>The whole WireBulkParams blob, read the way this link must:
     /// in chunks over USB (<see cref="BulkRead.Chunked"/>), as one 0xA0 or the
-    /// hub's snapshot over DSPi Link (never 0xA2/0xA3, which a hub can't keep
+    /// hub's snapshot over DSPi Link (never STORE.ALL_PARAMS_CHUNK, which a hub can't keep
     /// in one session). Null on any failure.</summary>
     byte[]? ReadBulkParams();
 

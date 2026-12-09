@@ -7,19 +7,21 @@ namespace DSPiConsole.Core;
 /// <summary>
 /// One readable line per notification packet from the device's interrupt IN
 /// endpoint, for the Interrupt Monitor: the v1 master-volume packet, every v2
-/// event, and PARAM_CHANGED resolved to its WireBulkParams field (wire V32,
-/// firmware bulk_params.h) with the value formatted by type. Port of the macOS
+/// event, and PARAM_CHANGED resolved to its WireBulkParams field (wire V38,
+/// firmware 1.1.7 commands.md 19.3) with the value formatted by type. Port of the macOS
 /// Console's InterruptEvent decoder and ParamOffsetDecoder, plus the crossover
 /// bands, DAC mute and upmixer it does not name.
 /// </summary>
 public static class NotifyDecoder
 {
-    // WireBulkParams section offsets (V32).
-    private const int Delays = 64, Crosspoints = 132, Outputs = 708, Pins = 816, Eq = 824;
-    private const int ChannelNames = 4088, I2s = 4632, Leveller = 4648, Preamp = 4668, MasterVolume = 4700;
-    private const int InputConfig = 4716, Lg = 4732, UserVolume = 4748, DacMute = 4764, Crossover = 4780;
-    private const int Adat = 5868, Psybass = 5876, Upmix = 5900, Subharm = 5944, Tube = 5980, Limiter = 6028;
-    private const int UpmixSize = 44, SubharmSize = 36, TubeSize = 48, LimiterOutputSize = 12, LimiterSize = 9 * 12;
+    // WireBulkParams section offsets (V38): 16 channels, 8 outputs.
+    private const int Channels = 16, OutputCount = 8;
+    private const int Delays = 64, Crosspoints = 128, Outputs = 640, Pins = 736, Eq = 752;
+    private const int ChannelNames = 3824, I2s = 4336, Leveller = 4352, Preamp = 4372, MasterVolume = 4404;
+    private const int InputConfig = 4420, Lg = 4436, UserVolume = 4452, DacMute = 4468, Crossover = 4484;
+    private const int Adat = 5508, Psybass = 5516, Upmix = 5540, Subharm = 5584, Tube = 5620, Limiter = 5668;
+    private const int Upmix2 = 5764, Spatial = 5880, DecodeCfg = 5912, End = 5920;
+    private const int UpmixSize = 44, SubharmSize = 36, TubeSize = 48, LimiterOutputSize = 12, LimiterSize = OutputCount * 12;
 
     /// <summary>The packet, decoded; without a timestamp.</summary>
     public static string Decode(byte[] b)
@@ -40,6 +42,7 @@ public static class NotifyDecoder
     public static string SourceName(byte source) => source switch
     {
         0 => "?", 1 => "HOST", 2 => "BULK", 3 => "PRESET", 4 => "FACTORY", 5 => "GPIO", 6 => "INTERNAL", 7 => "UAC1", 8 => "UART", 9 => "I2C",
+        10 => "UDP", 11 => "BLE",
         _ => $"src=0x{source:X2}",
     };
 
@@ -126,6 +129,20 @@ public static class NotifyDecoder
                 string target = evt == 0x0F ? $"source={b[4]} " : "";
                 return $"{s} [{SourceName(b[5]),-8}] {what,-22} {target}{value}";
             }
+            case 0x0E:
+            {
+                // 8 bytes: [ver, evt, flags, seq, format, data_type, muted, flags]
+                if (b.Length < 8) return $"{s} v2.SpdifFormat (short: {b.Length} bytes)";
+                return $"{s} v2.SpdifFormat                format={b[4]} data_type={b[5]} muted={b[6]} flags=0x{b[7]:X2}";
+            }
+            case 0x11:
+                // 8 bytes: [ver, evt, flags, seq, generation LE(4)]
+                if (b.Length < 8) return $"{s} v2.PinMapChanged (short: {b.Length} bytes)";
+                return $"{s} v2.PinMapChanged              generation={BitConverter.ToUInt32(b, 4)}";
+            // Radio builds; decoded in full with the radio and Bluetooth work.
+            case 0x12: return $"{s} v2.Radio                    {Hex(b.AsSpan(4))}";
+            case 0x13: return $"{s} v2.BtState                  {Hex(b.AsSpan(4))}";
+            case 0x14: return $"{s} v2.BtNowPlaying             {Hex(b.AsSpan(4))}";
             default: return $"{s} v2?evt=0x{evt:X2}  {Hex(b.AsSpan(4))}";
         }
     }
@@ -150,22 +167,21 @@ public static class NotifyDecoder
             case 36: return ("crossfeed.custom_fc", F(p, " Hz"));
             case 40: return ("crossfeed.custom_feed_db", F(p, " dB"));
         }
-        if (off >= 48 && off <= 59 && (off - 48) % 4 == 0 && sz == 4) return ($"legacy.gain_db[{(off - 48) / 4}]", F(p, " dB"));
-        if (off >= 60 && off <= 62 && sz == 1) return ($"legacy.mute[{off - 60}]", B(p));
+        if (off >= 48 && off < Delays) return ($"legacy+0x{off - 48:X} (retired)", Hex(p));
 
-        if (off >= Delays && off < Delays + 17 * 4 && (off - Delays) % 4 == 0 && sz == 4)
+        if (off >= Delays && off < Delays + Channels * 4 && (off - Delays) % 4 == 0 && sz == 4)
             return ($"delays.delay_ms[{(off - Delays) / 4}]", F(p, " ms"));
 
-        if (off >= Crosspoints && off < Crosspoints + 8 * 9 * 8)
+        if (off >= Crosspoints && off < Crosspoints + 8 * OutputCount * 8)
         {
-            int rel = off - Crosspoints, idx = rel / 8, sub = rel % 8, input = idx / 9, output = idx % 9;
+            int rel = off - Crosspoints, idx = rel / 8, sub = rel % 8, input = idx / OutputCount, output = idx % OutputCount;
             if (sub == 0 && sz == 8 && p.Length >= 8)
                 return ($"crosspoints[{input}][{output}]",
                     $"en={(p[0] != 0 ? 1 : 0)} inv={(p[1] != 0 ? 1 : 0)} {BitConverter.ToSingle(p, 4).ToString("+0.00;-0.00", CultureInfo.InvariantCulture),6} dB");
             return ($"crosspoints[{input}][{output}]+0x{sub:X}", Hex(p));
         }
 
-        if (off >= Outputs && off < Outputs + 9 * 12)
+        if (off >= Outputs && off < Outputs + OutputCount * 12)
         {
             int idx = (off - Outputs) / 12;
             return ((off - Outputs) % 12) switch
@@ -179,17 +195,20 @@ public static class NotifyDecoder
         }
 
         if (off == Pins && sz == 1) return ("pins.num_pin_outputs", U(p));
-        if (off >= Pins + 1 && off <= Pins + 5 && sz == 1) return ($"pins.pins[{off - Pins - 1}]", U(p));
+        if (off >= Pins + 1 && off <= Pins + 4 && sz == 1) return ($"pins.pins[{off - Pins - 1}]", U(p));
+        if (off >= Pins + 5 && off <= Pins + 8 && sz == 1) return ($"pins.pins_r[{off - Pins - 5}]", U(p));
+        if (off >= Pins + 9 && off <= Pins + 12 && sz == 1)
+            return ($"pins.pwm_levels[{off - Pins - 9}]", $"{Byte(p)} ({Byte(p) switch { 0 => "Low", 1 => "Medium", _ => "High" }})");
 
-        if (off >= Eq && off < Eq + 17 * 12 * 16) return Band("eq", off - Eq, 12, sz, p);
-        // Crossover bands (V20): 17 channels x 4 bands x 16 bytes.
-        if (off >= Crossover && off < Crossover + 17 * 4 * 16) return Band("crossover", off - Crossover, 4, sz, p);
+        if (off >= Eq && off < Eq + Channels * 12 * 16) return Band("eq", off - Eq, 12, sz, p);
+        // Crossover bands: 16 channels x 4 bands x 16 bytes.
+        if (off >= Crossover && off < Crossover + Channels * 4 * 16) return Band("crossover", off - Crossover, 4, sz, p);
 
-        if (off >= ChannelNames && off < ChannelNames + 17 * 32 && (off - ChannelNames) % 32 == 0 && sz == 32)
+        if (off >= ChannelNames && off < ChannelNames + Channels * 32 && (off - ChannelNames) % 32 == 0 && sz == 32)
             return ($"channel_names[{(off - ChannelNames) / 32}]", Str(p));
 
         if (off >= I2s && off <= I2s + 3 && sz == 1)
-            return ($"i2s_config.output_types[{off - I2s}]", $"{Byte(p)} ({(Byte(p) == 1 ? "I2S" : "SPDIF")})");
+            return ($"i2s_config.output_types[{off - I2s}]", $"{Byte(p)} ({Byte(p) switch { 1 => "I2S", 2 => "PWM", _ => "SPDIF" }})");
         switch (off - I2s)
         {
             case 4: return ("i2s_config.bck_pin", U(p));
@@ -227,10 +246,11 @@ public static class NotifyDecoder
             case 2 when sz == 1: return ("input_config.i2s_rx_pin", U(p));
             case 3 when sz == 1:
                 return ("input_config.i2s_input_rate", $"{Byte(p)} ({(Byte(p) < 3 ? new[] { "44100", "48000", "96000" }[Byte(p)] : "?")} Hz)");
+            case 11 when sz == 1: return ("input_config.spdif_rx_count", Byte(p) == 0 ? "absent" : U(p));
             case 12 when sz == 1: return ("input_config.i2s_clock_mode", U(p));
             case 13 when sz == 1: return ("input_config.adat_input_pin", Byte(p) == 0 ? "unset" : $"GPIO {Byte(p)}");
             case 14 when sz == 1:
-                return ("input_config.adat_input_enabled_p1", $"{Byte(p)} ({(Byte(p) == 0 ? "absent" : Byte(p) == 2 ? "enabled" : "disabled")})");
+                return ("input_config.input_enable_p1", Byte(p) == 0 ? "0 (absent)" : $"{Byte(p)} (mask 0x{Byte(p) - 1:X2}: bit 0 S/PDIF, 1 I2S, 2 ADAT)");
             case 15 when sz == 1:
                 return ("input_config.adat_clock_mode_p1", $"{Byte(p)} ({(Byte(p) == 0 ? "absent" : Byte(p) == 2 ? "slave" : "master")})");
         }
@@ -250,7 +270,7 @@ public static class NotifyDecoder
         if (off == DacMute && sz == 16) return ("dac_hw_mute", Hex(p));
 
         if (off == Adat && sz == 1) return ("adat_config.enabled", B(p));
-        if (off == Adat + 1 && sz == 1) return ("adat_config.pin", Byte(p) == 0 ? "default" : $"GPIO {Byte(p)}");
+        if (off == Adat + 1 && sz == 1) return ("adat_config.pin", $"GPIO {Byte(p)}");
 
         if (off >= Psybass && off < Psybass + 24)
             switch (off - Psybass)
@@ -331,6 +351,18 @@ public static class NotifyDecoder
                 case 8: return ($"limiter[{output}].release_ms", F(p, " ms"));
             }
         }
+
+        // Decoded in full with the upmixer v2, spatializer and AC-3 / DTS work.
+        if (off >= Upmix2 && off < Spatial) return ($"upmix2+0x{off - Upmix2:X}", Hex(p));
+        if (off >= Spatial && off < DecodeCfg) return ($"spatial+0x{off - Spatial:X}", Hex(p));
+        if (off >= DecodeCfg && off < End)
+            return ((off - DecodeCfg) switch
+            {
+                0 => "decode.enabled_p1",
+                1 => "decode.drc_mode_p1",
+                2 => "decode.dialnorm_mode_p1",
+                var sub => $"decode+0x{sub:X}",
+            }, Hex(p));
 
         return ($"offset=0x{off:X4} size={sz}", Hex(p));
     }

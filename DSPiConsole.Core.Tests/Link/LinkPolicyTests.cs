@@ -41,17 +41,9 @@ public class LinkPolicyTests
 
     // ── Coverage ──
 
-    [Fact]
-    public void EveryVendorCommandIsInTheTable()
-    {
-        var codes = typeof(VendorCommands).GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(f => f.IsLiteral && f.FieldType == typeof(byte))
-            .Select(f => (f.Name, Code: (byte)f.GetRawConstantValue()!))
-            .ToList();
-        Assert.True(codes.Count > 200, "VendorCommands should list the whole vendor surface");
-        var missing = codes.Where(c => Policy.Entry(c.Code) == null).Select(c => $"{c.Name} (0x{c.Code:X2})").ToList();
-        Assert.True(missing.Count == 0, "VendorCommands absent from commands.json: " + string.Join(", ", missing));
-    }
+    // The 1.1.6 opcode table this was checked against is gone (firmware
+    // 1.1.7 is paged); P5 of docs/macos-1.1.7-parity-plan.md keys the policy
+    // by command ID and checks it against the registry instead.
 
     [Fact]
     public void EveryFirmwareRequestCodeIsInTheTable()

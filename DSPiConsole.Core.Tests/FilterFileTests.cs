@@ -256,7 +256,8 @@ public class FilterFileTests
         Assert.Null(parsed.ChannelPreamps);
         Assert.Null(parsed.ChannelXoverFilters);
         Assert.Null(parsed.ChannelEnabled);
-        Assert.True(parsed.ChannelFilters.ContainsKey((int)Channel.Pdm.Id));
+        // [Sub] named the PDM output, gone in firmware 1.1.7: nothing to import to.
+        Assert.Single(parsed.ChannelFilters);
     }
 
     /// <summary>An older Windows file, keyed by the built-in channel name.</summary>

@@ -6,9 +6,11 @@ namespace DSPiConsole.Core.Rta;
 /// tests substitute a fake.</summary>
 public interface IRtaTransport
 {
-    /// <summary>An IN transfer, or null on a STALL or failure.</summary>
-    byte[]? RtaIn(byte request, ushort value, int length);
-    bool RtaOut(byte request, ushort value, byte[] data);
+    /// <summary>A GET of a paged command (<see cref="RtaWire"/> IDs), or null
+    /// on a refusal or failure.</summary>
+    byte[]? RtaGet(ushort command, ushort value, int length);
+    /// <summary>A SET; an empty payload is an action (START, STOP, RESET).</summary>
+    bool RtaSet(ushort command, ushort value, byte[] data);
 }
 
 /// <summary>Who chose the configuration the device holds. The last console to
@@ -241,7 +243,7 @@ public sealed class RtaEngine
         {
             await Task.Delay(300);
             if (IsWatching) return;
-            _transport.RtaIn(RtaWire.Control, RtaWire.CtlStop, 1);
+            _transport.RtaSet(RtaWire.Stop, 0, Array.Empty<byte>());
             // A view can come back before STOP completes; never clear data
             // that now belongs to it.
             if (IsWatching) return;
@@ -258,7 +260,7 @@ public sealed class RtaEngine
     public void ResetAveraging()
     {
         lock (_publishLock) _binAverage.Reset();
-        Task.Run(() => _transport.RtaIn(RtaWire.Control, RtaWire.CtlResetAvg, 1));
+        Task.Run(() => _transport.RtaSet(RtaWire.ResetAverages, 0, Array.Empty<byte>()));
     }
 
     /// <summary>Adopt new device-side options, pushed on the next tick.</summary>
@@ -443,7 +445,7 @@ public sealed class RtaEngine
     public void FetchCaps()
     {
         int generation = Volatile.Read(ref _generation);
-        var caps = RtaCaps.Parse(_transport.RtaIn(RtaWire.GetCaps, 0, RtaWire.CapsSize));
+        var caps = RtaCaps.Parse(_transport.RtaGet(RtaWire.Caps, 0, RtaWire.CapsSize));
         if (caps == null)
         {
             lock (_capsLock)
@@ -456,13 +458,13 @@ public sealed class RtaEngine
             return;
         }
 
-        // Centres arrive 32 to a chunk from wValue 1; the table ends with a
+        // Centres arrive 32 to a chunk from chunk 0; the table ends with a
         // short or refused chunk.
         var centres = new List<double>();
-        for (ushort chunk = 1; centres.Count < caps.MaxBands && chunk < 16; chunk++)
+        for (ushort chunk = 0; centres.Count < caps.MaxBands && chunk < 15; chunk++)
         {
             if (generation != Volatile.Read(ref _generation)) return;
-            var c = _transport.RtaIn(RtaWire.GetCaps, chunk, RtaWire.CentresPerChunk * 2);
+            var c = _transport.RtaGet(RtaWire.BandCentres, chunk, RtaWire.CentresPerChunk * 2);
             if (c == null || c.Length < 2) break;
             for (int i = 0; i + 1 < c.Length; i += 2) centres.Add(c[i] | (c[i + 1] << 8));
             if (c.Length < RtaWire.CentresPerChunk * 2) break;
@@ -598,7 +600,7 @@ public sealed class RtaEngine
             binFrameLength = Caps.MaxBinFrame > 0 ? Caps.MaxBinFrame : RtaWire.BinFrameMax;
         }
 
-        if (needsPush) _transport.RtaOut(RtaWire.SetConfig, 0, want.ToBytes());
+        if (needsPush) _transport.RtaSet(RtaWire.Config, 0, want.ToBytes());
 
         // Band frames. GET_BANDS_ALL answers for every live channel in one
         // transfer, each frame naming its own channel.
@@ -607,7 +609,7 @@ public sealed class RtaEngine
         bool bandsAllFailed = false;
         if (several && !_bandsAllUnavailable)
         {
-            var d = _transport.RtaIn(RtaWire.GetBandsAll, 0, bandFrameSize * 16);
+            var d = _transport.RtaGet(RtaWire.BandsAll, 0, bandFrameSize * 16);
             if (d != null)
             {
                 for (int off = 0; off + bandFrameSize <= d.Length; off += bandFrameSize)
@@ -620,7 +622,7 @@ public sealed class RtaEngine
             for (uint mask = want.ChannelMask; mask != 0; mask &= mask - 1)
             {
                 int ch = System.Numerics.BitOperations.TrailingZeroCount(mask);
-                if (RtaBandFrame.Parse(_transport.RtaIn(RtaWire.GetBands, (ushort)ch, bandFrameSize), 0, bandSlots) is { } f)
+                if (RtaBandFrame.Parse(_transport.RtaGet(RtaWire.Bands, (ushort)ch, bandFrameSize), 0, bandSlots) is { } f)
                     frames[f.Channel] = f;
             }
         }
@@ -640,9 +642,9 @@ public sealed class RtaEngine
         RtaStatus? status = null;
         RtaConfig? applied = null;
         if (readStatus)
-            status = RtaStatus.Parse(_transport.RtaIn(RtaWire.GetStatus, 0, RtaWire.StatusSize));
+            status = RtaStatus.Parse(_transport.RtaGet(RtaWire.Status, 0, RtaWire.StatusSize));
         if (readConfig)
-            applied = RtaConfig.Parse(_transport.RtaIn(RtaWire.GetConfig, 0, RtaWire.ConfigSize));
+            applied = RtaConfig.Parse(_transport.RtaGet(RtaWire.Config, 0, RtaWire.ConfigSize));
         if (status != null)
             lock (_lock) _pollFrameInterval = RtaMath.ChannelRefreshInterval(status, want.FftOrder);
 
@@ -777,7 +779,7 @@ public sealed class RtaEngine
             var frame = new List<byte>(length);
             while (frame.Count < length)
             {
-                var chunk = _transport.RtaIn(RtaWire.GetBins, (ushort)frame.Count, length - frame.Count);
+                var chunk = _transport.RtaGet(RtaWire.Bins, (ushort)frame.Count, Math.Min(RtaWire.BinsPerRead, length - frame.Count));
                 if (chunk == null || chunk.Length == 0) break;
                 frame.AddRange(chunk);
                 // A frame is shorter than the ceiling below the largest size:

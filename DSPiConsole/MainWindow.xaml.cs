@@ -105,12 +105,8 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Resolve a firmware-side channel ID back to the Channel object
-    /// whose metadata the UI should display. <see cref="Channel.FromId"/>
-    /// alone can't do this because <c>(ChannelId)6</c> means
-    /// <c>Spdif3L</c> on RP2350 and PDM on RP2040 — same enum value,
-    /// different Channel instance. Iterate the platform-aware input/
-    /// output lists first so PDM on RP2040 lands on <see cref="Channel.PdmRp2040"/>
-    /// (Name="PDM") rather than Spdif3L (Name="SPDIF 3 L").
+    /// whose metadata the UI should display, from the platform-aware
+    /// input and output lists first.
     /// </summary>
     private Channel LookupChannelById(int channelId)
     {
@@ -944,9 +940,7 @@ public sealed partial class MainWindow : Window
             // only forms when this channel is the left member and its partner is
             // enabled. Matching on "the next channel has the adjacent id" instead
             // slides the pairing by one whenever a left channel is disabled,
-            // which produces cards like "SPDIF 3 R / SPDIF 4 L" and pairs the
-            // mono PDM output in as a right half. PDM always sits last at an even
-            // index, so it can never become the right half here.
+            // which produces cards like "SPDIF 3 R / SPDIF 4 L".
             if (o % 2 == 0 && o + 1 < outputs.Count && ViewModel.IsOutputEnabled(o + 1))
             {
                 var (left, right) = (outputs[o], outputs[o + 1]);
@@ -6244,10 +6238,7 @@ public sealed partial class MainWindow : Window
                 states.Add((channelId, enabled));
             applied++;
         }
-        // Switch-offs first: the PDM sub shares a core with outputs 3-8, so a
-        // file that trades one for the other must free it before the other's
-        // switch-on is checked for a clash.
-        foreach (var (id, on) in states.OrderBy(s => s.Enabled))
+        foreach (var (id, on) in states)
             RestoreOutputEnabled(id, on, report);
 
         var skipped = string.Join(", ", unavailable
@@ -6271,18 +6262,11 @@ public sealed partial class MainWindow : Window
         await ShowSuccessDialog(summary);
     }
 
-    /// <summary>Puts an output's enabled state back as the file has it, unless
-    /// enabling it would clash with another output (the PDM sub shares a core).</summary>
+    /// <summary>Puts an output's enabled state back as the file has it.</summary>
     private void RestoreOutputEnabled(int channelId, bool enabled, FilterImportReport report)
     {
         int output = ViewModel.GetOutputIndex(channelId);
         if (output < 0 || ViewModel.IsOutputEnabled(output) == enabled) return;
-        if (enabled && ViewModel.WouldConflict(output))
-        {
-            var channel = Channel.All.FirstOrDefault(c => (int)c.Id == channelId);
-            report.NotEnabled.Add(channel != null ? ViewModel.GetChannelName(channel) : $"Output {output + 1}");
-            return;
-        }
         ViewModel.SetOutputEnabled(output, enabled);
         ViewModel.SetOutputEnableUsb(output, enabled);
     }

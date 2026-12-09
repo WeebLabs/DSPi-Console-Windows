@@ -5,7 +5,8 @@ namespace DSPiConsole.Core.Models;
 /// unified-model wire channel index.
 ///
 /// The app models channels as <see cref="ChannelId"/>: ids 0,1 = inputs
-/// (Master L/R), ids 2..10 = the nine output channels. The firmware's unified
+/// (Master L/R), ids 2..9 = the eight output channels (10, the PDM output
+/// before firmware 1.1.7, is unused), ids 11..16 = the extra inputs. The firmware's unified
 /// channel space is [ inputs 0..numInputs-1 ][ outputs numInputs.. ].
 ///
 /// Before V16 the firmware always had exactly 2 inputs, so app id == wire index
@@ -22,9 +23,14 @@ public static class ChannelMap
     /// <summary>Base input channels the output ids sit above (Master L/R).</summary>
     public const int AppInputCount = 2;
 
-    /// <summary>Total app channel id space: 2 base inputs + 9 outputs (ids 0..10)
-    /// plus 6 extra input channels (ids 11..16). Sizes any id-indexed array.</summary>
+    /// <summary>Total app channel id space: 2 base inputs, 8 outputs (ids 2..9),
+    /// the unused id 10, and 6 extra input channels (ids 11..16). Sizes any
+    /// id-indexed array.</summary>
     public const int AppChannelCount = 17;
+
+    /// <summary>The last output id: eight outputs, ids 2..9 (firmware 1.1.7;
+    /// id 10 was the PDM output and is unused).</summary>
+    public const int LastOutputId = 9;
 
     /// <summary>First app id of the extra unified-model input channels (Input3).
     /// Ids <see cref="ExtraInputFirstId"/>..+5 map to wire input indices 2..7.</summary>
@@ -55,8 +61,8 @@ public static class ChannelMap
             return -1;
         }
         int outputPos = wireIndex - numInputChannels;          // 0-based output position
-        int appId = AppInputCount + outputPos;                 // outputs occupy ids 2..10
-        return appId <= (int)10 ? appId : -1;
+        int appId = AppInputCount + outputPos;                 // outputs occupy ids 2..9
+        return appId <= LastOutputId ? appId : -1;
     }
 
     /// <summary>True for the extra unified-model input channels (ids 11..16), which

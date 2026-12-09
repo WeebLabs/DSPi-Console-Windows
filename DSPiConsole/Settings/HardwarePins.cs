@@ -40,7 +40,7 @@ namespace DSPiConsole.Settings;
 /// </summary>
 internal enum PinRole
 {
-    Output,   // an audio output: I2S/SPDIF data, PDM, ADAT out
+    Output,   // an audio output: I2S/SPDIF data, ADAT out
     Clock,    // BCK, LRCK, MCK — the pins that carry timing rather than audio
     Input,    // an audio input: S/PDIF RX, I2S RX, ADAT in
     Control,  // something driving the device: control surfaces, UART, I2C
@@ -187,12 +187,10 @@ internal static class HardwarePins
             owners[pin] = new PinAssignment(pin, label, role, pageId);
 
         // Output GPIO pins. Output id 0..3 map to S/PDIF L of each pair
-        // (or I²S DOUT); id 4 (RP2350) / id 2 (RP2040) is PDM. The
-        // excludeOutputId guard keeps a row's own pin pickable on its
+        // (or I²S DOUT). The excludeOutputId guard keeps a row's own pin pickable on its
         // own combo.
         //
-        // Use Detail ("OUT 1/2", "SUB OUT", …) rather than Name
-        // ("Output 1", "PDM") because every consumer of this map shows
+        // Use Detail ("OUT 1/2", …) rather than Name ("Output 1") because every consumer of this map shows
         // the value in a pin-conflict label — and Detail names the
         // actual signal that's on the GPIO, which is what the user
         // needs to know to resolve the conflict. Name is the row
@@ -336,8 +334,8 @@ internal static class HardwarePins
         return rows;
     }
 
-    /// <summary>Output-row metadata. Each row knows its slot index
-    /// (-1 for PDM), its visible name and detail label, the colour
+    /// <summary>Output-row metadata. Each row knows its slot index,
+    /// its visible name and detail label, the colour
     /// used for the row's dot, and its factory-default pin.</summary>
     public sealed record PinOutput(
         int Id, string Name, string Detail, string Icon,
@@ -353,8 +351,6 @@ internal static class HardwarePins
             Windows.UI.Color.FromArgb(255, 89, 140, 242), 2),
         new(3, "Output 4", "OUT 7/8", "", 9,
             Windows.UI.Color.FromArgb(255, 217, 115, 140), 3),
-        new(4, "PDM",      "SUB OUT", "", 10,
-            Windows.UI.Color.FromArgb(255, 186, 135, 243), -1),
     ];
 
     private static readonly PinOutput[] OutputsRp2040 =
@@ -363,8 +359,6 @@ internal static class HardwarePins
             Windows.UI.Color.FromArgb(255, 69, 194, 163), 0),
         new(1, "Output 2", "OUT 3/4", "", 7,
             Windows.UI.Color.FromArgb(255, 240, 196, 89), 1),
-        new(2, "PDM",      "SUB OUT", "", 10,
-            Windows.UI.Color.FromArgb(255, 186, 135, 243), -1),
     ];
 
     /// <summary>Get the platform-correct list of audio output rows.</summary>

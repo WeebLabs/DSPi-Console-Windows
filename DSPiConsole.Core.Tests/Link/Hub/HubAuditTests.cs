@@ -153,14 +153,14 @@ public sealed class HubAuditTests : IDisposable
     public void AFirmwareSeqGapDropsTheSnapshot()
     {
         var blob = new byte[64];
-        _device.Answer = r => r.BRequest == 0xA0 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
+        _device.Answer = r => r.BRequest == 0x40 && r.WIndex >> 8 == 2 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
         var (_, _) = Open();
         _hub.AttachDevice(_device);
         Assert.True(SpinWait.SpinUntil(() => _hub.CurrentSnapshot() != null, 3000));
-        int reads = _device.Executed.Count(r => r.BRequest == 0xA0);
+        int reads = _device.Executed.Count(r => r.BRequest == 0x40);
         _hub.Ingest(new LinkNotification(ParamChanged(1, 4, 1), 0, DateTime.Now));
         _hub.Ingest(new LinkNotification(ParamChanged(5, 4, 2), 0, DateTime.Now));   // 2-4 lost
-        Assert.True(SpinWait.SpinUntil(() => _device.Executed.Count(r => r.BRequest == 0xA0) > reads, 3000));
+        Assert.True(SpinWait.SpinUntil(() => _device.Executed.Count(r => r.BRequest == 0x40) > reads, 3000));
     }
 
     // ── Polls ──

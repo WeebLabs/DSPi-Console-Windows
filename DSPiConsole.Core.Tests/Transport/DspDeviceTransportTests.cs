@@ -1,3 +1,4 @@
+using DSPiConsole.Usb.Protocol;
 using System.ComponentModel;
 using DSPiConsole.Core;
 using DSPiConsole.Core.Link;
@@ -17,6 +18,7 @@ public class DspDeviceTransportTests
     internal sealed class FakeTransport : IDspTransport
     {
         public ushort Session { get; set; } = 1;
+        public VendorProtocolState Protocol { get; set; } = VendorProtocolState.Paged;
         public ulong Generation { get; set; }
         public bool IsConnected { get; set; }
         public string? ErrorMessage { get; set; }
@@ -64,8 +66,7 @@ public class DspDeviceTransportTests
         }
 
         /// <summary>As over USB: the chunked read, in one exclusive section.</summary>
-        public byte[]? ReadBulkParams() => Exclusive(() => BulkRead.Chunked((request, value, length) =>
-            ControlIn(request, value, 2, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
+        public byte[]? ReadBulkParams() => Exclusive(() => BulkRead.Chunked((offset, length) => BulkRead.ReadChunk(this, 2, offset, length)));
 
         public bool MarkedDisconnected;
         public void MarkDisconnected() => MarkedDisconnected = true;
@@ -203,12 +204,13 @@ public class DspDeviceTransportTests
     {
         var (d, t, _) = Make();
         t.Connect(Board);
+        t.Ins.Clear();   // the command list read at connect
         t.OnIn = (req, val, len) => (LinkStatus.Ok, "Living room"u8.ToArray());
 
         Assert.Equal("Living room", d.GetChannelNameFromDevice(0));
         var call = Assert.Single(t.Ins);
-        Assert.Equal(VendorCommands.GetChannelName, call.Request);
-        Assert.Equal((ushort)2, call.Index);
+        Assert.Equal(VC.ROUTE.CHANNEL_NAME.Number, call.Request);
+        Assert.Equal(VC.ROUTE.CHANNEL_NAME.WIndex(2), call.Index);
     }
 
     /// <summary>A failed or empty GET reads as no answer, as it always did.</summary>
@@ -230,13 +232,14 @@ public class DspDeviceTransportTests
     {
         var (d, t, _) = Make();
         t.Connect(Board);
-        const int total = 6136;
+        t.Ins.Clear();   // the command list read at connect
+        const int total = BulkRead.BlobLength;
         var image = Enumerable.Range(0, total).Select(i => (byte)(i * 7)).ToArray();
         image[6] = total & 0xFF;
         image[7] = total >> 8;
         t.OnIn = (req, offset, len) =>
         {
-            Assert.Equal(VendorCommands.GetAllParamsChunk, req);
+            Assert.Equal(VC.STORE.ALL_PARAMS_CHUNK.Number, req);
             return (LinkStatus.Ok, image.AsSpan(offset, Math.Min(len, total - offset)).ToArray());
         };
 
@@ -245,6 +248,7 @@ public class DspDeviceTransportTests
         Assert.Equal(image, bulk);
         Assert.Equal(3, t.Ins.Count);
         Assert.All(t.Ins, i => Assert.True(i.Exclusive));
+        Assert.All(t.Ins, i => Assert.Equal(VC.STORE.ALL_PARAMS_CHUNK.WIndex(2), i.Index));
     }
 
     [Fact]
@@ -302,10 +306,11 @@ public class DspDeviceTransportTests
     {
         var (d, t, _) = Make();
         t.Connect(Board);
-        t.OnIn = (_, _, _) => (LinkStatus.Ok, [1]);
         d.EnterBootloaderMode();
         Assert.Equal(["Installing firmware"], t.LockRequests);
-        Assert.Equal(VendorCommands.EnterBootloader, Assert.Single(t.Ins).Request);
+        var set = Assert.Single(t.Outs);
+        Assert.Equal((VC.SYS.ENTER_BOOTLOADER.Number, VC.SYS.ENTER_BOOTLOADER.WIndex(2)), (set.Request, set.Index));
+        Assert.Empty(set.Data);
         Assert.Equal(0, t.LockReleases);
     }
 
@@ -315,9 +320,11 @@ public class DspDeviceTransportTests
     {
         var (d, t, _) = Make();
         t.Connect(Board with { Kind = DeviceLinkKind.Remote, HubId = "hub" });
+        t.Ins.Clear();   // the command list read at connect
         Assert.True(d.IsRemote);
         d.EnterBootloaderMode();
         Assert.Empty(t.Ins);
+        Assert.Empty(t.Outs);
         Assert.Empty(t.LockRequests);
     }
 

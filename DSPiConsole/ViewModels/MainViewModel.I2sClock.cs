@@ -1,5 +1,6 @@
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -39,10 +40,10 @@ public partial class MainViewModel
     /// <summary>Seed I2S clock state from a bulk fetch (no device write).</summary>
     internal void SeedI2sClockFromBulk(BulkParams bp)
     {
-        _i2sClockModeSupported = bp.HasI2sClockMode;
+        _i2sClockModeSupported = Has(VC.CLOCK.I2S_CLOCK_MODE);
         if (_i2sClockModeSupported) _i2sClockMode = bp.I2sClockMode;
 
-        _i2sClockPinModeSupported = bp.HasI2sClockPinMode;
+        _i2sClockPinModeSupported = Has(VC.CLOCK.I2S_CLOCK_PIN_MODE);
         if (_i2sClockPinModeSupported)
         {
             _i2sClockPinMode = bp.I2sClockPinMode;

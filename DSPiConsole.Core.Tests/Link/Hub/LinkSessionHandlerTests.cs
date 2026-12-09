@@ -331,7 +331,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         var blob = new byte[64];
         blob[0] = 0x44; blob[4] = 32; blob[6] = 64;   // a header: wire version 32, length 64
-        _device.Answer = r => r.BRequest == 0xA0 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
+        _device.Answer = r => r.BRequest == 0x40 && r.WIndex >> 8 == 2 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : new LinkCmdResponse(r.Tag, LinkStatus.Ok);
         // Warmed once there's a client to read it.
         var c = Hello();
         _hub.AttachDevice(_device);
@@ -346,7 +346,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         _hub.AttachDevice(_device);
         Thread.Sleep(100);
-        Assert.DoesNotContain(_device.Executed, r => r.BRequest == 0xA0);
+        Assert.DoesNotContain(_device.Executed, r => r.BRequest == 0x40);
     }
 
     [Fact]

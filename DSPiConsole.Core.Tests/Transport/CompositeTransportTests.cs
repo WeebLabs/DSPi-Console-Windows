@@ -1,3 +1,4 @@
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Tests.Link;
 using DSPiConsole.Usb;
@@ -128,12 +129,18 @@ public class CompositeTransportTests : IDisposable
         await AcceptOpen(rig.Hub);
         await Until(() => rig.Device.IsConnected);
 
-        var name = Task.Run(() => rig.Device.GetChannelNameFromDevice(0));
+        rig.Local.Ins.Clear();   // the local board's command list, read when it connected
+        var name = Task.Run(() => rig.Composite.ControlIn(0x9C, 0, 2, 32, out var data) == LinkStatus.Ok ? data : null);
         var req = await rig.Hub.ExpectAsync<LinkCmdRequest>();
-        Assert.Equal(VendorCommands.GetChannelName, req.BRequest);
+        Assert.Equal(0x9C, req.BRequest);
         await rig.Hub.SendAsync(new LinkCmdResponse(req.Tag, LinkStatus.Ok, "Remote L"u8.ToArray()));
-        Assert.Equal("Remote L", await name);
+        Assert.Equal("Remote L"u8.ToArray(), await name);
         Assert.Empty(rig.Local.Ins);
+
+        // A remote board's protocol isn't known until DSPi Link 1.3 (P5 of the
+        // 1.1.7 port), so nothing paged is sent to it meanwhile.
+        Assert.Equal(VendorProtocolState.Unknown, rig.Composite.Protocol);
+        Assert.Null(rig.Device.GetChannelNameFromDevice(0));
     }
 
     /// <summary>With no board here, a lone device on an open hub is picked on

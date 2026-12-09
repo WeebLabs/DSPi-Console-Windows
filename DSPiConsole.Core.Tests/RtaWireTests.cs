@@ -1,3 +1,4 @@
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Core.Rta;
 
 namespace DSPiConsole.Core.Tests;
@@ -10,12 +11,19 @@ public class RtaWireTests
     // ── Command surface ──
 
     [Fact]
-    public void RequestCodesAreTheSpecsAndDistinct()
+    public void CommandsAreTheRegistrys()
     {
-        byte[] codes = { RtaWire.SetConfig, RtaWire.GetConfig, RtaWire.GetCaps, RtaWire.GetBands,
-                         RtaWire.GetBins, RtaWire.GetStatus, RtaWire.Control, RtaWire.GetBandsAll };
-        Assert.Equal(new byte[] { 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F }, codes);
-        Assert.Equal(8, codes.Distinct().Count());
+        // Core can't see the generated registry, so its IDs are checked here.
+        Assert.Equal(RtaWire.Config, VC.MEAS.RTA_CONFIG.Id);
+        Assert.Equal(RtaWire.Caps, VC.MEAS.RTA_CAPS.Id);
+        Assert.Equal(RtaWire.BandCentres, VC.MEAS.RTA_BAND_CENTRES.Id);
+        Assert.Equal(RtaWire.Bands, VC.MEAS.RTA_BANDS.Id);
+        Assert.Equal(RtaWire.Bins, VC.MEAS.RTA_BINS.Id);
+        Assert.Equal(RtaWire.Status, VC.MEAS.RTA_STATUS.Id);
+        Assert.Equal(RtaWire.BandsAll, VC.MEAS.RTA_BANDS_ALL.Id);
+        Assert.Equal(RtaWire.Start, VC.MEAS.RTA_START.Id);
+        Assert.Equal(RtaWire.Stop, VC.MEAS.RTA_STOP.Id);
+        Assert.Equal(RtaWire.ResetAverages, VC.MEAS.RTA_RESET.Id);
         Assert.Equal(529, RtaWire.BinFrameMax);
         Assert.Equal(82, 8 + 2 * RtaWire.MaxBands);
     }

@@ -14,16 +14,12 @@ public enum ChannelId
     Spdif2L = 4,
     Spdif2R = 5,
     Spdif3L = 6,
-    // Alias: RP2040 has no SPDIF 3 in firmware — the channel-index
-    // slot at 6 is occupied by PDM instead (CH_OUT_5_PDM in config.h).
-    // Same underlying enum value as Spdif3L; the platform-specific
-    // Channel instance (PdmRp2040 vs Spdif3L) determines what
-    // metadata the UI shows.
-    PdmRp2040 = 6,
     Spdif3R = 7,
     Spdif4L = 8,
     Spdif4R = 9,
-    Pdm = 10,
+    // 10 was the PDM output, gone in firmware 1.1.7. The id stays unused so
+    // every id-indexed array and the persisted state keyed by ids keep their
+    // places.
 
     // Extra unified-model input channels (RP2350 V16+). Ids 11..16 map to wire
     // input indices 2..7 via ChannelMap; kept above the outputs so the existing
@@ -101,20 +97,6 @@ public class Channel
         ChannelId.Spdif4R, "SPDIF 4 R", "S4R", "OUT8",
         10, true, Color.FromArgb(255, 168, 137, 224)); // Lavender
 
-    public static readonly Channel Pdm = new(
-        ChannelId.Pdm, "PDM", "PDM", "OUT9",
-        10, true, Color.FromArgb(255, 186, 135, 243)); // Purple
-
-    // PDM on RP2040 lives at firmware channel index 6 (CH_OUT_5_PDM in
-    // config.h), not 10. The ChannelId.PdmRp2040 enum value aliases
-    // Spdif3L (both = 6) — not a collision, because Spdif3L doesn't
-    // exist on RP2040 hardware. Using a distinct Channel instance
-    // keeps PDM metadata (name, colour) correct even though the
-    // underlying ID is shared with another platform's channel.
-    public static readonly Channel PdmRp2040 = new(
-        ChannelId.PdmRp2040, "PDM", "PDM", "OUT5",
-        10, true, Color.FromArgb(255, 186, 135, 243)); // Purple
-
     // Extra unified-model input channels (RP2350). Only surfaced when the device
     // actually streams more than 2 USB input channels; otherwise inert.
     public static readonly Channel Input3 = new(
@@ -145,7 +127,7 @@ public class Channel
     {
         MasterLeft, MasterRight,
         Input3, Input4, Input5, Input6, Input7, Input8,
-        Spdif1L, Spdif1R, Spdif2L, Spdif2R, Spdif3L, Spdif3R, Spdif4L, Spdif4R, Pdm
+        Spdif1L, Spdif1R, Spdif2L, Spdif2R, Spdif3L, Spdif3R, Spdif4L, Spdif4R
     };
 
     /// <summary>The two base input channels (Master L/R). Consumers that assume a
@@ -162,14 +144,16 @@ public class Channel
         MasterLeft, MasterRight, Input3, Input4, Input5, Input6, Input7, Input8
     };
 
+    /// <summary>The eight outputs of an RP2350 (firmware 1.1.7: no PDM).</summary>
     public static IReadOnlyList<Channel> Outputs { get; } = new[]
     {
-        Spdif1L, Spdif1R, Spdif2L, Spdif2R, Spdif3L, Spdif3R, Spdif4L, Spdif4R, Pdm
+        Spdif1L, Spdif1R, Spdif2L, Spdif2R, Spdif3L, Spdif3R, Spdif4L, Spdif4R
     };
 
+    /// <summary>The four outputs of an RP2040.</summary>
     public static IReadOnlyList<Channel> Rp2040Outputs { get; } = new[]
     {
-        Spdif1L, Spdif1R, Spdif2L, Spdif2R, PdmRp2040
+        Spdif1L, Spdif1R, Spdif2L, Spdif2R
     };
 
     public static Channel FromId(ChannelId id) => id switch
@@ -184,7 +168,6 @@ public class Channel
         ChannelId.Spdif3R => Spdif3R,
         ChannelId.Spdif4L => Spdif4L,
         ChannelId.Spdif4R => Spdif4R,
-        ChannelId.Pdm => Pdm,
         ChannelId.Input3 => Input3,
         ChannelId.Input4 => Input4,
         ChannelId.Input5 => Input5,

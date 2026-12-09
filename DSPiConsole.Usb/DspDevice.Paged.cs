@@ -78,6 +78,9 @@ public partial class DspDevice
         return info != null && (get ? info.HasGet : info.HasSet);
     }
 
+    /// <summary>Whether the board has this command in either direction.</summary>
+    public bool Implements(VendorCommand command) => Implements(command, get: true) || Implements(command, get: false);
+
     /// <summary>
     /// A paged GET. The reply may be shorter than <paramref name="length"/> for a
     /// variable-length command. Refused locally (nothing sent) when the board is
@@ -125,6 +128,9 @@ public partial class DspDevice
         }
     }
 
+    /// <summary>Tests: a SET the registry refused for its payload length.</summary>
+    internal Action<VendorCommand, int>? LengthRefused { get; set; }
+
     private LinkStatus? Precheck(VendorCommand command, bool get, int payloadLength)
     {
         switch (Protocol)
@@ -141,7 +147,10 @@ public partial class DspDevice
             // A BULK command's SET bounds are its own (the chunked session), not the registry's.
             if (!get && !info.Flags.HasFlag(VendorCommandFlags.Bulk)
                 && (payloadLength < info.SetMin || payloadLength > info.SetMax))
+            {
+                LengthRefused?.Invoke(command, payloadLength);
                 return LinkStatus.VcLength;
+            }
         }
         if (Commands is { } set && !set.Implements(command, get)) return LinkStatus.VcUnknown;
         return null;
@@ -151,4 +160,67 @@ public partial class DspDevice
     {
         if (delay > TimeSpan.Zero) Thread.Sleep(delay);
     }
+}
+
+public partial class DspDevice
+{
+    /// <summary>
+    /// A former write-as-read, now a SET, answered the 1.1.6 way: the status
+    /// family's byte (legacy_map.json), so existing messages hold. A transfer
+    /// failure, or a refusal the family has no byte for, is <paramref name="failure"/>.
+    /// </summary>
+    private byte Action(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload,
+        LegacyStatusFamily family, byte failure, IReadOnlyDictionary<LinkStatus, byte>? overrides = null) =>
+        LegacyStatus.From(Set(command, wValue, payload), family, failure, overrides);
+
+    private byte Action(VendorCommand command, ushort wValue, byte value,
+        LegacyStatusFamily family, byte failure, IReadOnlyDictionary<LinkStatus, byte>? overrides = null) =>
+        Action(command, wValue, new[] { value }, family, failure, overrides);
+
+    // ── Telemetry (SYS and INPUT status structs) ──
+
+    public SystemStatusRecord? GetSystemStatus() =>
+        GetBytes(VC.SYS.SYSTEM_STATUS) is { } d ? SystemStatusRecord.TryParse(d) : null;
+
+    public UsbAudioStatusRecord? GetUsbAudioStatus() =>
+        GetBytes(VC.SYS.USB_AUDIO_STATUS) is { } d ? UsbAudioStatusRecord.TryParse(d) : null;
+
+    public PipelineStatsRecord? GetPipelineStats() =>
+        GetBytes(VC.SYS.PIPELINE_STATS) is { } d ? PipelineStatsRecord.TryParse(d) : null;
+
+    public SpdifTxStatsRecord? GetSpdifTxStats() =>
+        GetBytes(VC.SYS.SPDIF_TX_STATS) is { } d ? SpdifTxStatsRecord.TryParse(d) : null;
+
+    public InputStatusRecord? GetInputStatus() =>
+        GetBytes(VC.INPUT.STATUS) is { } d ? InputStatusRecord.TryParse(d) : null;
+}
+
+public partial class DspDevice
+{
+    // 1.1.6 addressed these parameters by an index in wValue; 1.1.7 gives
+    // each its own command (legacy_map.json, the split adapters).
+
+    private static readonly VendorCommand[] UpmixParamCommands =
+    [
+        VC.FX.UPMIX_ENABLE, VC.FX.UPMIX_CENTER_MODE, VC.FX.UPMIX_SURROUND_MODE, VC.FX.UPMIX_STRENGTH,
+        VC.FX.UPMIX_CENTER_WIDTH, VC.FX.UPMIX_THRESHOLD, VC.FX.UPMIX_ATTACK, VC.FX.UPMIX_RELEASE,
+        VC.FX.UPMIX_DET_HPF, VC.FX.UPMIX_SUR_DELAY, VC.FX.UPMIX_SUR_HPF, VC.FX.UPMIX_SUR_LPF,
+        VC.FX.UPMIX_DECORR, VC.FX.UPMIX_PRESENCE,
+    ];
+
+    private static readonly VendorCommand[] TubeParamCommands =
+    [
+        VC.FX.TUBE_ENABLE, VC.FX.TUBE_OUTPUT_MASK, VC.FX.TUBE_TYPE, VC.FX.TUBE_DRIVE, VC.FX.TUBE_BIAS,
+        VC.FX.TUBE_ASYM, VC.FX.TUBE_HARDNESS, VC.FX.TUBE_SAG, VC.FX.TUBE_RECTIFIER, VC.FX.TUBE_XFMR_ENABLE,
+        VC.FX.TUBE_XFMR_DAMPING, VC.FX.TUBE_XFMR_RES, VC.FX.TUBE_MIX, VC.FX.TUBE_TRIM,
+    ];
+
+    private static readonly VendorCommand[] LimiterParamCommands =
+    [
+        VC.DYN.LIMITER_ENABLE, VC.DYN.LIMITER_THRESHOLD, VC.DYN.LIMITER_RELEASE, VC.DYN.LIMITER_LINK_GROUP,
+    ];
+
+    internal static VendorCommand? UpmixParamCommand(int id) => id >= 0 && id < UpmixParamCommands.Length ? UpmixParamCommands[id] : null;
+    internal static VendorCommand? TubeParamCommand(int index) => index >= 0 && index < TubeParamCommands.Length ? TubeParamCommands[index] : null;
+    internal static VendorCommand? LimiterParamCommand(int index) => index >= 0 && index < LimiterParamCommands.Length ? LimiterParamCommands[index] : null;
 }

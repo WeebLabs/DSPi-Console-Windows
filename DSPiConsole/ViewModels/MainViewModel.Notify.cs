@@ -65,8 +65,14 @@ public partial class MainViewModel
         { Task.Run(FetchLoudness); return; }
         if (off >= BulkParamsParser.OffsetCrossfeed && off < BulkParamsParser.OffsetLegacy)
         { Task.Run(FetchCrossfeed); return; }
-        // The appended sections are matched from the last one down: each range
-        // is open-ended, so an earlier one would swallow every later section.
+        // The tail sections are matched from the last one down: each range is
+        // open-ended, so an earlier one would swallow every later section.
+        // The spatializer and AC-3 / DTS decode have no view yet (P7 of the
+        // 1.1.7 port); profile 0's upmixer extension lives in upmix2.
+        if (off >= BulkParamsParser.OffsetSpatial)
+            return;
+        if (off >= BulkParamsParser.OffsetUpmix2)
+        { Task.Run(FetchUpmix); return; }
         if (off >= BulkParamsParser.OffsetLimiter)
         { Task.Run(FetchLimiter); return; }
         if (off >= BulkParamsParser.OffsetTube)
@@ -95,11 +101,12 @@ public partial class MainViewModel
             return;
         }
 
-        // Output GPIO pins (pins section): re-read the changed pin.
+        // Output GPIO pins (pins section): re-read the changed pin. The PWM
+        // right pins and levels after them have no view yet (P7).
         if (off > BulkParamsParser.OffsetPinConfig && off < BulkParamsParser.OffsetEq)
         {
             int idx = off - (BulkParamsParser.OffsetPinConfig + 1);
-            if (idx >= 0) { int i = idx; Task.Run(() => FetchOutputPin(i)); }
+            if (idx is >= 0 and < BulkParamsParser.WireMaxPinOutputs) { int i = idx; Task.Run(() => FetchOutputPin(i)); }
             return;
         }
 
@@ -108,12 +115,12 @@ public partial class MainViewModel
         if (off >= BulkParamsParser.OffsetInputCfg && off < BulkParamsParser.OffsetLgSoundSync)
         {
             int sub = off - BulkParamsParser.OffsetInputCfg;
-            // Fields below spdif_rx_pin_ext shift by one at wire V28 (the array
-            // grew for S/PDIF 4), so the tail offsets come from the wire version
-            // rather than being hard-coded.
-            int tail = BulkParamsParser.InputCfgTailOffset(_device.WireFormatVersion);
+            // After the pin arrays: S/PDIF block count, I2S clock mode, ADAT
+            // pin, the input block switches, ADAT clock mode.
+            const int tail = BulkParamsParser.InputCfgTailOffset;
             if (sub == tail + 1) Task.Run(FetchI2sClockConfig);             // i2s clock mode
-            else if (sub >= tail + 2 && sub <= tail + 4) Task.Run(FetchAdatInputConfig);
+            else if (sub == tail + 3) Task.Run(() => { FetchSpdifInputConfig(); FetchAdatInputConfig(); }); // block switches
+            else if (sub == tail + 2 || sub == tail + 4) Task.Run(FetchAdatInputConfig);
             else if (sub == 1 || (sub >= 8 && sub <= tail)) Task.Run(FetchSpdifInputConfig);
             else switch (sub)
             {
@@ -171,10 +178,11 @@ public partial class MainViewModel
         // across the full 8-input wire matrix.
         else if (off >= BulkParamsParser.OffsetCrosspoints && off < BulkParamsParser.OffsetOutputs && p.Length >= 8)
         {
+            const int outs = BulkParamsParser.WireMaxOutputChannels;
             int flat = (off - BulkParamsParser.OffsetCrosspoints) / 8;
-            int inp = flat / 9;
-            int outp = flat % 9;
-            if (inp < MatrixMaxInputs && outp < 9)
+            int inp = flat / outs;
+            int outp = flat % outs;
+            if (inp < MatrixMaxInputs && outp < outs)
             {
                 _matrixRouting[inp, outp] = p[0] != 0;
                 _matrixInvert[inp, outp] = p[1] != 0;
@@ -196,7 +204,7 @@ public partial class MainViewModel
             else
             {
                 _channelDelays[appId] = ms;
-                if (appId >= 2 && appId <= 10) MatrixOutputDelayChanged?.Invoke(appId - 2);
+                if (appId >= 2 && appId <= ChannelMap.LastOutputId) MatrixOutputDelayChanged?.Invoke(appId - 2);
             }
         }
         else changed = false;

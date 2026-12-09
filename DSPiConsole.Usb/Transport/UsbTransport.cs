@@ -738,8 +738,7 @@ public sealed class UsbTransport : IDspTransport
     /// <summary>The chunked read, as one exclusive section: the firmware
     /// reaps the chunk session if any other request interleaves.</summary>
     public byte[]? ReadBulkParams() => Exclusive(() =>
-        _device == null ? null : BulkRead.Chunked((request, value, length) =>
-            ControlIn(request, value, VendorInterfaceNumber, length, out var data) == LinkStatus.Ok && data.Length > 0 ? data : null));
+        _device == null ? null : BulkRead.Chunked((offset, length) => BulkRead.ReadChunk(this, VendorInterfaceNumber, offset, length)));
 
     public void MarkDisconnected() => _deviceLost = true;
 

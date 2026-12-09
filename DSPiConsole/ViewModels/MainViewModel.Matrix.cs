@@ -6,17 +6,12 @@ namespace DSPiConsole.ViewModels;
 public partial class MainViewModel
 {
     /// <summary>Each input to the output of the same number (FL to OUT1, FR to
-    /// OUT2, ...) at unity and normal phase, every other crosspoint off, and the
-    /// PDM sub disabled first so the EQ-worker outputs can be enabled.</summary>
+    /// OUT2, ...) at unity and normal phase, every other crosspoint off, and
+    /// the outputs used enabled.</summary>
     public void ApplyDirectRouting()
     {
         int inputs = ActiveInputChannelCount, outputs = ActiveOutputs.Count;
         int n = Math.Min(inputs, outputs);
-        if (IsOutputEnabled(PdmOutputIndex))
-        {
-            SetOutputEnabled(PdmOutputIndex, false);
-            SetOutputEnableUsb(PdmOutputIndex, false);
-        }
         for (int i = 0; i < inputs; i++)
             for (int o = 0; o < outputs; o++)
             {
@@ -26,7 +21,7 @@ public partial class MainViewModel
             }
         for (int o = 0; o < n; o++)
         {
-            if (o == PdmOutputIndex || IsOutputEnabled(o)) continue;
+            if (IsOutputEnabled(o)) continue;
             SetOutputEnabled(o, true);
             SetOutputEnableUsb(o, true);
         }

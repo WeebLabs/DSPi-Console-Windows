@@ -1,3 +1,4 @@
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
 
@@ -204,7 +205,7 @@ public sealed class HubLocalTransport : IDspTransport
     /// <summary>One REQ_GET_ALL_PARAMS through the router, which the USB
     /// device serves as a chunked read held for its whole length.</summary>
     public byte[]? ReadBulkParams() =>
-        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, VendorCommands.GetAllParams, 0, 2, ushort.MaxValue), out var blob) == LinkStatus.Ok
+        Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.WIndex(2), ushort.MaxValue), out var blob) == LinkStatus.Ok
         && BulkRead.IsComplete(blob)
             ? blob
             : null;

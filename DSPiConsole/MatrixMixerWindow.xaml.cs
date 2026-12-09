@@ -336,15 +336,12 @@ public sealed partial class MatrixMixerWindow : Window
             makeCell: o =>
             {
                 bool isEnabled = _viewModel.IsOutputEnabled(o);
-                bool conflict = !isEnabled && _viewModel.WouldConflict(o);
                 var btn = new Button
                 {
                     Content = new FontIcon { Glyph = "\uE7E8", FontSize = 15,
                         Foreground = new SolidColorBrush(isEnabled
                             ? Windows.UI.Color.FromArgb(255, 74, 143, 227)
-                            : conflict
-                                ? Windows.UI.Color.FromArgb(220, 230, 180, 50)
-                                : Windows.UI.Color.FromArgb(120, 200, 200, 220)) },
+                            : Windows.UI.Color.FromArgb(120, 200, 200, 220)) },
                     Background = new SolidColorBrush(isEnabled
                         ? Windows.UI.Color.FromArgb(40, 74, 143, 227)
                         : Colors.Transparent),
@@ -721,7 +718,7 @@ public sealed partial class MatrixMixerWindow : Window
             b.Click += (_, _) => act();
             return b;
         }
-        row.Children.Add(Make("Direct 1:1", "Route each input to the matching output (FL\u2192OUT1, FR\u2192OUT2, \u2026) and disable the PDM sub",
+        row.Children.Add(Make("Direct 1:1", "Route each input to the matching output (FL\u2192OUT1, FR\u2192OUT2, \u2026)",
             _viewModel.ApplyDirectRouting));
         row.Children.Add(Make("Clear", "Disconnect every crosspoint", _viewModel.ClearAllRoutes));
         return row;
@@ -1165,12 +1162,10 @@ public sealed partial class MatrixMixerWindow : Window
     private static readonly Color InvOnColor = Color.FromArgb(255, 255, 159, 10);
     private static readonly Color InvOffColor = Color.FromArgb(60, 200, 200, 220);
     private static readonly Color RingColor = Color.FromArgb(90, 160, 160, 170);
-    private static readonly Color ConflictRingColor = Color.FromArgb(115, 255, 159, 10);
 
     /// <summary>A crosspoint's gain and INV show only while it is connected
     /// (kept in place at zero opacity, so the rows never change height); an
-    /// active INV is orange and bold. The PDM column's empty rings turn orange
-    /// while enabling PDM would switch other outputs off.</summary>
+    /// active INV is orange and bold.</summary>
     private void ApplyRouteState(int input, int output)
     {
         bool connected = _viewModel.GetMatrixRouting(input, output);
@@ -1189,17 +1184,7 @@ public sealed partial class MatrixMixerWindow : Window
             if (inv.Foreground is SolidColorBrush brush) brush.Color = inverted ? InvOnColor : InvOffColor;
         }
         if (!connected && _routeCircles.TryGetValue((input, output), out var circle))
-        {
-            bool ring = output == _viewModel.PdmOutputIndex && _viewModel.WouldConflict(output);
-            circle.BorderBrush = new SolidColorBrush(ring ? ConflictRingColor : RingColor);
-        }
-    }
-
-    private void RefreshConflictRings()
-    {
-        int pdm = _viewModel.PdmOutputIndex;
-        foreach (var (input, output) in _routeCells.Keys)
-            if (output == pdm) ApplyRouteState(input, output);
+            circle.BorderBrush = new SolidColorBrush(RingColor);
     }
 
     private void SyncOutputGainUI(int output)
@@ -1234,13 +1219,10 @@ public sealed partial class MatrixMixerWindow : Window
         bool enabled = _viewModel.IsOutputEnabled(output);
         if (_outputEnableButtons.TryGetValue(output, out var btn))
         {
-            bool conflict = !enabled && _viewModel.WouldConflict(output);
             if (btn.Content is FontIcon icon)
                 icon.Foreground = new SolidColorBrush(enabled
                     ? Windows.UI.Color.FromArgb(255, 74, 143, 227)
-                    : conflict
-                        ? Windows.UI.Color.FromArgb(220, 230, 180, 50)
-                        : Windows.UI.Color.FromArgb(120, 200, 200, 220));
+                    : Windows.UI.Color.FromArgb(120, 200, 200, 220));
             btn.Background = enabled
                 ? new SolidColorBrush(Windows.UI.Color.FromArgb(40, 74, 143, 227))
                 : new SolidColorBrush(Colors.Transparent);
@@ -1254,10 +1236,6 @@ public sealed partial class MatrixMixerWindow : Window
             if (_routeCells.TryGetValue((input, output), out var cell))
                 cell.Opacity = enabled ? 1.0 : 0.3;
         }
-
-        // Refresh conflict styling on all enable buttons and the PDM rings
-        RefreshConflictStyling();
-        RefreshConflictRings();
     }
 
     private async void OnEnableClick(object sender, RoutedEventArgs e)
@@ -1267,68 +1245,13 @@ public sealed partial class MatrixMixerWindow : Window
         bool currentlyEnabled = _viewModel.IsOutputEnabled(o);
         if (currentlyEnabled)
         {
-            // Disabling — always allowed, no conflict check
             _viewModel.SetOutputEnabled(o, false);
             _viewModel.SetOutputEnableUsb(o, false);
             return;
         }
 
-        // Enabling — check for conflict
-        if (_viewModel.WouldConflict(o))
-        {
-            bool enablingPdm = o == _viewModel.PdmOutputIndex;
-            var dialog = new ContentDialog
-            {
-                Title = "Warning",
-                Content = GetConflictMessage(o),
-                PrimaryButtonText = enablingPdm ? "Enable PDM" : "Disable PDM",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = Content.XamlRoot
-            };
-
-            var result = await dialog.ShowAsync();
-            if (result != ContentDialogResult.Primary) return;
-
-            // Perform the switch
-            if (o == _viewModel.PdmOutputIndex)
-                await _viewModel.SwitchToPdmAsync();
-            else
-                await _viewModel.SwitchFromPdmAsync(o);
-            return;
-        }
-
-        // No conflict — enable directly
         _viewModel.SetOutputEnabled(o, true);
         _viewModel.SetOutputEnableUsb(o, true);
-    }
-
-    /// <summary>The outputs that share Core 1 with the PDM sub, named by
-    /// their 1-based numbers, as the macOS Console words it.</summary>
-    private string GetConflictMessage(int outputIndex)
-    {
-        if (outputIndex == _viewModel.PdmOutputIndex)
-        {
-            var (first, last) = _viewModel.EqWorkerRange;
-            return $"Outputs {first + 1}-{last + 1} will be disabled. Are you sure?";
-        }
-        return "The PDM output will be disabled. Are you sure?";
-    }
-
-    private void RefreshConflictStyling()
-    {
-        var outputs = _viewModel.ActiveOutputs;
-        for (int o = 0; o < outputs.Count; o++)
-        {
-            if (!_outputEnableButtons.TryGetValue(o, out var btn)) continue;
-            if (btn.Content is not FontIcon icon) continue;
-            bool enabled = _viewModel.IsOutputEnabled(o);
-            if (enabled) continue; // active outputs keep blue — already set
-            bool conflict = _viewModel.WouldConflict(o);
-            icon.Foreground = new SolidColorBrush(conflict
-                ? Windows.UI.Color.FromArgb(220, 230, 180, 50)
-                : Windows.UI.Color.FromArgb(120, 200, 200, 220));
-        }
     }
 
     private static string FormatGain(float db) =>

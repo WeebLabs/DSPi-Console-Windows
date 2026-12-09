@@ -441,8 +441,6 @@ public sealed class TubeModellerWindow : Window
         int all = _vm.NumOutputChannels >= 16 ? 0xFFFF : (1 << _vm.NumOutputChannels) - 1;
         var maskMenu = new MenuFlyout();
         maskMenu.Items.Add(MenuItem("All outputs", () => _vm.TubeOutputMask = all));
-        // Colour on a sub feed is mostly wasted: the crossover removes it again.
-        maskMenu.Items.Add(MenuItem("Exclude sub", () => _vm.TubeOutputMask = all & ~(1 << _vm.PdmOutputIndex)));
         maskMenu.Items.Add(MenuItem("None", () => _vm.TubeOutputMask = 0));
         _maskPresets = MenuButton("Presets", maskMenu);
         section.Children.Add(Row(SectionLabel("OUTPUTS"), _maskPresets));

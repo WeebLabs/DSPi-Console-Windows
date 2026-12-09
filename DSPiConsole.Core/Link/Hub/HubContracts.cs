@@ -41,9 +41,9 @@ public interface IHubDevice
     ulong Generation { get; }
     bool IsConnected { get; }
     /// <summary>Runs one vendor request. A SET answers an empty payload on
-    /// success; a GET answers the device's bytes. 0xA0/0xA1 are served
-    /// whole here (over USB: as a chunked 0xA2 read / 0xA3 write, spec
-    /// 9.1.1); the router holds the device for the whole call.</summary>
+    /// success; a GET answers the device's bytes. STORE.ALL_PARAMS
+    /// is served whole here (over USB: as a chunked STORE.ALL_PARAMS_CHUNK
+    /// read or write); the router holds the device for the whole call.</summary>
     LinkCmdResponse Execute(LinkCmdRequest request);
 }
 

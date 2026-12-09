@@ -47,10 +47,6 @@ public sealed class StatsViewModel : IDisposable
     public int TempCentiC { get; private set; }
 
     // ── Counters ──
-    public uint PdmRingOverruns { get; private set; }
-    public uint PdmRingUnderruns { get; private set; }
-    public uint PdmDmaOverruns { get; private set; }
-    public uint PdmDmaUnderruns { get; private set; }
     /// <summary>Status index 8: USB packet gaps over 2 ms. Its partner index 7
     /// (pool take failures) is retired in firmware 1.1.6 and always reads 0, so
     /// it is no longer read or shown.</summary>
@@ -142,24 +138,25 @@ public sealed class StatsViewModel : IDisposable
         try
         {
             if (!_deviceInfoFetched) FetchDeviceInfo();
-            uint U(ushort v) => _device.GetStatusUInt32(v) ?? 0;
-            uint clock = U(13), mv = U(14), rate = U(15);
-            int temp = _device.GetStatusInt32(16) ?? 0;
-            uint ringOver = U(3), ringUnder = U(4), dmaOver = U(5), dmaUnder = U(6);
-            uint spdifUnder = U(8), usbOver = U(22);
+            var sys = _device.GetSystemStatus();
+            uint clock = sys?.ClockHz ?? 0, mv = sys?.CoreMillivolts ?? 0, rate = sys?.SampleRateHz ?? 0;
+            int temp = sys?.TempCentiC ?? 0;
+            var tx = _device.GetSpdifTxStats();
+            uint spdifUnder = tx?.UsbGapUnderruns ?? 0;
+            uint usbOver = _device.GetUsbAudioStatus()?.RingOverruns ?? 0;
 
             // Starvation: per-instance counters once there has been any. A failed
             // read keeps the last figures rather than reading as a reset to 0.
-            uint? read = _device.GetStatusUInt32(17);
+            uint? read = tx?.StarvationTotal;
             uint total = read ?? StarvationTotal, delta = 0;
             var perInstance = StarvationPerInstance;
-            if (read is { } t)
+            if (tx is { } stats)
             {
+                uint t = stats.StarvationTotal;
                 // A total below the last one means the counter was reset.
                 if (_previousStarvationTotal is { } prev) delta = t >= prev ? t - prev : t;
                 _previousStarvationTotal = t;
-                perInstance = new uint[4];
-                if (t > 0) for (int i = 0; i < 4; i++) perInstance[i] = U((ushort)(18 + i));
+                perInstance = t > 0 ? (uint[])stats.StarvationPerSlot.Clone() : new uint[4];
             }
 
             SpdifRxStatus rx = default;
@@ -183,8 +180,6 @@ public sealed class StatsViewModel : IDisposable
             _dispatcher.TryEnqueue(() =>
             {
                 ClockHz = clock; CoreMillivolts = mv; SampleRateHz = rate; TempCentiC = temp;
-                PdmRingOverruns = ringOver; PdmRingUnderruns = ringUnder;
-                PdmDmaOverruns = dmaOver; PdmDmaUnderruns = dmaUnder;
                 SpdifUnderruns = spdifUnder; UsbRingOverruns = usbOver;
                 StarvationTotal = total;
                 StarvationPerInstance = perInstance;
@@ -222,20 +217,22 @@ public sealed class StatsViewModel : IDisposable
         }
         _ringHealthKnown = true;
         _fillOnRingScale = true;
-        uint U(ushort v) => _device.GetStatusUInt32(v) ?? 0;
-        uint? lowest = _device.GetStatusUInt32(28);
+        var pipeline = _device.GetPipelineStats();
+        var usb = _device.GetUsbAudioStatus();
+        var input = _device.GetInputStatus();
+        uint? lowest = pipeline?.LowestPrewriteFill;
         return new RingHealth(
             TargetFrames: latency.TargetFrames,
             TargetUs: latency.EffectiveUs,
             BatchFrames: latency.BatchFrames,
-            UnderrunEpisodes: U(26),
-            RefusedBlocks: U(27),
+            UnderrunEpisodes: pipeline?.UnderrunEpisodes ?? 0,
+            RefusedBlocks: pipeline?.RefusedBlocks ?? 0,
             LowestPrewriteFill: lowest is { } l && l != Core.Models.RingHealth.NoFill ? l : null,
-            WorstInputGapUs: U(29),
-            WorstUsbPacketGapUs: U(30),
-            OverBudgetSteps: U(31),
-            SpdifInputRateMilliHz: U(32),
-            VcxoTrimCentiPpm: _device.GetStatusInt32(33) ?? 0);
+            WorstInputGapUs: pipeline?.WorstInputGapUs ?? 0,
+            WorstUsbPacketGapUs: usb?.WorstPacketGapUs ?? 0,
+            OverBudgetSteps: pipeline?.OverBudgetSteps ?? 0,
+            SpdifInputRateMilliHz: input?.SpdifRateMilliHz ?? 0,
+            VcxoTrimCentiPpm: input?.VcxoTrimCentiPpm ?? 0);
     }
 
     private void PollBuffers()

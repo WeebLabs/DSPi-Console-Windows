@@ -1,6 +1,7 @@
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -33,13 +34,14 @@ public partial class MainViewModel
         _adatInputSupported && _adatInputEnabled && _adatInputPin != AdatInputPinUnset;
 
     /// <summary>Seed ADAT-input state from a bulk fetch (no device write). Supported
-    /// requires wire V24 and the RP2350 platform.</summary>
+    /// when the board has the ADAT input (RP2350 only).</summary>
     internal void SeedAdatInputFromBulk(BulkParams bp)
     {
-        _adatInputSupported = bp.HasAdatInput && Platform == "RP2350";
+        _adatInputSupported = Platform == "RP2350" && Has(VC.INPUT.ADAT_RX_ENABLE);
         if (!_adatInputSupported) return;
         _adatInputEnabled = bp.AdatInputEnabled;
-        if (bp.AdatInputPin != 0) _adatInputPin = bp.AdatInputPin;
+        // 0xFF is "unset"; GPIO 0 is a real pin.
+        if (bp.AdatInputPin != 0xFF) _adatInputPin = bp.AdatInputPin;
         _adatInputClockMode = bp.AdatInputClockMode;
         _dispatcher.TryEnqueue(() =>
         {

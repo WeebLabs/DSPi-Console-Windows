@@ -6,6 +6,7 @@ using DSPiConsole.Core.Models;
 using DSPiConsole.Core.Rta;
 using DSPiConsole.Services;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Usb.Transport;
 using Microsoft.UI.Dispatching;
 
@@ -409,26 +410,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     // Total wire channels on V16+ firmware (unified model: inputs + outputs).
     // RP2350 = 8 in + 9 out = 17; RP2040 = 2 in + 5 out = 7.
+    // Firmware 1.1.7: 16 channels (8 in, 8 out) on RP2350, 6 (2 in, 4 out) on RP2040.
     private static int ChannelCountForPlatform(string? platform) =>
-        platform == "RP2350" ? 17 : 7;
+        platform == "RP2350" ? 16 : 6;
 
     private static int InputChannelCountForPlatform(string? platform) =>
         platform == "RP2350" ? 8 : 2;
 
     private static int OutputChannelCountForPlatform(string? platform) =>
-        platform == "RP2350" ? 9 : 5;
+        platform == "RP2350" ? 8 : 4;
 
     private static int OutputSlotCountForPlatform(string? platform) =>
         platform == "RP2350" ? 4 : 2;
-
-    private static int OutputPinCountForPlatform(string? platform) =>
-        platform == "RP2350" ? 5 : 3;
-
-    private static int PdmOutputIndexForPlatform(string? platform) =>
-        platform == "RP2040" ? 4 : 8;
-
-    private static int EqWorkerEndForPlatform(string? platform) =>
-        platform == "RP2040" ? 4 : 8;
 
     public event EventHandler? ActiveOutputsChanged;
 
@@ -470,59 +463,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _outputEnabled.Clear();
         ActiveOutputsChanged?.Invoke(this, EventArgs.Empty);
         RaiseActiveInputsChanged();
-    }
-
-    // ── PDM / EQ-worker conflict helpers ──
-
-    public int PdmOutputIndex => PdmOutputIndexForPlatform(Platform);
-    private int EqWorkerStart => 2;
-    private int EqWorkerEnd => EqWorkerEndForPlatform(Platform); // exclusive
-
-    /// <summary>The outputs (0-based, inclusive) that share Core 1 with the
-    /// PDM sub: enabling PDM disables them, and enabling one disables PDM.</summary>
-    public (int First, int Last) EqWorkerRange => (EqWorkerStart, EqWorkerEnd - 1);
-
-    public bool WouldConflict(int outputIndex)
-    {
-        if (outputIndex == PdmOutputIndex)
-        {
-            for (int i = EqWorkerStart; i < EqWorkerEnd; i++)
-                if (IsOutputEnabled(i)) return true;
-            return false;
-        }
-        if (outputIndex >= EqWorkerStart && outputIndex < EqWorkerEnd)
-            return IsOutputEnabled(PdmOutputIndex);
-        return false;
-    }
-
-    // Queued with the other writes: an enable queued before the switch (Direct
-    // 1:1 enables outputs 3-8) must not land after it.
-    public async Task SwitchToPdmAsync()
-    {
-        await DeviceWriteAsync(() =>
-        {
-            for (int i = EqWorkerStart; i < EqWorkerEnd; i++)
-                _device.SetOutputEnable(i, false);
-            _device.SetOutputEnable(PdmOutputIndex, true);
-            for (int i = EqWorkerStart; i < EqWorkerEnd; i++)
-                FetchOutputEnable(i);
-            FetchOutputEnable(PdmOutputIndex);
-        });
-        // Output enables are part of the preset; the fetches above update them
-        // without the setters' dirty check.
-        CheckDirty();
-    }
-
-    public async Task SwitchFromPdmAsync(int enabling)
-    {
-        await DeviceWriteAsync(() =>
-        {
-            _device.SetOutputEnable(PdmOutputIndex, false);
-            _device.SetOutputEnable(enabling, true);
-            FetchOutputEnable(PdmOutputIndex);
-            FetchOutputEnable(enabling);
-        });
-        CheckDirty();
     }
 
     public IReadOnlyDictionary<int, ObservableCollection<FilterParams>> ChannelData => _channelData;
@@ -709,9 +649,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             // DAC HW mute (V10+) and LG Sound Sync (V8+)
                             // arrive via the bulk packet's WireDacHwMute /
                             // WireLgSoundSync sections — ApplyBulkParams
-                            // sets *Supported and the live config. The
-                            // FetchAll legacy fallback covers the pre-V2
-                            // edge case explicitly.
+                            // sets *Supported and the live config.
                             _dispatcher.TryEnqueue(() =>
                             {
                                 // Seed the notified-source tracker so the first
@@ -1389,7 +1327,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (pins.Length > 0) _spdifRxPin = pins[0];
         for (int i = 1; i < _spdifInputCount; i++)
             _spdifRxPinsExt[i - 1] = pins[i];
-        // 0xEF byte1 mask is (ext<<1)|1: bit1=SPDIF2 .. bit3=SPDIF4.
+        // The mask is (ext<<1)|1: bit1=SPDIF2 .. bit3=SPDIF4.
         _spdifEnabledExt = (byte)((mask >> 1) & 0x07);
         _dispatcher.TryEnqueue(() =>
         {
@@ -1475,7 +1413,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         _adatEnabled = en.Value != 0;
-        if (pin.Value != 0) _adatPin = pin.Value;
+        _adatPin = pin.Value;
         _dispatcher.TryEnqueue(() =>
         {
             OnPropertyChanged(nameof(AdatEnabled));
@@ -1507,7 +1445,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var status = _device.SetAdatPin(pin);
         if (status == PinConfigResult.Success)
         {
-            _adatPin = pin == 0 ? AdatDefaultPin : pin;
+            // Firmware 1.1.7: only 0xFF means the default; GPIO 0 is a pin.
+            _adatPin = pin == 0xFF ? AdatDefaultPin : pin;
             if (before != _adatPin) RecordIoUndo(() => SetAdatPin(before));
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatPin)));
             CheckDirty();
@@ -1733,6 +1672,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     #region USB Commands
 
+    /// <summary>The board implements this command (SYS.PAGE_COMMANDS).</summary>
+    private bool Has(VendorCommand command) => _device.Implements(command);
+
     private void FetchAll(string? platformOverride = null)
     {
         try
@@ -1740,38 +1682,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var syncPlatform = string.IsNullOrWhiteSpace(platformOverride) ? Platform : platformOverride;
             var outputs = OutputsForPlatform(syncPlatform);
 
-            // Try bulk fetch first (firmware v2+ with 0xA0 support)
-            int sourceNotifySeq = Volatile.Read(ref _inputSourceNotifySeq);
-            var bulk = _device.GetAllParams();
-            if (bulk != null)
+            // STORE.ALL_PARAMS is the whole state, and every 1.1.7 board sends
+            // a V38 image, so a failure here is a transient fault: try once
+            // more, then keep what is shown. (The per-command fallback for old
+            // firmware is gone with the legacy protocol.)
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                var parsed = BulkParamsParser.Parse(bulk);
-                if (parsed != null)
-                {
-                    ApplyBulkParams(parsed, outputs, sourceNotifySeq);
-                    RefreshUsbInputChannelCount();
-                    FetchDeviceGlobals();
-                    // Probe siggen support so features gated on it (sidebar
-                    // Identify) work without opening the Test Signals window.
-                    _ = FetchSiggenAsync();
-                    return;
-                }
+                int sourceNotifySeq = Volatile.Read(ref _inputSourceNotifySeq);
+                var parsed = _device.GetAllParams() is { } bulk ? BulkParamsParser.Parse(bulk) : null;
+                if (parsed == null) continue;
+                ApplyBulkParams(parsed, outputs, sourceNotifySeq);
+                RefreshUsbInputChannelCount();
+                FetchDeviceGlobals();
+                // Probe siggen support so features gated on it (sidebar
+                // Identify) work without opening the Test Signals window.
+                _ = FetchSiggenAsync();
+                return;
             }
-
-            // Fallback to legacy per-command fetching. Exercised when 0xA0
-            // STALLs (pre-V2 firmware) or the parser rejects the response.
-            // The V8+/V9+/V10+ feature fetches use dedicated opcodes that
-            // STALL gracefully on older firmware (leaving *Supported = false),
-            // so calling them unconditionally here is correct for both cases:
-            // ancient firmware sees a clean "unsupported", and modern firmware
-            // with a transient bulk-fetch failure still gets its state filled
-            // in from the per-feature getters.
-            FetchAllLegacy(syncPlatform, outputs);
-            FetchUserVolume();
-            FetchLgSoundSync();
-            FetchDacHwMute();
-            FetchDeviceGlobals();
-            _ = FetchSiggenAsync();
+            System.Diagnostics.Debug.WriteLine("[FetchAll] STORE.ALL_PARAMS could not be read");
         }
         catch { }
     }
@@ -1912,7 +1840,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             : null;
 
         // Fetch sample rate for MCK multiplier constraint
-        var sr = _device.GetStatusUInt32(15);
+        var sr = _device.GetSystemStatus()?.SampleRateHz;
         if (sr.HasValue) _sampleRateHz = sr.Value;
 
         // Channel names — bp.ChannelNames is wire-indexed; _channelNames is
@@ -1955,13 +1883,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
             if (bp.HasMasterVolume)
                 ApplyFromDevice(() => MasterVolumeDb = bp.MasterVolumeDb);
+            // Features are gated on what the board implements (SYS.PAGE_COMMANDS,
+            // read at connect), never on the wire version. The platform checks
+            // stay for a DSPi Link board, whose command list is not read yet.
             CrossoverSupported = bp.HasCrossover;
-            InputI2sSupported = bp.HasI2sInputConfig;
-            MultiSpdifSupported = bp.HasSpdifExtInputs;
+            InputI2sSupported = Has(VC.INPUT.I2S_RX_PIN);
+            MultiSpdifSupported = Has(VC.INPUT.SPDIF_RX_COUNT);
 
-            // ADAT "bulk" optical output (V17+, RP2350 only). Baseline enable/pin
+            // ADAT "bulk" optical output (RP2350 only). Baseline enable/pin
             // from the bulk blob; the Bulk Output settings page edits them live.
-            AdatSupported = Platform == "RP2350" && bp.HasAdat;
+            AdatSupported = Platform == "RP2350" && Has(VC.OUTPUT.ADAT_TX_ENABLE);
             if (AdatSupported)
             {
                 _adatEnabled = bp.AdatEnabled;
@@ -1973,14 +1904,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // Multichannel masks (V18/V19/V20). Gate each selector on the wire
             // version; the leveller mask is additionally hidden for ≤2 inputs
             // (stereo), where a per-input detector/apply split has no value.
-            LoudnessMaskSupported = bp.FormatVersion >= 19;
+            LoudnessMaskSupported = Has(VC.DYN.LOUDNESS_MASK);
             if (LoudnessMaskSupported)
                 LoudnessOutputMask = bp.LoudnessOutputMask;
-            CrossfeedMaskSupported = bp.FormatVersion >= 20;
+            CrossfeedMaskSupported = Has(VC.FX.CROSSFEED_OUTPUTS);
             if (CrossfeedMaskSupported)
                 CrossfeedOutputPairMask = bp.CrossfeedOutputPairMask;
-            LinkwitzTransformSupported = bp.FormatVersion >= 22;
-            FirstOrderPassSupported = bp.FormatVersion >= 28;
+            // Filter types every 1.1.7 board has.
+            LinkwitzTransformSupported = true;
+            FirstOrderPassSupported = true;
             SeedPsybassFromBulk(bp);
             SeedUpmixFromBulk(bp);
             SeedSubharmFromBulk(bp);
@@ -1989,7 +1921,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             SeedLimiterFromBulk(bp);
             SeedAdatInputFromBulk(bp);
             SeedI2sClockFromBulk(bp);
-            LevellerMasksSupported = bp.FormatVersion >= 18 && bp.NumInputChannels > 2;
+            LevellerMasksSupported = Has(VC.DYN.LEVELLER_MASKS) && bp.NumInputChannels > 2;
             if (LevellerMasksSupported)
             {
                 LevellerDetectorMask = bp.LevellerDetectorMask;
@@ -2121,83 +2053,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 DacHwMuteSupported = false;
             }
-        });
-    }
-
-    private void FetchAllLegacy(string platform, IReadOnlyList<Channel> outputs)
-    {
-        if (!FetchInputPreamps()) return;
-        FetchMasterVolume();
-        FetchBypass();
-
-        foreach (var channel in Channel.All)
-        {
-            for (int band = 0; band < channel.BandCount; band++)
-            {
-                FetchFilter((int)channel.Id, band);
-            }
-        }
-
-        foreach (var channel in outputs)
-        {
-            FetchDelay((int)channel.Id);
-            FetchChannelGain((int)channel.Id);
-            FetchChannelMute((int)channel.Id);
-        }
-
-        FetchLoudness();
-        FetchCrossfeed();
-
-        // Fetch matrix mixer state
-        FetchMatrixRoutes(outputs);
-        var outputCount = outputs.Count;
-        for (int o = 0; o < outputCount; o++)
-        {
-            FetchOutputEnable(o);
-            FetchOutputMuteState(o);
-        }
-
-        // Fetch pin assignments
-        int pinCount = OutputPinCountForPlatform(platform);
-        for (int p = 0; p < pinCount; p++)
-            FetchOutputPin(p);
-
-        // Fetch I2S configuration
-        int slotCount = OutputSlotCountForPlatform(platform);
-        for (int s = 0; s < slotCount; s++)
-            FetchOutputSlotType(s);
-        FetchI2SBckPin();
-        FetchMckEnable();
-        FetchMckPin();
-        FetchMckMultiplier();
-        FetchSpdifRxPin();
-        var sr = _device.GetStatusUInt32(15);
-        if (sr.HasValue) _sampleRateHz = sr.Value;
-
-        // Fetch volume leveller
-        var lvlEnabled = _device.GetLevellerEnabled();
-        var lvlAmount = _device.GetLevellerAmount();
-        var lvlSpeed = _device.GetLevellerSpeed();
-        var lvlMaxGain = _device.GetLevellerMaxGain();
-        var lvlLookahead = _device.GetLevellerLookahead();
-        var lvlGate = _device.GetLevellerGate();
-
-        // Dispatch FiltersChanged to run after all filter updates are processed
-        _dispatcher.TryEnqueue(() =>
-        {
-            FiltersChanged?.Invoke(this, EventArgs.Empty);
-            UpdateDynamicChannelNames();
-            NotifyHardwareConfigPropertiesChanged();
-
-            if (lvlEnabled.HasValue) LevellerEnabled = lvlEnabled.Value;
-            if (lvlAmount.HasValue) LevellerAmount = lvlAmount.Value;
-            if (lvlSpeed.HasValue) LevellerSpeed = lvlSpeed.Value;
-            if (lvlMaxGain.HasValue) LevellerMaxGainDb = lvlMaxGain.Value;
-            if (lvlLookahead.HasValue) LevellerLookahead = lvlLookahead.Value;
-            if (lvlGate.HasValue) LevellerGateDb = lvlGate.Value;
-
-            // Signal listeners that bulk state is freshly synced.
-            BulkRefreshed?.Invoke(this, EventArgs.Empty);
         });
     }
 
@@ -2465,18 +2320,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return false;
     }
 
-    private void FetchFilter(int channel, int band)
-    {
-        var p = _device.GetFilter(channel, band);
-        if (p != null && _channelData.TryGetValue(channel, out var filters) && band < filters.Count)
-        {
-            if (!filters[band].Equals(p))
-            {
-                _dispatcher.TryEnqueue(() => filters[band] = p);
-            }
-        }
-    }
-
     /// <summary>Longest output delay the firmware's delay line holds at the
     /// current sample rate: MAX_DELAY_SAMPLES is 2048 on RP2350 and 1024 on
     /// RP2040 (config.h, since firmware 9ec0ca1), and the firmware converts ms
@@ -2516,26 +2359,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         CheckDirty();
     }
 
-    private void FetchDelay(int channel)
-    {
-        int outputIndex = GetOutputIndex(channel);
-        if (outputIndex < 0) return;
-        var delay = _device.GetOutputDelay(outputIndex);
-        if (delay.HasValue)
-        {
-            var current = _channelDelays.TryGetValue(channel, out var d) ? d : 0;
-            if (Math.Abs(current - delay.Value) > 0.01f)
-            {
-                _dispatcher.TryEnqueue(() =>
-                {
-                    _channelDelays[channel] = delay.Value;
-                    OnPropertyChanged(nameof(ChannelDelays));
-                    MatrixOutputDelayChanged?.Invoke(outputIndex);
-                });
-            }
-        }
-    }
-
     public int GetOutputIndex(int channelId)
     {
         var outputs = ActiveOutputs;
@@ -2554,27 +2377,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ChannelGains));
         MatrixOutputGainChanged?.Invoke(outputIndex);
         CheckDirty();
-    }
-
-    private void FetchChannelGain(int channelId)
-    {
-        int outputIndex = GetOutputIndex(channelId);
-        if (outputIndex < 0) return;
-        var gain = _device.GetOutputGain(outputIndex);
-        if (gain.HasValue)
-        {
-            var current = _channelGains.TryGetValue(channelId, out var g) ? g : 0;
-            if (Math.Abs(current - gain.Value) > 0.01f)
-            {
-                _dispatcher.TryEnqueue(() =>
-                {
-                    _channelGains[channelId] = gain.Value;
-                    OnPropertyChanged(nameof(ChannelGains));
-                    MatrixOutputGainChanged?.Invoke(outputIndex);
-                    FiltersChanged?.Invoke(this, EventArgs.Empty);
-                });
-            }
-        }
     }
 
     public void SetChannelMute(int channelId, bool muted)
@@ -2692,25 +2494,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         CheckDirty();
     }
 
-    private void FetchChannelMute(int channelId)
-    {
-        int outputIndex = GetOutputIndex(channelId);
-        if (outputIndex < 0) return;
-        var muted = _device.GetOutputMute(outputIndex);
-        if (muted.HasValue)
-        {
-            var current = _channelMutes.TryGetValue(channelId, out var m) && m;
-            if (current != muted.Value)
-            {
-                _dispatcher.TryEnqueue(() =>
-                {
-                    _channelMutes[channelId] = muted.Value;
-                    OnPropertyChanged(nameof(ChannelMutes));
-                });
-            }
-        }
-    }
-
     private void FetchLoudness()
     {
         var enabled = _device.GetLoudnessEnabled();
@@ -2747,47 +2530,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var itd = _device.GetCrossfeedItd();
         if (itd.HasValue)
             _dispatcher.TryEnqueue(() => CrossfeedItd = itd.Value);
-    }
-
-    private void FetchMatrixRoutes(IReadOnlyList<Channel>? outputsOverride = null)
-    {
-        var outputs = outputsOverride ?? ActiveOutputs;
-        int numInputs = Math.Clamp(_device.NumInputChannels, 2, MatrixMaxInputs);
-        for (int input = 0; input < numInputs; input++)
-        {
-            for (int o = 0; o < outputs.Count; o++)
-            {
-                var route = _device.GetMatrixRoute(input, o);
-                if (route.HasValue)
-                {
-                    _matrixRouting[input, o] = route.Value.enabled;
-                    _matrixInvert[input, o] = route.Value.invert;
-                    _matrixGain[input, o] = route.Value.gain;
-                }
-            }
-        }
-    }
-
-    private void FetchOutputEnable(int output)
-    {
-        var enabled = _device.GetOutputEnable(output);
-        if (enabled.HasValue)
-        {
-            _outputEnabled[output] = enabled.Value;
-            _dispatcher.TryEnqueue(() =>
-            {
-                OutputEnabledChanged?.Invoke(output, enabled.Value);
-                VisibilityChanged?.Invoke(this, EventArgs.Empty);
-            });
-        }
-    }
-
-    private void FetchOutputMuteState(int output)
-    {
-        if (output < 0 || output >= _outputMuted.Length) return;
-        var muted = _device.GetOutputMute(output);
-        if (muted.HasValue)
-            _outputMuted[output] = muted.Value;
     }
 
     partial void OnLoudnessEnabledChanged(bool value)
@@ -3210,51 +2952,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         CheckDirty();
     }
 
-    private bool FetchInputPreamps()
-    {
-        var l = _device.GetInputPreamp(0);
-        var r = _device.GetInputPreamp(1);
-        if (l.HasValue && r.HasValue)
-        {
-            if (Math.Abs(InputPreampLDb - l.Value) > 0.1f)
-                _dispatcher.TryEnqueue(() => ApplyFromDevice(() => InputPreampLDb = l.Value));
-            if (Math.Abs(InputPreampRDb - r.Value) > 0.1f)
-                _dispatcher.TryEnqueue(() => ApplyFromDevice(() => InputPreampRDb = r.Value));
-            return true;
-        }
-        // Fallback to legacy uniform preamp for pre-V6 firmware
-        var legacy = _device.GetPreamp();
-        if (legacy.HasValue)
-        {
-            _dispatcher.TryEnqueue(() => ApplyFromDevice(() =>
-            {
-                InputPreampLDb = legacy.Value;
-                InputPreampRDb = legacy.Value;
-            }));
-            return true;
-        }
-        _dispatcher.TryEnqueue(() => IsDeviceConnected = false);
-        return false;
-    }
-
-    private void FetchMasterVolume()
-    {
-        var mv = _device.GetMasterVolume();
-        if (mv.HasValue && Math.Abs(MasterVolumeDb - mv.Value) > 0.1f)
-            _dispatcher.TryEnqueue(() => ApplyFromDevice(() => MasterVolumeDb = mv.Value));
-    }
-
-    /// <summary>
-    /// Fetch the vendor-channel user volume (V9+). STALL on older firmware
-    /// leaves <see cref="UserVolumeDb"/> at its default (0 dB), which is also
-    /// the firmware's boot value — safe to display until the user changes it.
-    /// </summary>
-    private void FetchUserVolume()
-    {
-        var uv = _device.GetUserVolume();
-        if (uv.HasValue && Math.Abs(UserVolumeDb - uv.Value) > 0.1f)
-            _dispatcher.TryEnqueue(() => UserVolumeDb = uv.Value);
-    }
 
     partial void OnBypassChanged(bool value)
     {
@@ -3262,15 +2959,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Task.Run(() => _device.SetBypass(value));
         BypassChanged?.Invoke(this, EventArgs.Empty);
         CheckDirty();
-    }
-
-    private void FetchBypass()
-    {
-        var bypass = _device.GetBypass();
-        if (bypass.HasValue)
-        {
-            _dispatcher.TryEnqueue(() => ApplyFromDevice(() => Bypass = bypass.Value));
-        }
     }
 
     [RelayCommand]

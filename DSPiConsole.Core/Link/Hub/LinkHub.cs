@@ -357,7 +357,8 @@ public sealed class LinkHub : IDisposable
     }
 
     private const byte SetDeviceName = 0x56;
-    private const byte GetAllParams = 0xA0;
+    /// <summary>STORE.ALL_PARAMS (0x0240): command 0x40 on page 2.</summary>
+    private const ushort AllParams = 0x0240;
 
     // ── Snapshot (spec 7.5) ──
 
@@ -368,7 +369,7 @@ public sealed class LinkHub : IDisposable
         // Only clients read it: with none, the local UI isn't made to wait
         // behind a whole-blob read nobody will use.
         if (RemoteSessionCount == 0 || CurrentRouter is not { } router) return;
-        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, GetAllParams, 0, 2, ushort.MaxValue);
+        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, unchecked((byte)AllParams), 0, (ushort)((AllParams & 0xFF00) | 2), ushort.MaxValue);
         // Changes landing while the (chunked) read runs are replayed onto it;
         // only an invalidation in between throws it away.
         var started = _snapshot.BeginRead();

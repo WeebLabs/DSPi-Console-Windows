@@ -346,7 +346,6 @@ public sealed class SubharmonicSynthWindow : Window
         var section = new StackPanel { Spacing = 10 };
         int all = _vm.NumOutputChannels >= 16 ? 0xFFFF : (1 << _vm.NumOutputChannels) - 1;
         var maskMenu = new MenuFlyout();
-        maskMenu.Items.Add(MenuItem("Sub only (recommended)", () => _vm.SubharmOutputMask = 1 << _vm.PdmOutputIndex));
         maskMenu.Items.Add(MenuItem("All outputs", () => _vm.SubharmOutputMask = all));
         maskMenu.Items.Add(MenuItem("None", () => _vm.SubharmOutputMask = 0));
         _maskPresets = MenuButton("Presets", maskMenu);

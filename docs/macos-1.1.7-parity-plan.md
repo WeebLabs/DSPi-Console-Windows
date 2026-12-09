@@ -198,7 +198,7 @@ Mac a9e9882 and e0e2259. Firmware client guide section 6 and `legacy_map.json`.
 
 **Checks**
 - Update `Firmware116Tests` and the other decoder tests to the new layouts. Add golden V38 blob tests from the firmware's golden capture (phase 0 of its overhaul).
-- ⏸ USB regression pass on a 1.1.7 board.
+- ⏸ USB regression pass on a 1.1.7 board. **Done 2026-12-09, read-only** (every OUT transfer blocked): the V38 image parsed and matched 45 per-command reads, 127 DspDevice reads ran with no failures, and a 215-command GET sweep gave 0 wrong lengths. The image is now the golden fixture `bulk_v38_rp2350.bin`. Writes are still unproven on the board.
 
 ### P3: Firmware update for both generations (S-M, about 1-2 days)
 Mac 13b3f5b, f82d702, e5c9bbe.
@@ -553,17 +553,17 @@ P7a/7b/7c/7d are independent of each other and touch separate files once P2 has 
 ## 5. Full parity checklist
 
 Protocol and transport
-- [ ] P0 WinUSB `wIndex`/STALL/iSerial spike
-- [ ] P0 Registry + generator + drift test
-- [ ] P1 STALL class, probe gate, legacy classifier, iSerial serial, LAST_RESULT outcome sets, PAGE_COMMANDS
-- [ ] P2 All call sites; old table deleted; write-as-reads to SETs with PIN_CONFIG back-mapping
-- [ ] P2 Status split, FILTER.BAND, MATRIX_ROUTE, per-channel preamp, clips, presets, CS display, RTA 256 B cap
-- [ ] P2 ALL_PARAMS / CHUNK bulk; V38 parser; PARAM_CHANGED offsets
-- [ ] P2 PDM removed, 16-channel model
-- [ ] P2 Notifications 0x0E/0x11, tolerate 0x12-0x14, PARAM_SRC 10/11
-- [ ] P2 Gates moved to PAGE_COMMANDS
-- [ ] P2 ADAT GPIO 0
-- [ ] P2 VCXO trim and rate from INPUT.STATUS
+- [x] P0 WinUSB `wIndex`/STALL/iSerial spike
+- [x] P0 Registry + generator + drift test
+- [x] P1 STALL class, probe gate, legacy classifier, iSerial serial, LAST_RESULT outcome sets, PAGE_COMMANDS
+- [x] P2 All call sites; old table deleted; write-as-reads to SETs with PIN_CONFIG back-mapping
+- [x] P2 Status split, FILTER.BAND, MATRIX_ROUTE, per-channel preamp, clips, presets, CS display, RTA 256 B cap
+- [x] P2 ALL_PARAMS / CHUNK bulk; V38 parser; PARAM_CHANGED offsets
+- [x] P2 PDM removed, 16-channel model
+- [x] P2 Notifications 0x0E/0x11, tolerate 0x12-0x14, PARAM_SRC 10/11
+- [x] P2 Gates moved to PAGE_COMMANDS
+- [x] P2 ADAT GPIO 0
+- [x] P2 VCXO trim and rate from INPUT.STATUS
 - [ ] P3 Legacy banner and update, 0xF0 for legacy, verify after a downgrade, remote card, Getting Started card, bundled 1.1.7 UF2s
 - [ ] P4 Refusal notice and wording, springback, BandWriter, retries, timeout read retry
 - [ ] P4 "Saving to flash" for the active slot, per-refusal lock wording

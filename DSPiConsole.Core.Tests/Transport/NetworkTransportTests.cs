@@ -196,8 +196,8 @@ public class NetworkTransportTests : IDisposable
         Assert.Equal(6136, (await read)!.Length);
     }
 
-    /// <summary>Without a snapshot: one 0xA0 for the whole blob, never the
-    /// chunked 0xA2 (a hub can't keep its session).</summary>
+    /// <summary>Without a snapshot: one STORE.ALL_PARAMS for the whole blob,
+    /// never the chunked read (a hub can't keep its session).</summary>
     [Fact]
     public async Task WithoutASnapshotTheBulkReadIsOneGet()
     {
@@ -205,7 +205,7 @@ public class NetworkTransportTests : IDisposable
         using var t = await Connected(hub, Hello(8, "cmd", "notify", "poll"));
         var read = Task.Run(t.ReadBulkParams);
         var req = await hub.ExpectAsync<LinkCmdRequest>();
-        Assert.Equal(VendorCommands.GetAllParams, req.BRequest);
+        Assert.Equal((0x40, (ushort)0x0202), (req.BRequest, req.WIndex));
         Assert.Equal(BulkRead.SingleShotLength, req.WLength);
         var blob = new byte[6136];
         BitConverter.GetBytes((ushort)6136).CopyTo(blob, 6);

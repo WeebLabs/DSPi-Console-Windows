@@ -745,8 +745,7 @@ public partial class MainViewModel
     }
 
     /// <summary>App channel id → its <see cref="Channel"/>. Outputs resolve through
-    /// <see cref="ActiveOutputs"/> so RP2040 gets its own PDM entry rather than the
-    /// SPDIF 3 L channel that shares the id.</summary>
+    /// <see cref="ActiveOutputs"/>, so an output the board lacks resolves to nothing.</summary>
     private Channel? ChannelForAppId(int appId)
     {
         if (appId < 0) return null;

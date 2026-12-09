@@ -10,14 +10,20 @@ namespace DSPiConsole.Core.Rta;
 /// </summary>
 public static class RtaWire
 {
-    public const byte SetConfig = 0x08;
-    public const byte GetConfig = 0x09;
-    public const byte GetCaps = 0x0A;
-    public const byte GetBands = 0x0B;
-    public const byte GetBins = 0x0C;
-    public const byte GetStatus = 0x0D;
-    public const byte Control = 0x0E;
-    public const byte GetBandsAll = 0x0F;
+    // The analyser's commands on the MEAS page of the paged vendor protocol
+    // (firmware 1.1.7, commands.md 14), by 16-bit command ID: page << 8 | cmd.
+    public const ushort Config = 0x0920;
+    public const ushort Caps = 0x0921;
+    /// <summary>Band centre table chunk n (from 0): up to 32 u16 Hz values.</summary>
+    public const ushort BandCentres = 0x0922;
+    public const ushort Bands = 0x0923;
+    /// <summary>The bin frame from a byte offset, at most 256 bytes a read.</summary>
+    public const ushort Bins = 0x0924;
+    public const ushort Status = 0x0925;
+    public const ushort BandsAll = 0x0926;
+    public const ushort Start = 0x0928;
+    public const ushort Stop = 0x0929;
+    public const ushort ResetAverages = 0x092A;
 
     public const byte Version = 3;
     public const int ConfigSize = 12;
@@ -32,6 +38,8 @@ public static class RtaWire
     public const int OrderMin = 8;
     public const int OrderMax = 10;
     public const int CentresPerChunk = 32;
+    /// <summary>The most MEAS.RTA_BINS returns per request.</summary>
+    public const int BinsPerRead = 256;
 
     public const byte TapInput = 0;
     public const byte TapOutput = 1;
@@ -40,10 +48,6 @@ public static class RtaWire
     public const byte StateIdle = 0;
     public const byte StateCapturing = 1;
     public const byte StateTransforming = 2;
-
-    public const ushort CtlStop = 0;
-    public const ushort CtlStart = 1;
-    public const ushort CtlResetAvg = 2;
 
     public const byte LevelZeroDbfs = 243;
     public const double LevelStepDb = 0.5;

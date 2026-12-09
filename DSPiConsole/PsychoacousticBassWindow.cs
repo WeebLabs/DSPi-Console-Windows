@@ -87,8 +87,6 @@ public sealed class PsychoacousticBassWindow : Window
             mask.Items.Add(item);
         }
         MaskPreset("All outputs", AllOutputs);
-        // Harmonics on a channel that can play real bass are counterproductive.
-        MaskPreset("Exclude sub (recommended)", () => AllOutputs() & ~(1 << _vm.PdmOutputIndex));
         MaskPreset("None", () => 0);
         _maskPresets = MenuButton("Presets", mask);
 

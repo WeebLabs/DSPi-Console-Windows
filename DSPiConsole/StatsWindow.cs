@@ -34,7 +34,7 @@ public sealed class StatsWindow : Window
     private readonly StackPanel _right = new() { Spacing = 12, Padding = new Thickness(16) };
     private readonly StackPanel _starvation = new() { Spacing = 6 };
     private readonly StackPanel _bufferRows = new() { Spacing = 6 };
-    private readonly Ellipse _streamingDot = Dot(Gray), _pdmDot = Dot(Gray), _footerDot = Dot(Gray);
+    private readonly Ellipse _streamingDot = Dot(Gray), _footerDot = Dot(Gray);
     private readonly TextBlock _footerText = new() { FontSize = 10 };
     private readonly List<BufferRow> _rows = new();
     private readonly Dictionary<Color, SolidColorBrush> _brushes = new();
@@ -225,10 +225,6 @@ public sealed class StatsWindow : Window
             _left.Children.Add(Rule());
             _left.Children.Add(RingHealthSection(health));
         }
-        _left.Children.Add(Rule());
-        _left.Children.Add(Section("PDM (SUBWOOFER)",
-            Counter("Ring Buffer", "Core 0 → Core 1", _vm.PdmRingOverruns, _vm.PdmRingUnderruns),
-            Counter("DMA Buffer", "Core 1 → PIO", _vm.PdmDmaOverruns, _vm.PdmDmaUnderruns)));
 
         RefreshStarvation();
         if (_middle.Children.Count == 0)
@@ -239,7 +235,6 @@ public sealed class StatsWindow : Window
             reset.Click += (_, _) => _vm.ResetWatermarks();
             var flags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
             flags.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _streamingDot, new TextBlock { Text = "Audio Streaming", FontSize = 10, Foreground = _secondary } } });
-            flags.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _pdmDot, new TextBlock { Text = "PDM Active", FontSize = 10, Foreground = _secondary } } });
             var buffers = new StackPanel { Spacing = 12 };
             buffers.Children.Add(TitleRow(SectionLabel("BUFFER FILL LEVELS"), reset));
             buffers.Children.Add(flags);
@@ -452,9 +447,8 @@ public sealed class StatsWindow : Window
     {
         var b = _vm.Buffers;
         _streamingDot.Fill = Brush(b.IsAudioStreaming ? Green : Gray);
-        _pdmDot.Fill = Brush(b.IsPdmActive ? Green : Gray);
 
-        string layout = $"{b.NumSpdif}|{b.IsPdmActive}|{string.Join(",", Enumerable.Range(0, 4).Select(i => _main.GetOutputSlotType(i)))}";
+        string layout = $"{b.NumSpdif}|{string.Join(",", Enumerable.Range(0, 4).Select(i => _main.GetOutputSlotType(i)))}";
         if (layout != _bufferLayout)
         {
             _bufferLayout = layout;
@@ -469,14 +463,6 @@ public sealed class StatsWindow : Window
                 string kind = _main.GetOutputSlotType(i) == OutputSlotType.I2S ? "I2S" : "SPDIF";
                 AddRow($"Out {i * 2 + 1}/{i * 2 + 2} ({kind})", OutputColor(i * 2), false, slot,
                     p => (p.Spdif[slot].PreciseFillPct, p.Spdif[slot].ConsumerMinFillPct, p.Spdif[slot].ConsumerMaxFillPct), SpdifThreshold);
-            }
-            if (b.IsPdmActive)
-            {
-                var pdm = Channel.Pdm.Color;
-                AddRow("PDM DMA", pdm, false, BufferFillHistory.PdmDmaSeries,
-                    p => ((double)p.Pdm.DmaFillPct, p.Pdm.DmaMinFillPct, p.Pdm.DmaMaxFillPct), PdmDmaThreshold);
-                AddRow("PDM Ring", pdm, true, BufferFillHistory.PdmRingSeries,
-                    p => ((double)p.Pdm.RingFillPct, p.Pdm.RingMinFillPct, p.Pdm.RingMaxFillPct), PdmRingThreshold);
             }
         }
         foreach (var row in _rows)
@@ -529,6 +515,4 @@ public sealed class StatsWindow : Window
     private Color SpdifThreshold(double v) => HealthColor(_vm.RingHealth is { } h
         ? BufferFillThresholds.RingTarget(v, h.TargetFrames, h.BatchFrames)
         : BufferFillThresholds.Spdif(v));
-    private static Color PdmDmaThreshold(double v) => HealthColor(BufferFillThresholds.PdmDma(v));
-    private static Color PdmRingThreshold(double v) => HealthColor(BufferFillThresholds.PdmRing(v));
 }

@@ -346,20 +346,19 @@ public static class FilterFileService
             case "USB R": return (int)Channel.AllInputs[1].Id;
             case "OUT L": return outputs.Count > 0 ? (int)outputs[0].Id : null;
             case "OUT R": return outputs.Count > 1 ? (int)outputs[1].Id : null;
-            case "SUB":
-                var pdm = outputs.FirstOrDefault(o => o.Name.Equals("PDM", StringComparison.OrdinalIgnoreCase));
-                return pdm != null ? (int)pdm.Id : null;
+            // The PDM sub, gone in firmware 1.1.7.
+            case "SUB": return null;
         }
 
-        // The device's outputs first: on RP2040 "PDM" is channel 6, not 10.
+        // The device's outputs first.
         foreach (var ch in outputs)
             if (ch.Name.Equals(header, StringComparison.OrdinalIgnoreCase))
                 return (int)ch.Id;
         foreach (var ch in Channel.All)
         {
             if (!ch.Name.Equals(header, StringComparison.OrdinalIgnoreCase)) continue;
-            // An output this board lacks whose id another of its outputs uses
-            // (RP2350's SPDIF 3 L is RP2040's PDM, both 6): not that output.
+            // An output this board lacks whose id another of its outputs uses:
+            // not that output.
             if (ch.IsOutput && outputs.Any(o => o.Id == ch.Id)) return null;
             return (int)ch.Id;
         }

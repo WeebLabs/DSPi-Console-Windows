@@ -214,20 +214,18 @@ public class LinkFixtureTests
         Assert.Equal(FirmwareVersion.Parse(expect["fw"]!.GetValue<string>())!.Value with { Beta = expect["fw_beta"]!.GetValue<int>() }, version);
     }
 
+    /// <summary>The shared capture is still firmware 1.1.6's V32 blob, which
+    /// this console no longer reads: only V38 is accepted. A V38 capture
+    /// replaces it with DSPi Link 1.3 (P5 of the 1.1.7 port).</summary>
     [Fact]
-    public void TheBulkCaptureParses()
+    public void TheBulkCaptureIsTheOldFormatAndIsRefused()
     {
         var expect = Capture["bulk"]!;
         var bulk = File.ReadAllBytes(Path.Combine(Dir("device"), "bulk_v32.bin"));
         Assert.Equal(expect["size"]!.GetValue<int>(), bulk.Length);
-        var p = BulkParamsParser.Parse(bulk);
-        Assert.NotNull(p);
-        Assert.Equal(expect["wire_version"]!.GetValue<int>(), p!.FormatVersion);
-        Assert.Equal(expect["num_channels"]!.GetValue<int>(), p.NumChannels);
-        Assert.Equal(expect["num_output_channels"]!.GetValue<int>(), p.NumOutputChannels);
-        Assert.Equal(expect["num_input_channels"]!.GetValue<int>(), p.NumInputChannels);
-        Assert.Equal(expect["master_volume_db"]!.GetValue<double>(), p.MasterVolumeDb, 3);
-        Assert.Equal(expect["global_preamp_db"]!.GetValue<double>(), p.PreampGainDb, 3);
+        Assert.Equal(expect["wire_version"]!.GetValue<int>(), bulk[0]);
+        Assert.Equal(32, bulk[0]);
+        Assert.Null(BulkParamsParser.Parse(bulk));
     }
 
     [Fact]

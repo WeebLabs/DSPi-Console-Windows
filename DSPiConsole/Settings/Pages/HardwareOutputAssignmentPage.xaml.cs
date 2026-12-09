@@ -14,7 +14,7 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Hardware › Output Assignment — per-output Type (S/PDIF / I²S / PDM)
+/// Hardware › Output Assignment — per-output Type (S/PDIF / I²S)
 /// and GPIO pin, plus a "Reset to defaults" button.
 ///
 /// <para>
@@ -213,12 +213,9 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
                 byte currentPin = Vm.GetOutputPinValue(output.Id);
                 UpdateBadgeVisibility(badge, currentPin, output.DefaultPin);
 
-                // Type (S/PDIF / I²S, or PDM-locked)
-                if (output.SlotIndex >= 0)
-                {
-                    var t = Vm.GetOutputSlotType(output.SlotIndex);
-                    typePicker.SelectedIndex = t == OutputSlotType.I2S ? 1 : 0;
-                }
+                // Type (S/PDIF / I²S)
+                var t = Vm.GetOutputSlotType(output.SlotIndex);
+                typePicker.SelectedIndex = t == OutputSlotType.I2S ? 1 : 0;
             }
         }
         finally { _suppress = false; }
@@ -306,20 +303,11 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        if (output.SlotIndex >= 0)
-        {
-            typePicker.Items.Add(new ComboBoxItem { Content = "S/PDIF", Tag = OutputSlotType.Spdif });
-            typePicker.Items.Add(new ComboBoxItem { Content = "I²S",    Tag = OutputSlotType.I2S });
-            typePicker.SelectedIndex = 0;
-            typePicker.Tag = output;
-            typePicker.SelectionChanged += OnOutputTypeChanged;
-        }
-        else
-        {
-            typePicker.Items.Add(new ComboBoxItem { Content = "PDM" });
-            typePicker.SelectedIndex = 0;
-            typePicker.IsEnabled = false;
-        }
+        typePicker.Items.Add(new ComboBoxItem { Content = "S/PDIF", Tag = OutputSlotType.Spdif });
+        typePicker.Items.Add(new ComboBoxItem { Content = "I²S",    Tag = OutputSlotType.I2S });
+        typePicker.SelectedIndex = 0;
+        typePicker.Tag = output;
+        typePicker.SelectionChanged += OnOutputTypeChanged;
         Grid.SetColumn(typePicker, 0);
         controls.Children.Add(typePicker);
 
@@ -413,31 +401,6 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             return;
         }
 
-        // PDM has the special auto-cycle (disable, set pin, re-enable).
-        // Firmware refuses to move the PDM pin while the PDM output
-        // is enabled. Mirrors the legacy dialog's branch for
-        // output.SlotIndex < 0.
-        if (status == PinConfigResult.OutputActive && output.SlotIndex < 0)
-        {
-            var cycleStatus = await Task.Run(() =>
-            {
-                int pdmMatrixIndex = Vm.ActiveOutputs.Count - 1;
-                Vm.Device.SetOutputEnable(pdmMatrixIndex, false);
-                var r = Vm.SetOutputPinValue(output.Id, newPin);
-                Vm.Device.SetOutputEnable(pdmMatrixIndex, true);
-                return r;
-            });
-
-            if (cycleStatus == PinConfigResult.Success)
-            {
-                UpdateRowBadge(output, newPin);
-                HardwarePins.RaisePinAssignmentsChanged();
-                RefreshAllConflicts();
-                ShowStatus($"{output.Name} → GPIO {newPin}", isError: false);
-                return;
-            }
-            status = cycleStatus;
-        }
 
         RevertGpioCombo(output);
         if (status == PinConfigResult.PinInUse && Vm != null)
@@ -565,22 +528,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             byte currentPin = Vm.GetOutputPinValue(output.Id);
             if (currentPin == defaultPin) continue;
 
-            byte status;
-            if (output.SlotIndex < 0) // PDM auto-cycle
-            {
-                status = await Task.Run(() =>
-                {
-                    int pdmMatrixIndex = Vm.ActiveOutputs.Count - 1;
-                    Vm.Device.SetOutputEnable(pdmMatrixIndex, false);
-                    var r = Vm.SetOutputPinValue(output.Id, defaultPin);
-                    Vm.Device.SetOutputEnable(pdmMatrixIndex, true);
-                    return r;
-                });
-            }
-            else
-            {
-                status = await Task.Run(() => Vm.SetOutputPinValue(output.Id, defaultPin));
-            }
+            byte status = await Task.Run(() => Vm.SetOutputPinValue(output.Id, defaultPin));
 
             if (status == PinConfigResult.Success)
             {
@@ -608,11 +556,8 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
 
         // Re-sync UI: type combos back to S/PDIF.
         _suppress = true;
-        foreach (var (output, typePicker, _, _) in _rows)
-        {
-            if (output.SlotIndex >= 0)
-                typePicker.SelectedIndex = 0;
-        }
+        foreach (var (_, typePicker, _, _) in _rows)
+            typePicker.SelectedIndex = 0;
         _suppress = false;
 
         HardwarePins.RaisePinAssignmentsChanged();
