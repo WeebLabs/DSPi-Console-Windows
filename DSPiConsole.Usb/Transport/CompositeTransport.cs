@@ -385,6 +385,7 @@ public sealed class CompositeTransport : IDspTransport
     public string? ErrorMessage => Active.ErrorMessage;
     public DSPiDeviceInfo? SelectedDevice => Active.SelectedDevice;
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get { lock (_lock) return _devices; } }
+    public DSPiConsole.Usb.Protocol.VendorProtocolState Protocol => Active.Protocol;
 
     /// <summary>
     /// The hubs a listed device can be reached through, one entry each, when

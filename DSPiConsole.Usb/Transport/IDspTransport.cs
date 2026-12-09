@@ -1,4 +1,5 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -48,6 +49,14 @@ public interface IDspTransport : IDisposable
     void SelectDevice(DSPiDeviceInfo device);
     void Reconnect();
     void Disconnect();
+
+    /// <summary>Which vendor protocol the selected board speaks. A paged
+    /// request (page byte non-zero) may be sent only while this is
+    /// <see cref="VendorProtocolState.Paged"/>: firmware 1.1.6 ignores the
+    /// page and would run an unrelated opcode. A transport that cannot tell
+    /// (no probe of its own yet) reports Unknown, and paged requests are not
+    /// sent through it.</summary>
+    VendorProtocolState Protocol => VendorProtocolState.Unknown;
 
     /// <summary>A vendor SET (host to device).</summary>
     LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data);

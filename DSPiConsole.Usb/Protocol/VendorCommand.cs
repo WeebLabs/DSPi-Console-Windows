@@ -17,7 +17,7 @@ public readonly record struct VendorCommand(ushort Id)
     public byte Number => (byte)Id;
 
     /// <summary>The USB wIndex for this command on the vendor interface.</summary>
-    public ushort WIndex(byte vendorInterface) => (ushort)((Page << 8) | vendorInterface);
+    public ushort WIndex(ushort vendorInterface) => (ushort)((Page << 8) | (vendorInterface & 0xFF));
 
     /// <summary><c>PAGE.NAME</c> when the registry knows the command, else the hex ID.</summary>
     public override string ToString() =>

@@ -1,6 +1,7 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Link.Hub;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -66,7 +67,11 @@ public sealed class UsbHubDevice : IHubDevice
         if (!IsConnected) return new LinkCmdResponse(request.Tag, LinkStatus.NoDevice);
         ushort index = LocalIndex(request.WIndex);
 
-        if (request.BRequest == VendorCommands.GetAllParams && request.Direction == LinkDirection.Get)
+        // The old bulk session lives on page 0 only (1.1.6's 0xA0-0xA3); on a
+        // paged board 0xA0 and 0xA1 are other commands (FX.UPMIX_ACTIVE_COUNTS,
+        // FX.UPMIX_BACK_OFFSET on page 8) and go through like any request.
+        bool legacyBulk = (request.WIndex >> 8) == 0;
+        if (legacyBulk && request.BRequest == VendorCommands.GetAllParams && request.Direction == LinkDirection.Get)
         {
             var blob = _usb.ReadBulkParams();
             if (blob == null) return new LinkCmdResponse(request.Tag, IsConnected ? LinkStatus.Error : LinkStatus.NoDevice);
@@ -74,7 +79,7 @@ public sealed class UsbHubDevice : IHubDevice
             if (blob.Length > request.WLength) Array.Resize(ref blob, request.WLength);
             return new LinkCmdResponse(request.Tag, LinkStatus.Ok, blob);
         }
-        if (request.BRequest == VendorCommands.SetAllParams && request.Direction == LinkDirection.Set)
+        if (legacyBulk && request.BRequest == VendorCommands.SetAllParams && request.Direction == LinkDirection.Set)
             return new LinkCmdResponse(request.Tag, WriteChunked(index, request.Payload));
 
         if (request.Direction == LinkDirection.Get)
@@ -104,21 +109,26 @@ public sealed class UsbHubDevice : IHubDevice
         });
     }
 
-    /// <summary>Reads the open board's identity for the registry:
-    /// REQ_GET_PLATFORM (7 bytes) and the board name. Null when the board
-    /// doesn't answer yet (still booting); the caller probes again.</summary>
+    /// <summary>Reads the open board's identity for the registry: the
+    /// platform reply (7 bytes) and the board name. A paged board (1.1.7)
+    /// answers SYS.PLATFORM and SYS.DEVICE_NAME; a legacy one only the old
+    /// GET_PLATFORM, which the USB gate lets through (no name). Null when
+    /// the board doesn't answer yet (still booting); the caller probes again.</summary>
     public static HubDeviceInfo? ReadInfo(IDspTransport usb, string serial)
     {
-        if (usb.ControlIn(VendorCommands.GetPlatform, 0, VendorInterface, 7, out var p) != LinkStatus.Ok
-            || FirmwareVersion.FromPlatformReply(p) is not { } reply)
+        bool paged = usb.Protocol == VendorProtocolState.Paged;
+        var platformStatus = paged
+            ? usb.ControlIn(VC.SYS.PLATFORM.Number, 0, VC.SYS.PLATFORM.WIndex(VendorInterface), 7, out var p)
+            : usb.ControlIn(VendorGate.LegacyGetPlatform, 0, VendorInterface, VendorGate.LegacyPlatformLength, out p);
+        if (platformStatus != LinkStatus.Ok || FirmwareVersion.FromPlatformReply(p) is not { } reply)
             return null;
         var v = reply.Version;
-        // A STALL or a short reply (older firmware) means no board name; one
-        // retry, so a transient miss doesn't treat a capable board as old.
+        // A legacy board gets nothing past its platform; one retry for the
+        // name, so a transient miss doesn't leave a named board unnamed.
         string? boardName = null;
-        for (int attempt = 0; attempt < 2 && boardName == null; attempt++)
+        for (int attempt = 0; paged && attempt < 2 && boardName == null; attempt++)
         {
-            if (usb.ControlIn(VendorCommands.GetDeviceName, 0, VendorInterface, DeviceNameText.FieldLength, out var n) == LinkStatus.Ok
+            if (usb.ControlIn(VC.SYS.DEVICE_NAME.Number, 0, VC.SYS.DEVICE_NAME.WIndex(VendorInterface), DeviceNameText.FieldLength, out var n) == LinkStatus.Ok
                 && n.Length == DeviceNameText.FieldLength)
                 boardName = DeviceNameText.Decode(n);
         }

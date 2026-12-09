@@ -67,6 +67,7 @@ public sealed class HubLocalTransport : IDspTransport
     public string? ErrorMessage => _usb.ErrorMessage;
     public DSPiDeviceInfo? SelectedDevice => _usb.SelectedDevice;
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices => _usb.AvailableDevices;
+    public DSPiConsole.Usb.Protocol.VendorProtocolState Protocol => _usb.Protocol;
 
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;

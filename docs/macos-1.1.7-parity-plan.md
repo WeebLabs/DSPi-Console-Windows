@@ -194,6 +194,7 @@ Mac a9e9882 and e0e2259. Firmware client guide section 6 and `legacy_map.json`.
 - **Gates:** the 15+ `FormatVersion` and probe-by-STALL gates in `MainViewModel.cs` move to `PAGE_COMMANDS`, and the legacy per-command fetch fallback is deleted.
 - **ADAT output GPIO 0** (Mac dcd911d): only 0xFF means default. Update `DspDevice.SetAdatPin`, `HardwareAdatPage.xaml.cs:301/344` and `PresetFileService.cs:1028`.
 - **S/PDIF status:** measured rate and VCXO trim move from old status indices 32/33 to `INPUT.STATUS` bytes 4 and 8.
+- **Keep paged GETs off the UI thread** (P1 audit). `DspDevice.Get` retries a timed-out read 3 times at 150 ms. Through the hub router each try can take its 2 s timeout, about 8.5 s in all. Call sites that run on the UI thread today must move to a background task, or pass fewer retries.
 
 **Checks**
 - Update `Firmware116Tests` and the other decoder tests to the new layouts. Add golden V38 blob tests from the firmware's golden capture (phase 0 of its overhaul).

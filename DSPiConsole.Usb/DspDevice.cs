@@ -899,6 +899,8 @@ public partial class DspDevice : ObservableObject, IDisposable
     // (set quietly), IsConnected, the cleared error, then DeviceConnected.
     private void OnTransportConnected(object? sender, DSPiDeviceInfo device)
     {
+        // What a paged board implements, before anyone asks it anything.
+        LoadCommands();
         _selectedDeviceInfo = device;
         IsConnected = true;
         ErrorMessage = _transport.ErrorMessage;

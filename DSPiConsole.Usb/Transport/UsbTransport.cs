@@ -1,4 +1,6 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Core.Models;
+using DSPiConsole.Usb.Protocol;
 using LibUsbDotNet;
 using LibUsbDotNet.LibUsb;
 using LibUsbDotNet.Main;
@@ -12,6 +14,14 @@ namespace DSPiConsole.Usb.Transport;
 /// out of <see cref="DspDevice"/> unchanged in behaviour; the only host on
 /// this link is us, so every host-sourced notification is attributed to our
 /// own session.
+///
+/// Firmware 1.1.7's paged protocol (client guide section 2): every open board
+/// is probed with SYS.PROTOCOL_INFO before anything else, and every transfer
+/// passes <see cref="VendorGate"/>, here at the lowest layer so the hub's
+/// router and every caller above it are covered. A 1.1.6 board gets only its
+/// old GET_PLATFORM and ENTER_BOOTLOADER. A refused (STALLed) request on a
+/// paged board is explained by SYS.LAST_RESULT, and its result code becomes
+/// the status (spec 1.3 9.1).
 /// </summary>
 public sealed class UsbTransport : IDspTransport
 {
@@ -47,6 +57,11 @@ public sealed class UsbTransport : IDspTransport
     private string? _errorMessage;
     private ulong _generation;
 
+    // What the probe found for the open board; reset when it closes.
+    private VendorProtocolState _protocol = VendorProtocolState.Unknown;
+    private VendorProtocolInfo? _protocolInfo;
+    private byte[]? _legacyPlatformReply;
+
     // Notification endpoint state (bulk IN EP 0x83, V7+ firmware).
     private UsbEndpointReader? _notifyReader;
     private Thread? _notifyThread;
@@ -68,6 +83,12 @@ public sealed class UsbTransport : IDspTransport
     public string? ErrorMessage => _errorMessage;
     public DSPiDeviceInfo? SelectedDevice => _selectedDeviceInfo;
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices => _availableDevices;
+
+    public VendorProtocolState Protocol => _protocol;
+    /// <summary>The probe's reply, for a paged (or too new) board.</summary>
+    public VendorProtocolInfo? ProtocolInfo => _protocolInfo;
+    /// <summary>A legacy board's 7-byte GET_PLATFORM reply, its version.</summary>
+    public byte[]? LegacyPlatformReply => _legacyPlatformReply;
 
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;
@@ -92,29 +113,73 @@ public sealed class UsbTransport : IDspTransport
     public void Stop() => _pollTimer.Stop();
 
     /// <summary>
-    /// Read the serial number from a temporarily opened USB device using the
-    /// vendor GET_SERIAL control request. The device must already be open and
-    /// have its interface claimed.
+    /// The serial number from the USB iSerialNumber string descriptor of a
+    /// temporarily opened device. It needs no vendor request, so it is the
+    /// same on every firmware generation: the vendor GET_SERIAL this used to
+    /// send is refused by 1.1.7, which left such a board out of the list.
+    /// The string is the one SYS.SERIAL returns.
     /// </summary>
     private static string? ReadSerialFromDevice(IUsbDevice tempDevice)
     {
-        var setupPacket = new UsbSetupPacket(RequestTypeIn, VendorCommands.GetSerial, 0, VendorInterfaceNumber, 16);
-        var buffer = new byte[16];
-        int transferred;
         try
         {
-            transferred = tempDevice.ControlTransfer(setupPacket, buffer, 0, buffer.Length);
+            var serial = tempDevice.Info?.SerialNumber?.Trim('\0', ' ');
+            return string.IsNullOrEmpty(serial) ? null : serial;
         }
         catch
         {
-            // Hot-plug races and brief WinUSB stalls can throw here during
-            // enumeration / open-by-serial. Treat them as "no serial" so the
-            // poll loop just skips this device and retries on the next tick.
+            // Hot-plug races can throw here during enumeration / open-by-serial.
+            // Treat them as "no serial" so the poll loop just skips this device
+            // and retries on the next tick.
             return null;
         }
-        if (transferred > 0)
-            return System.Text.Encoding.ASCII.GetString(buffer, 0, transferred).TrimEnd('\0');
-        return null;
+    }
+
+    /// <summary>One IN transfer on <paramref name="dev"/>, outside the gate:
+    /// for the probe and the STALL explanation only.</summary>
+    private static Error RawIn(IUsbDevice dev, byte request, ushort value, ushort index, int length, out byte[] data)
+    {
+        data = Array.Empty<byte>();
+        var setup = new UsbSetupPacket(RequestTypeIn, request, value, index, length);
+        var buffer = new byte[length];
+        try
+        {
+            int n = dev.ControlTransfer(setup, buffer, 0, length);
+            if (n < 0) return (Error)n;
+            Array.Resize(ref buffer, n);
+            data = buffer;
+            return Error.Success;
+        }
+        catch (UsbException ex) { return ex.ErrorCode; }
+        catch { return Error.Other; }
+    }
+
+    /// <summary>
+    /// The probe (client guide section 2): SYS.PROTOCOL_INFO first. A "DSPi"
+    /// reply is the paged protocol. A STALL followed by a valid answer to the
+    /// old GET_PLATFORM is 1.1.6 or older. Anything else (a timeout, a STALL
+    /// with no platform answer, a reply without the magic) is Unknown, and the
+    /// caller tries again later rather than guessing.
+    /// </summary>
+    private static (VendorProtocolState State, VendorProtocolInfo? Info, byte[]? LegacyPlatform) Probe(IUsbDevice dev)
+    {
+        var probe = VC.SYS.PROTOCOL_INFO;
+        var err = RawIn(dev, probe.Number, 0, probe.WIndex(VendorInterfaceNumber), VendorProtocolInfo.Length, out var reply);
+        if (err == Error.Success)
+        {
+            if (VendorProtocolInfo.TryParse(reply) is { } info)
+                return (info.IsSupported ? VendorProtocolState.Paged : VendorProtocolState.Unsupported, info, null);
+            return (VendorProtocolState.Unknown, null, null);
+        }
+        if (err != Error.Pipe) return (VendorProtocolState.Unknown, null, null);
+
+        // Any answer to the old GET_PLATFORM, even a short one from very old
+        // firmware: such a board still connects, so it can be put into its
+        // bootloader and updated. A paged board STALLs it (page 0).
+        err = RawIn(dev, VendorGate.LegacyGetPlatform, 0, VendorInterfaceNumber, VendorGate.LegacyPlatformLength, out var platform);
+        if (err == Error.Success && platform.Length > 0)
+            return (VendorProtocolState.Legacy, null, platform);
+        return (VendorProtocolState.Unknown, null, null);
     }
 
     /// <summary>
@@ -322,13 +387,31 @@ public sealed class UsbTransport : IDspTransport
     /// view model's 60 ms poll provides those, but it stops polling when it
     /// decides the device isn't answering, and then a stale handle (a quick
     /// reseat, a resume that cut USB power) would be kept forever. So when
-    /// nothing has used the link for a while, read the serial once: a failure
-    /// counts toward <see cref="_deviceLost"/> like any other.
+    /// nothing has used the link for a while, send one harmless read: a failure
+    /// counts toward <see cref="_deviceLost"/> like any other. The probe for a
+    /// paged board, the old GET_PLATFORM for a legacy one (the only reads the
+    /// gate lets through to it).
     /// </summary>
     private void ProbeIfIdle()
     {
         if (Environment.TickCount64 - Interlocked.Read(ref _lastTransferTicks) < IdleProbeAfter.TotalMilliseconds) return;
-        ControlIn(VendorCommands.GetSerial, 0, VendorInterfaceNumber, 16, out _);
+        if (_protocol == VendorProtocolState.Unsupported)
+        {
+            // The gate sends it nothing, but it does answer the probe.
+            lock (_lock)
+            {
+                if (_device == null) return;
+                Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
+                var probe = VC.SYS.PROTOCOL_INFO;
+                var err = RawIn(_device, probe.Number, 0, probe.WIndex(VendorInterfaceNumber), VendorProtocolInfo.Length, out _);
+                if (err == Error.Success) _consecutiveIoErrors = 0;
+                else NoteTransferError(err);
+            }
+        }
+        else if (_protocol == VendorProtocolState.Paged)
+            ControlIn(VC.SYS.PROTOCOL_INFO.Number, 0, VC.SYS.PROTOCOL_INFO.WIndex(VendorInterfaceNumber), VendorProtocolInfo.Length, out _);
+        else if (_protocol == VendorProtocolState.Legacy)
+            ControlIn(VendorGate.LegacyGetPlatform, 0, VendorInterfaceNumber, VendorGate.LegacyPlatformLength, out _);
     }
 
     /// <summary>
@@ -419,6 +502,21 @@ public sealed class UsbTransport : IDspTransport
                     return;
                 }
 
+                // Nothing else may reach the board until the probe has said
+                // which protocol it speaks. No answer yet (still booting, a
+                // transient STALL): close it and let the next scan try again.
+                var (protocol, protocolInfo, legacyPlatform) = Probe(opened);
+                if (protocol == VendorProtocolState.Unknown)
+                {
+                    try { opened.ReleaseInterface(VendorInterfaceNumber); } catch { }
+                    try { opened.Close(); } catch { }
+                    SetError("The DSPi is not answering");
+                    return;
+                }
+
+                _protocol = protocol;
+                _protocolInfo = protocolInfo;
+                _legacyPlatformReply = legacyPlatform;
                 _device = opened;
                 _interfaceClaimed = openedClaimed;
                 _openBusNumber = openedKey.bus;
@@ -450,8 +548,16 @@ public sealed class UsbTransport : IDspTransport
                 _openBusNumber = 0;
                 _openAddress = 0;
                 _openDeviceSerial = null;
+                ResetProtocol();
             }
         }
+    }
+
+    private void ResetProtocol()
+    {
+        _protocol = VendorProtocolState.Unknown;
+        _protocolInfo = null;
+        _legacyPlatformReply = null;
     }
 
     /// <summary>
@@ -498,6 +604,7 @@ public sealed class UsbTransport : IDspTransport
         _openBusNumber = 0;
         _openAddress = 0;
         _openDeviceSerial = null;
+        ResetProtocol();
 
         _isConnected = false;
 
@@ -532,6 +639,7 @@ public sealed class UsbTransport : IDspTransport
         lock (_lock)
         {
             if (_device == null) return LinkStatus.NoDevice;
+            if (VendorGate.Refusal(_protocol, isGet: false, request, index) is { } refused) return refused;
             Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
 
             var buffer = data.ToArray();
@@ -540,13 +648,13 @@ public sealed class UsbTransport : IDspTransport
             try
             {
                 int transferred = _device.ControlTransfer(setupPacket, buffer, 0, buffer.Length);
-                if (transferred < 0) return Fail((Error)transferred);
+                if (transferred < 0) return Fail((Error)transferred, request, value, index, isGet: false);
                 _consecutiveIoErrors = 0;
                 return LinkStatus.Ok;
             }
             catch (UsbException ex)
             {
-                return Fail(ex.ErrorCode);
+                return Fail(ex.ErrorCode, request, value, index, isGet: false);
             }
             catch
             {
@@ -565,6 +673,7 @@ public sealed class UsbTransport : IDspTransport
         lock (_lock)
         {
             if (_device == null) return LinkStatus.NoDevice;
+            if (VendorGate.Refusal(_protocol, isGet: true, request, index) is { } refused) return refused;
             Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
 
             var setupPacket = new UsbSetupPacket(RequestTypeIn, request, value, index, length);
@@ -576,14 +685,14 @@ public sealed class UsbTransport : IDspTransport
             }
             catch (UsbException ex)
             {
-                return Fail(ex.ErrorCode);
+                return Fail(ex.ErrorCode, request, value, index, isGet: true);
             }
             catch
             {
                 // See ControlOut for the rationale.
                 return LinkStatus.Error;
             }
-            if (transferred < 0) return Fail((Error)transferred);
+            if (transferred < 0) return Fail((Error)transferred, request, value, index, isGet: true);
             _consecutiveIoErrors = 0;
 
             if (transferred < length) Array.Resize(ref buffer, transferred);
@@ -593,16 +702,30 @@ public sealed class UsbTransport : IDspTransport
     }
 
     /// <summary>Notes the error and maps it onto the Link status table (spec
-    /// 9.1): a stall is ERROR, a timeout TIMEOUT, a vanished device NO_DEVICE.</summary>
-    private LinkStatus Fail(Error err)
+    /// 9.1): a timeout is TIMEOUT, a vanished device NO_DEVICE. A STALL on a
+    /// paged board is a refusal: its reason is read from SYS.LAST_RESULT
+    /// straight away, under the transfer lock, and becomes the status when
+    /// the record names this request (else ERROR, an unexplained STALL).
+    /// Called with <see cref="_lock"/> held.</summary>
+    private LinkStatus Fail(Error err, byte request, ushort value, ushort index, bool isGet)
     {
         NoteTransferError(err);
+        if (err == Error.Pipe && _protocol == VendorProtocolState.Paged && _device != null)
+            return ExplainStall(_device, request, value, index, isGet);
         return err switch
         {
             Error.Timeout => LinkStatus.Timeout,
             Error.NoDevice or Error.NotFound => LinkStatus.NoDevice,
             _ => LinkStatus.Error,
         };
+    }
+
+    private static LinkStatus ExplainStall(IUsbDevice dev, byte request, ushort value, ushort index, bool isGet)
+    {
+        var last = VC.SYS.LAST_RESULT;
+        var err = RawIn(dev, last.Number, 0, last.WIndex(VendorInterfaceNumber), VendorLastResult.Length, out var reply);
+        var record = err == Error.Success ? VendorLastResult.TryParse(reply) : null;
+        return VendorGate.Explain(record, request, index, isGet, value);
     }
 
     /// <summary>The transfer lock is reentrant, so the body's own transfers
