@@ -337,11 +337,11 @@ public sealed class LinkHub : IDisposable
         completion(Registry.Rename(handle, name) == DeviceRenameOutcome.Renamed ? LinkStatus.Ok : LinkStatus.NoDevice);
     }
 
-    /// <summary>REQ_SET_DEVICE_NAME through the router, as a session or as
-    /// the hub itself (null) for adoption.</summary>
+    /// <summary>SYS.DEVICE_NAME through the router, as a session or as the
+    /// hub itself (null) for adoption (spec 7.4).</summary>
     private void WriteBoardName(string ascii, ushort? sessionId, Action<LinkStatus> completion)
     {
-        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Set, SetDeviceName, 0, 2,
+        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Set, unchecked((byte)DeviceName), 0, (ushort)((DeviceName & 0xFF00) | 2),
             payload: Models.DeviceNameText.Encode(ascii));
         if (sessionId is { } id)
         {
@@ -356,7 +356,8 @@ public sealed class LinkHub : IDisposable
         router.Submit(request, InternalSession, r => completion(r.Response.Status));
     }
 
-    private const byte SetDeviceName = 0x56;
+    /// <summary>SYS.DEVICE_NAME (0x0124): command 0x24 on page 1.</summary>
+    private const ushort DeviceName = 0x0124;
     /// <summary>STORE.ALL_PARAMS (0x0240): command 0x40 on page 2.</summary>
     private const ushort AllParams = 0x0240;
 
@@ -398,7 +399,48 @@ public sealed class LinkHub : IDisposable
         }, TaskScheduler.Default);
     }
 
+    /// <summary>The attached device's counters for <c>hub.stats</c> (spec 7.9).</summary>
+    public IReadOnlyList<LinkHubDeviceStats> DeviceStats()
+    {
+        if (CurrentRouter is not { } router) return Array.Empty<LinkHubDeviceStats>();
+        var (cmds, errors, rtt) = router.Stats;
+        return new[] { new LinkHubDeviceStats(router.Handle, (int)Math.Min(cmds, int.MaxValue), (int)Math.Min(errors, int.MaxValue), Math.Round(rtt, 1), 0) };
+    }
+
     public DeviceSnapshot? CurrentSnapshot() => _snapshot.Snapshot();
+
+    /// <summary>
+    /// <c>device.snapshot</c> (spec 7.5): the cached copy, or, while the cache
+    /// is cold, one bulk read through the router as the asking session (it
+    /// takes its turn, honours locks and the session's role), which also fills
+    /// the cache. A failure answers with the read's status.
+    /// </summary>
+    public void Snapshot(byte handle, ushort sessionId, Action<DeviceSnapshot?, LinkStatus> completion)
+    {
+        if (!IsDeviceAttached || handle != CurrentHandle)
+        {
+            completion(null, LinkStatus.NoDevice);
+            return;
+        }
+        if (_snapshot.Snapshot() is { } cached)
+        {
+            completion(cached, LinkStatus.Ok);
+            return;
+        }
+        var started = _snapshot.BeginRead();
+        var request = new LinkCmdRequest(0, handle, LinkDirection.Get, unchecked((byte)AllParams), 0, (ushort)((AllParams & 0xFF00) | 2), ushort.MaxValue);
+        Submit(request, sessionId, response =>
+        {
+            if (response.Status != LinkStatus.Ok || response.Payload.Length == 0)
+            {
+                completion(null, response.Status == LinkStatus.Ok ? LinkStatus.Error : response.Status);
+                return;
+            }
+            _snapshot.SetBulk(response.Payload, started);
+            completion(_snapshot.Snapshot() ?? new DeviceSnapshot(response.Payload[0], response.Payload, null, DateTimeOffset.UtcNow, TimeSpan.Zero),
+                       LinkStatus.Ok);
+        });
+    }
 
     // ── Sessions ──
 
@@ -600,7 +642,7 @@ public sealed class LinkHub : IDisposable
     }
 
     private void DeliverPollError(ushort sessionId, int slot, byte handle, LinkStatus status) =>
-        Session(sessionId)?.OnPollError?.Invoke(new LinkPollError(handle, slot, LinkErrorCode.Busy, $"Poll failing ({status})"));
+        Session(sessionId)?.OnPollError?.Invoke(new LinkPollError(handle, slot, LinkStatusErrors.Code(status), $"Poll failing: {LinkStatusErrors.Message(status)}"));
 
     private void OnRegistryEvent(object? sender, DeviceRegistryEvent e)
     {

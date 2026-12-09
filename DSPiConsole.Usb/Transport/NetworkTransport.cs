@@ -393,10 +393,20 @@ public sealed class NetworkTransport : IDspTransport
                 _connected = now;
                 device = _selected;
             }
-            if (now && device != null) Connected?.Invoke(this, device);
-            else if (!now) Disconnected?.Invoke(this, EventArgs.Empty);
+            // Raised off the caller's thread, in order: this runs on the Link
+            // receive loop, and a Connected handler reads the board (its
+            // command set) through this transport, which waits for replies
+            // only that loop can deliver.
+            _connectionEvents = now && device != null
+                ? _connectionEvents.ContinueWith(_ => Connected?.Invoke(this, device), TaskScheduler.Default)
+                : !now ? _connectionEvents.ContinueWith(_ => Disconnected?.Invoke(this, EventArgs.Empty), TaskScheduler.Default)
+                : _connectionEvents;
         }
     }
+
+    /// <summary>The chain Connected and Disconnected are raised on (guarded by
+    /// <see cref="_connectedRaise"/>).</summary>
+    private Task _connectionEvents = Task.CompletedTask;
 
     private void SetError(string? message)
     {
@@ -447,6 +457,30 @@ public sealed class NetworkTransport : IDspTransport
     public ushort Session => _client.SessionId;
     public ulong Generation { get { lock (_lock) return _generation; } }
     public bool IsConnected { get { lock (_lock) return _connected; } }
+
+    /// <summary>
+    /// What the bound board speaks, from the hub's device object (spec 7.4):
+    /// paged only with <c>protocol.major</c> 1. No <c>protocol</c> is a legacy
+    /// board (the hub refuses it every command, so the app shows it needs a
+    /// firmware update), and another major one this build can't drive.
+    /// </summary>
+    public DSPiConsole.Usb.Protocol.VendorProtocolState Protocol
+    {
+        get
+        {
+            LinkDeviceInfo? info;
+            lock (_lock) info = _boundHandle is { } h ? _client.Devices.FirstOrDefault(d => d.Handle == h) : null;
+            return ProtocolOf(info);
+        }
+    }
+
+    internal static DSPiConsole.Usb.Protocol.VendorProtocolState ProtocolOf(LinkDeviceInfo? info) => info switch
+    {
+        null => DSPiConsole.Usb.Protocol.VendorProtocolState.Unknown,
+        { Protocol: null } => DSPiConsole.Usb.Protocol.VendorProtocolState.Legacy,
+        { Protocol.Major: 1 } => DSPiConsole.Usb.Protocol.VendorProtocolState.Paged,
+        _ => DSPiConsole.Usb.Protocol.VendorProtocolState.Unsupported,
+    };
     public string? ErrorMessage { get { lock (_lock) return _errorMessage; } }
     public DSPiDeviceInfo? SelectedDevice { get { lock (_lock) return _selected; } }
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get { lock (_lock) return _devices; } }
@@ -498,9 +532,27 @@ public sealed class NetworkTransport : IDspTransport
     public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
     {
         if (BoundHandle is not { } handle || _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
+        if (SendRefusal(index, LinkDirection.Set, data.Length) is { } refused) return refused;
         var req = new LinkCmdRequest(0, handle, LinkDirection.Set, request, value, index, payload: data.ToArray());
         _ = Submit(req);
         return LinkStatus.Ok;
+    }
+
+    /// <summary>
+    /// Why a request must not go to the hub at all (spec 7.4, 8.2): only a
+    /// board whose object says protocol major 1 gets commands (UNSUPPORTED
+    /// otherwise, as the hub would answer), a page-0 request names nothing on
+    /// paged firmware (VC_ERR_UNKNOWN, as the board would answer), and a GET
+    /// asks for at least one byte. Null when it may go.
+    /// </summary>
+    private LinkStatus? SendRefusal(ushort index, LinkDirection direction, int length)
+    {
+        var protocol = Protocol;
+        if (protocol == DSPiConsole.Usb.Protocol.VendorProtocolState.Unknown) return LinkStatus.NoDevice;
+        if (protocol != DSPiConsole.Usb.Protocol.VendorProtocolState.Paged) return LinkStatus.Unsupported;
+        if ((index >> 8) == 0) return LinkStatus.VcUnknown;
+        if (direction == LinkDirection.Get && length <= 0) return LinkStatus.VcLength;
+        return null;
     }
 
     public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data)
@@ -510,6 +562,7 @@ public sealed class NetworkTransport : IDspTransport
         bool ui = _isUiThread();
         // A UI-thread caller can't be left waiting on the network.
         if (ui && _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
+        if (SendRefusal(index, LinkDirection.Get, length) is { } refused) return refused;
 
         var req = new LinkCmdRequest(0, handle, LinkDirection.Get, request, value, index, (ushort)Math.Clamp(length, 0, ushort.MaxValue));
         var task = Submit(req);

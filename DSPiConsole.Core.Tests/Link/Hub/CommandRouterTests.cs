@@ -10,7 +10,7 @@ internal sealed class FakeHubDevice : IHubDevice
 {
     private readonly object _lock = new();
     private readonly List<LinkCmdRequest> _executed = new();
-    public HubDeviceInfo Info { get; set; } = new("E46058388B1A2E2C", 1, "1.1.6", 9, 0);
+    public HubDeviceInfo Info { get; set; } = new("E46058388B1A2E2C", 1, "1.1.7", 9, 0, Protocol: new LinkDeviceProtocol(1, 0));
     public ulong Generation { get; set; } = 1;
     public bool IsConnected { get; set; } = true;
     /// <summary>When set, Execute waits on it (to hold the queue).</summary>
@@ -43,15 +43,15 @@ public class CommandRouterTests
     private static readonly RouterSession Other = new(3, LinkRole.Control);
     private static readonly RouterSession Viewer = new(4, LinkRole.Viewer);
 
-    private const byte SetMasterVolume = 0xD2;   // control (spec 11.1)
-    private const byte GetPlatform = 0x7F;       // read
-    private const byte EnterBootloader = 0xF0;   // config
+    private const ushort UserVolume = 0x0560;      // ROUTE.USER_VOLUME: control
+    private const ushort Platform = 0x0120;        // SYS.PLATFORM: read
+    private const ushort EnterBootloader = 0x0130; // SYS.ENTER_BOOTLOADER: config
 
-    private static LinkCmdRequest Set(byte code = SetMasterVolume, ushort value = 0, ushort tag = 1) =>
-        new(tag, 0, LinkDirection.Set, code, value, 2, payload: new byte[] { 1, 2, 3, 4 });
+    private static LinkCmdRequest Set(ushort id = UserVolume, ushort value = 0, ushort tag = 1) =>
+        new(tag, 0, LinkDirection.Set, unchecked((byte)id), value, (ushort)((id & 0xFF00) | 2), payload: new byte[] { 1, 2, 3, 4 });
 
-    private static LinkCmdRequest Get(byte code = GetPlatform, ushort tag = 1) =>
-        new(tag, 0, LinkDirection.Get, code, 0, 2, 7);
+    private static LinkCmdRequest Get(ushort id = Platform, ushort tag = 1) =>
+        new(tag, 0, LinkDirection.Get, unchecked((byte)id), 0, (ushort)((id & 0xFF00) | 2), 7);
 
     private static RoutedResult Run(CommandRouter router, LinkCmdRequest request, RouterSession session)
     {
@@ -282,8 +282,11 @@ public class CommandRouterTests
 
     // ── Analyser sharing (spec 7.15) ──
 
-    private static LinkCmdRequest RtaBands(ushort tag = 1) => new(tag, 0, LinkDirection.Get, 0x0B, 0, 2, 82);
-    private static LinkCmdRequest RtaControl(ushort value) => new(1, 0, LinkDirection.Get, 0x0E, value, 2, 1);
+    private static LinkCmdRequest RtaBands(ushort tag = 1) => Paged(LinkDirection.Get, RtaWire.Bands, 0, 82) with { Tag = tag };
+    /// <summary>MEAS.RTA_START (1), RTA_STOP (0) or RTA_RESET (2), each a SET with no data.</summary>
+    private static LinkCmdRequest RtaControl(ushort action) =>
+        Paged(LinkDirection.Set, action switch { 1 => RtaWire.Start, 0 => RtaWire.Stop, _ => RtaWire.ResetAverages });
+    private static bool IsRtaControl(LinkCmdRequest r) => r.CommandId is RtaWire.Start or RtaWire.Stop or RtaWire.ResetAverages;
 
     [Fact]
     public void AStopIsSwallowedWhileAnotherSessionWatches()
@@ -294,8 +297,8 @@ public class CommandRouterTests
         Run(router, RtaBands(), Remote);
         var stop = Run(router, RtaControl(0), Other);
         Assert.Equal(LinkStatus.Ok, stop.Response.Status);
-        Assert.Equal(new byte[] { 1 }, stop.Response.Payload);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0x0E);
+        Assert.Empty(stop.Response.Payload);
+        Assert.DoesNotContain(device.Executed, IsRtaControl);
     }
 
     [Fact]
@@ -307,7 +310,7 @@ public class CommandRouterTests
         Run(router, RtaBands(), Remote);
         now += TimeSpan.FromSeconds(6);   // the other watcher went quiet
         Run(router, RtaControl(0), Other);
-        Assert.Contains(device.Executed, r => r.BRequest == 0x0E);
+        Assert.Contains(device.Executed, IsRtaControl);
     }
 
     [Fact]
@@ -317,20 +320,20 @@ public class CommandRouterTests
         using var router = new CommandRouter(0, device, Policy);
         Run(router, RtaBands(), Remote);
         Run(router, RtaControl(0), Remote);
-        Assert.Contains(device.Executed, r => r.BRequest == 0x0E);
+        Assert.Contains(device.Executed, IsRtaControl);
     }
 
     [Fact]
     public void AnotherSessionsPollCountsAsWatching()
     {
         var device = new FakeHubDevice();
-        using var router = new CommandRouter(0, device, Policy) { OtherSessionPolls = (codes, excluding) => excluding != Remote.Id && codes.Contains(0x0B) };
+        using var router = new CommandRouter(0, device, Policy) { OtherSessionPolls = (codes, excluding) => excluding != Remote.Id && codes.Contains(RtaWire.Bands) };
         Run(router, RtaControl(0), Other);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0x0E);
+        Assert.DoesNotContain(device.Executed, IsRtaControl);
     }
 
     private static int StopsReachingDevice(FakeHubDevice device) =>
-        device.Executed.Count(r => r.BRequest == 0x0E && r.WValue == 0);
+        device.Executed.Count(r => r.CommandId == RtaWire.Stop);
 
     [Fact]
     public void AStopIsSwallowedJustInsideTheWatchWindow()
@@ -342,7 +345,7 @@ public class CommandRouterTests
         now += TimeSpan.FromSeconds(4.9);
         var stop = Run(router, RtaControl(0) with { Tag = 2 }, Other);
         Assert.Equal((ushort)2, stop.Response.Tag);
-        Assert.Equal(new byte[] { 1 }, stop.Response.Payload);
+        Assert.Empty(stop.Response.Payload);
         Assert.Equal(0, StopsReachingDevice(device));
     }
 
@@ -358,7 +361,7 @@ public class CommandRouterTests
         router.Submit(RtaControl(0), Other, r => stop.TrySetResult(r));
         device.Gate.Set();
         Assert.True(stop.Task.Wait(5000));
-        Assert.Equal(new byte[] { 1 }, stop.Task.Result.Response.Payload);
+        Assert.Empty(stop.Task.Result.Response.Payload);
         Assert.Equal(0, StopsReachingDevice(device));
     }
 
@@ -372,9 +375,9 @@ public class CommandRouterTests
         var fourth = new RouterSession(6, LinkRole.Control);
         Run(router, RtaControl(1), Remote);
         Run(router, RtaControl(0), Other);
-        Run(router, new LinkCmdRequest(3, 0, LinkDirection.Get, 0x0C, 0, 2, 64), third);
+        Run(router, Paged(LinkDirection.Get, RtaWire.Bins, 0, 64), third);
         now += TimeSpan.FromSeconds(6);
-        Run(router, new LinkCmdRequest(3, 0, LinkDirection.Get, 0x0F, 0, 2, 64), fourth);
+        Run(router, Paged(LinkDirection.Get, RtaWire.BandsAll, 0, 64), fourth);
         Run(router, RtaControl(0), Other);
         Assert.Equal(0, StopsReachingDevice(device));
     }
@@ -386,7 +389,7 @@ public class CommandRouterTests
         using var router = new CommandRouter(0, device, Policy);
         Run(router, RtaBands(), Remote);
         router.SessionDidClose(Remote.Id);
-        Assert.DoesNotContain(device.Executed, r => r.BRequest == 0x0E);
+        Assert.DoesNotContain(device.Executed, IsRtaControl);
         Run(router, RtaControl(0), Other);
         Assert.Equal(1, StopsReachingDevice(device));
     }
@@ -399,7 +402,7 @@ public class CommandRouterTests
         Run(router, RtaBands(), Remote);
         Run(router, RtaControl(1), Other);
         Run(router, RtaControl(2), Other);
-        Assert.Equal(new ushort[] { 1, 2 }, device.Executed.Where(r => r.BRequest == 0x0E).Select(r => r.WValue));
+        Assert.Equal(new[] { RtaWire.Start, RtaWire.ResetAverages }, device.Executed.Where(IsRtaControl).Select(r => r.CommandId));
     }
 
     // ── The paged protocol (firmware 1.1.7) ──
@@ -407,18 +410,30 @@ public class CommandRouterTests
     private static LinkCmdRequest Paged(LinkDirection dir, ushort command, ushort value = 0, ushort length = 0, byte[]? payload = null) =>
         new(1, 0, dir, (byte)command, value, (ushort)((command & 0xFF00) | 2), length, payload);
 
+    /// <summary>Spec 1.3: the policy is keyed by command ID, so a paged
+    /// request is served to any session its role permits.</summary>
     [Fact]
-    public void APagedRequestIsServedToThisConsoleOnly()
+    public void APagedRequestIsServedByThePolicy()
     {
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy);
         var gain = Paged(LinkDirection.Get, 0x0521, 0, 4);
         Assert.Equal(LinkStatus.Ok, Run(router, gain, Local).Response.Status);
-        // The policy still keys on the 1.1.6 opcodes: nothing paged for a
-        // remote session yet, even an admin's.
-        Assert.Equal(LinkStatus.Denied, Run(router, gain, Remote).Response.Status);
-        Assert.Equal(LinkStatus.Denied, Run(router, gain, new RouterSession(9, LinkRole.Admin)).Response.Status);
-        Assert.Single(device.Executed);
+        Assert.Equal(LinkStatus.Ok, Run(router, gain, Viewer).Response.Status);
+        Assert.Equal(LinkStatus.Denied, Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Viewer).Response.Status);
+        Assert.Equal(2, device.Executed.Count);
+    }
+
+    /// <summary>A 1.1.6 opcode (page 0) names no command in the table, so it
+    /// is config: refused to everyone but an admin.</summary>
+    [Fact]
+    public void APageZeroRequestIsConfig()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy);
+        var legacy = new LinkCmdRequest(1, 0, LinkDirection.Get, 0x50, 9, 2, 24);
+        Assert.Equal(LinkStatus.Denied, Run(router, legacy, Remote).Response.Status);
+        Assert.Empty(device.Executed);
     }
 
     [Fact]
@@ -426,10 +441,8 @@ public class CommandRouterTests
     {
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy);
-        // GET 0x42 on page 5 (not the 1.1.6 SET_EQ_PARAM) leaves nothing to attribute.
-        Run(router, Paged(LinkDirection.Get, 0x0542, 0, 4), Local);
+        Run(router, Paged(LinkDirection.Get, 0x0521, 0, 4), Local);
         Assert.Equal((ushort)0, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
-        // ROUTE.OUTPUT_GAIN SET is attributed, whatever the 1.1.6 table says of 0x21.
         Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Local);
         Assert.Equal(Local.Id, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
     }
@@ -438,7 +451,7 @@ public class CommandRouterTests
     public void RepeatedPagedWritesMergePerCommandAndAddress()
     {
         var device = new FakeHubDevice();
-        using var router = new CommandRouter(0, device, Policy) { ServesPagedToRemotes = true };
+        using var router = new CommandRouter(0, device, Policy) ;
         Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Local);
         Run(router, Paged(LinkDirection.Set, 0x0621, 1, payload: new byte[4]), Local);   // same number, another page
         Run(router, Paged(LinkDirection.Set, 0x0521, 1, payload: new byte[4]), Local);   // a repeat: merges
@@ -453,7 +466,7 @@ public class CommandRouterTests
     {
         var now = DateTime.UtcNow;
         var device = new FakeHubDevice();
-        using var router = new CommandRouter(0, device, Policy) { Now = () => now, ServesPagedToRemotes = true };
+        using var router = new CommandRouter(0, device, Policy) { Now = () => now };
         Run(router, Paged(LinkDirection.Get, RtaWire.Bins, 0, 256), Remote);
         var stop = Run(router, Paged(LinkDirection.Set, RtaWire.Stop), Local);
         Assert.Equal(LinkStatus.Ok, stop.Response.Status);
@@ -483,15 +496,42 @@ public class CommandRouterTests
         var device = new FakeHubDevice();
         using var router = new CommandRouter(0, device, Policy);
         Run(router, RtaControl(1), Local);
-        Run(router, new LinkCmdRequest(1, 0, LinkDirection.Set, 0x08, 0, 2, payload: new byte[12]), Remote);
+        Run(router, Set(), Remote);
         Assert.Equal(Remote.Id, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
     }
 
-    [Fact]
-    public void TheEqParameterKeyNamesChannelAndBand()
+    /// <summary>The other SETs the firmware documents as silent leave nothing
+    /// behind either (OUTPUT.LATENCY, FX.SUBHARM_SOLO, CS.BINDING, CS.SLOT_NAME).</summary>
+    [Theory]
+    [InlineData(0x0420)]
+    [InlineData(0x082B)]
+    [InlineData(0x0A20)]
+    [InlineData(0x0A21)]
+    public void SilentSetsLeaveNoAttributionBehind(ushort id)
     {
-        var a = new LinkCmdRequest(1, 0, LinkDirection.Set, 0x42, 0, 2, payload: new byte[] { 3, 5, 0, 0 });
-        var b = new LinkCmdRequest(1, 0, LinkDirection.Set, 0x42, 0, 2, payload: new byte[] { 3, 6, 0, 0 });
+        using var router = new CommandRouter(0, new FakeHubDevice(), Policy);
+        Run(router, Paged(LinkDirection.Set, id, 0, payload: new byte[1]), Local);
+        Assert.Equal((ushort)0, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public void TheParameterKeyIsTheAddress()
+    {
+        var a = Paged(LinkDirection.Set, 0x0610, 0x0305, payload: new byte[16]);
+        var b = Paged(LinkDirection.Set, 0x0610, 0x0306, payload: new byte[16]);
         Assert.NotEqual(CommandRouter.ParameterKey(a), CommandRouter.ParameterKey(b));
+    }
+
+    [Fact]
+    public void StatsCountCommandsAndErrors()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy);
+        Run(router, Get(), Remote);
+        Run(router, Set(), Viewer);   // denied
+        var (cmds, errors, rtt) = router.Stats;
+        Assert.Equal(2, cmds);
+        Assert.Equal(1, errors);
+        Assert.True(rtt >= 0);
     }
 }

@@ -94,12 +94,12 @@ public sealed class LinkSessionHandler : ILinkConnection
         }
         catch (LinkFrameException e) when (e.Kind == LinkFrameErrorKind.UnknownType && e.Value < 0x80 && e.Tag is { } tag)
         {
-            EmitFrame(new LinkCmdResponse(tag, LinkStatus.Unsupported));
+            Reply(ReserveReply(), new LinkCmdResponse(tag, LinkStatus.Unsupported));
             return;
         }
         catch (LinkFrameException e) when (e.FrameType == (byte)LinkFrameType.CmdRequest && e.Tag is { } tag)
         {
-            EmitFrame(new LinkCmdResponse(tag, LinkStatus.BadFrame));
+            Reply(ReserveReply(), new LinkCmdResponse(tag, LinkStatus.BadFrame));
             return;
         }
         catch (LinkFrameException)
@@ -110,7 +110,7 @@ public sealed class LinkSessionHandler : ILinkConnection
         switch (frame)
         {
             case LinkCmdRequest request:
-                HandleCommand(request, session);
+                HandleCommand(request, session, ReserveReply());
                 break;
             case LinkFwDataFrame chunk:
                 // No fw.install here (N6), so no transfer can be open.
@@ -216,6 +216,10 @@ public sealed class LinkSessionHandler : ILinkConnection
     {
         var result = _hub.Auth.Authenticate(m.Token, _peer);
         if (result.Client is { } client) OpenSession(client.Cid, client.Role, m.Id, null);
+        // Open access: a token is not needed, and one revoked by the switch to
+        // it (spec 6.2) must not lock its client out, so the reply is the
+        // courtesy pair's admin ok (spec 6.1).
+        else if (_hub.Auth.AuthMode == LinkAuthMode.None) OpenSession(null, LinkRole.Admin, m.Id, null);
         else AuthFailed(result.Failure, m.Id);
     }
 
@@ -300,19 +304,47 @@ public sealed class LinkSessionHandler : ILinkConnection
 
     // ── Commands (spec 8.2) ──
 
-    private void HandleCommand(LinkCmdRequest request, LinkHubSession session)
+    private void HandleCommand(LinkCmdRequest request, LinkHubSession session, ulong slot)
     {
         if (request.Payload.Length > MaxPayload || request.WLength > MaxPayload)
         {
             NoteFailure(request, LinkStatus.TooLarge);
-            EmitFrame(new LinkCmdResponse(request.Tag, LinkStatus.TooLarge));
+            Reply(slot, new LinkCmdResponse(request.Tag, LinkStatus.TooLarge));
             return;
         }
         _hub.Submit(request, session.Id, response =>
         {
             if (response.Status != LinkStatus.Ok) NoteFailure(request, response.Status);
-            EmitFrame(response);
+            Reply(slot, response);
         });
+    }
+
+    // Replies leave in the order the requests arrived (spec 8.2), whichever
+    // device answered first and however early a refusal was decided: each
+    // request takes a slot on arrival and its reply waits for the ones before.
+    private readonly object _replyLock = new();
+    private readonly Dictionary<ulong, LinkCmdResponse> _heldReplies = new();
+    private ulong _nextReplySlot;
+    private ulong _nextReplyToSend;
+
+    /// <summary>Called on the receive path, which is never concurrent for one
+    /// connection, so slots follow arrival order.</summary>
+    private ulong ReserveReply()
+    {
+        lock (_replyLock) return _nextReplySlot++;
+    }
+
+    private void Reply(ulong slot, LinkCmdResponse response)
+    {
+        lock (_replyLock)
+        {
+            _heldReplies[slot] = response;
+            while (_heldReplies.Remove(_nextReplyToSend, out var next))
+            {
+                _nextReplyToSend++;
+                EmitFrame(next);
+            }
+        }
     }
 
     private int _failuresLogged;
@@ -333,17 +365,30 @@ public sealed class LinkSessionHandler : ILinkConnection
 
     private void HandleSnapshot(LinkDeviceSnapshotRequest m)
     {
-        if (m.Handle != _hub.CurrentHandle || !_hub.IsDeviceAttached || _hub.CurrentSnapshot() is not { } snapshot)
+        if (Current is not { } session || m.Handle is < 0 or > 255)
         {
-            LinkLog.Write($"hub: no snapshot for handle {m.Handle} (attached {_hub.IsDeviceAttached}, handle {_hub.CurrentHandle})");
             Send(new LinkErr(LinkErrorCode.NoDevice, m.Id));
             return;
         }
-        int age = (int)Math.Max(0, snapshot.Age.TotalMilliseconds);
-        Send(LinkOk.WithBody(m.Id, new LinkSnapshotBody(m.Handle, snapshot.WireVersion, age,
-            Convert.ToBase64String(snapshot.Bulk),
-            snapshot.Status is { } status ? Convert.ToBase64String(status) : null)));
+        _hub.Snapshot((byte)m.Handle, session.Id, (snapshot, status) =>
+        {
+            if (snapshot == null)
+            {
+                LinkLog.Write($"hub: no snapshot for handle {m.Handle}: {status}");
+                Send(new LinkErr(SnapshotError(status), m.Id));
+                return;
+            }
+            int age = (int)Math.Max(0, snapshot.Age.TotalMilliseconds);
+            Send(LinkOk.WithBody(m.Id, new LinkSnapshotBody(m.Handle, snapshot.WireVersion, age,
+                Convert.ToBase64String(snapshot.Bulk),
+                snapshot.Status is { } st ? Convert.ToBase64String(st) : null)));
+        });
     }
+
+    /// <summary>A failed read's status as a 7.1 error code, for snapshot
+    /// replies and <c>poll.error</c> (spec 8.4). A device's own refusal or an
+    /// unexplained failure is <c>internal</c>; the hex status goes in msg.</summary>
+    internal static string SnapshotError(LinkStatus status) => LinkStatusErrors.Code(status);
 
     private void HandleRename(LinkDeviceRename m)
     {
@@ -399,9 +444,17 @@ public sealed class LinkSessionHandler : ILinkConnection
             Send(new LinkErr(LinkErrorCode.BadRequest, m.Id, "slot must be 0..15"));
             return;
         }
-        if (m.Polls.Any(p => p.Len is < 0 or > MaxPayload || p.Req is < 0 or > 255 || p.Val is < 0 or > 0xFFFF || p.Idx is < 0 or > 0xFFFF))
+        // len 0 means different things over USB and UART, so it is refused
+        // (spec 7.6, 8.2).
+        if (m.Polls.Any(p => p.Len is < 1 or > MaxPayload || p.Req is < 0 or > 255 || p.Val is < 0 or > 0xFFFF || p.Idx is < 0 or > 0xFFFF))
         {
             Send(new LinkErr(LinkErrorCode.BadRequest, m.Id, "poll out of range"));
+            return;
+        }
+        // Only a board that speaks protocol major 1 is polled (spec 7.4).
+        if (_hub.Registry.Device((byte)m.Handle) is { Info.Protocol: not { Major: 1 } })
+        {
+            Send(new LinkErr(LinkErrorCode.Unsupported, m.Id));
             return;
         }
         var granted = _hub.SubscribePolls(session.Id, (byte)m.Handle, m.Polls);
@@ -486,7 +539,7 @@ public sealed class LinkSessionHandler : ILinkConnection
     private void HandleHubStats(LinkHubStatsRequest m)
     {
         if (!RequireAdmin(m.Id)) return;
-        Send(LinkOk.WithBody(m.Id, new LinkHubStatsBody(_hub.SessionCount, (int)_hub.Uptime.TotalSeconds)));
+        Send(LinkOk.WithBody(m.Id, new LinkHubStatsBody(_hub.SessionCount, (int)_hub.Uptime.TotalSeconds, _hub.DeviceStats())));
     }
 
     private void HandleHubRename(LinkHubRename m)

@@ -66,8 +66,16 @@ public class CompositeTransportTests : IDisposable
         }
     }
 
-    private static async Task AcceptOpen(FakeLinkHub hub, ushort session = 12) =>
+    /// <summary>The open handshake, then the paged board's first read: on
+    /// connect the device reads SYS.PAGE_LIST for its command set. It is
+    /// refused here, so no command set is loaded and nothing more is asked.</summary>
+    private static async Task AcceptOpen(FakeLinkHub hub, ushort session = 12)
+    {
         await hub.AcceptOpenAsync(session, FakeLinkHub.Board(0, RemoteSerial));
+        var pages = await hub.ExpectAsync<LinkCmdRequest>();
+        Assert.Equal((ushort)0x0111, pages.CommandId);   // SYS.PAGE_LIST
+        await hub.SendAsync(new LinkCmdResponse(pages.Tag, LinkStatus.VcUnknown));
+    }
 
     [Fact]
     public async Task TheListMergesBoardsHereWithTheHubsAdvertisedDevices()
@@ -130,17 +138,32 @@ public class CompositeTransportTests : IDisposable
         await Until(() => rig.Device.IsConnected);
 
         rig.Local.Ins.Clear();   // the local board's command list, read when it connected
-        var name = Task.Run(() => rig.Composite.ControlIn(0x9C, 0, 2, 32, out var data) == LinkStatus.Ok ? data : null);
+        var name = Task.Run(() => rig.Composite.ControlIn(0x24, 0, 0x0102, 32, out var data) == LinkStatus.Ok ? data : null);
         var req = await rig.Hub.ExpectAsync<LinkCmdRequest>();
-        Assert.Equal(0x9C, req.BRequest);
+        Assert.Equal((ushort)0x0124, req.CommandId);
         await rig.Hub.SendAsync(new LinkCmdResponse(req.Tag, LinkStatus.Ok, "Remote L"u8.ToArray()));
         Assert.Equal("Remote L"u8.ToArray(), await name);
         Assert.Empty(rig.Local.Ins);
 
-        // A remote board's protocol isn't known until DSPi Link 1.3 (P5 of the
-        // 1.1.7 port), so nothing paged is sent to it meanwhile.
-        Assert.Equal(VendorProtocolState.Unknown, rig.Composite.Protocol);
-        Assert.Null(rig.Device.GetChannelNameFromDevice(0));
+        // Spec 1.3: the hub's device object says protocol major 1, so the
+        // remote board is paged and gets paged commands.
+        Assert.Equal(VendorProtocolState.Paged, rig.Composite.Protocol);
+    }
+
+    /// <summary>A board the hub lists without <c>protocol</c> is legacy
+    /// (spec 7.4): the device says it needs a firmware update and nothing is
+    /// sent to it.</summary>
+    [Fact]
+    public async Task ALegacyRemoteBoardIsNotAttached()
+    {
+        await using var rig = new Rig(_tokenPath);
+        rig.Composite.UpdateHubs([Hub()]);
+        rig.Device.SelectDevice(rig.Composite.AvailableDevices.Single(d => d.Kind == DeviceLinkKind.Remote));
+        await rig.Hub.AcceptOpenAsync(12, FakeLinkHub.Board(0, RemoteSerial) with { Protocol = null, Fw = "1.1.6" });
+        await Until(() => rig.Device.IsLegacyBoard);
+        Assert.False(rig.Device.IsConnected);
+        Assert.Equal(VendorProtocolState.Legacy, rig.Composite.Protocol);
+        Assert.Equal(LinkStatus.Unsupported, rig.Composite.ControlIn(0x20, 0, 0x0102, 7, out _));
     }
 
     /// <summary>With no board here, a lone device on an open hub is picked on

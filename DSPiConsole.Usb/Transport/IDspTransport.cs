@@ -58,6 +58,9 @@ public interface IDspTransport : IDisposable
     /// sent through it.</summary>
     VendorProtocolState Protocol => VendorProtocolState.Unknown;
 
+    /// <summary>The SYS.PROTOCOL_INFO reply of a paged board; null otherwise.</summary>
+    VendorProtocolInfo? ProtocolInfo => null;
+
     /// <summary>A vendor SET (host to device).</summary>
     LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data);
 

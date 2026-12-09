@@ -1,3 +1,4 @@
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Tests.Link;
 using DSPiConsole.Usb;
@@ -107,12 +108,37 @@ public class NetworkTransportTests : IDisposable
 
     // ── Commands ──
 
+    /// <summary>Spec 8.2: a page-0 request names nothing and a GET asks for at
+    /// least one byte, so neither leaves this console.</summary>
+    [Fact]
+    public async Task PageZeroAndEmptyReadsNeverReachTheHub()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        Assert.Equal(LinkStatus.VcUnknown, t.ControlIn(0x7F, 0, 2, 7, out _));
+        Assert.Equal(LinkStatus.VcUnknown, t.ControlOut(0xD2, 0, 2, [1]));
+        Assert.Equal(LinkStatus.VcLength, t.ControlIn(0x10, 0, 0x0902, 0, out _));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hub.ExpectAsync<LinkCmdRequest>(300));
+    }
+
+    /// <summary>Spec 7.4: only protocol major 1 is paged; none is legacy, a
+    /// later major is a protocol this build can't drive.</summary>
+    [Fact]
+    public void TheProtocolComesFromTheDeviceObject()
+    {
+        var board = FakeLinkHub.Board(3, Serial);
+        Assert.Equal(VendorProtocolState.Paged, NetworkTransport.ProtocolOf(board));
+        Assert.Equal(VendorProtocolState.Legacy, NetworkTransport.ProtocolOf(board with { Protocol = null }));
+        Assert.Equal(VendorProtocolState.Unsupported, NetworkTransport.ProtocolOf(board with { Protocol = new LinkDeviceProtocol(2, 0) }));
+        Assert.Equal(VendorProtocolState.Unknown, NetworkTransport.ProtocolOf(null));
+    }
+
     [Fact]
     public async Task AGetTunnelsToTheBoundHandle()
     {
         await using var hub = new FakeLinkHub();
         using var t = await Connected(hub);
-        var reply = Task.Run(() => (t.ControlIn(0x7F, 0, 2, 7, out var data), data));
+        var reply = Task.Run(() => (t.ControlIn(0x20, 0, 0x0102, 7, out var data), data));
         var req = await hub.ExpectAsync<LinkCmdRequest>();
         Assert.Equal(3, req.Handle);
         Assert.Equal(LinkDirection.Get, req.Direction);
@@ -128,7 +154,7 @@ public class NetworkTransportTests : IDisposable
     {
         await using var hub = new FakeLinkHub();
         using var t = await Connected(hub);
-        Assert.Equal(LinkStatus.Ok, t.ControlOut(0xD2, 0, 2, [0, 0, 0xA0, 0xC1]));
+        Assert.Equal(LinkStatus.Ok, t.ControlOut(0x60, 0, 0x0502, [0, 0, 0xA0, 0xC1]));
         var req = await hub.ExpectAsync<LinkCmdRequest>();
         Assert.Equal(LinkDirection.Set, req.Direction);
         Assert.Equal(new byte[] { 0, 0, 0xA0, 0xC1 }, req.Payload);
@@ -140,7 +166,7 @@ public class NetworkTransportTests : IDisposable
     {
         await using var hub = new FakeLinkHub();
         using var t = await Connected(hub, Hello(maxInflight: 2));
-        for (byte i = 0; i < 5; i++) t.ControlOut(0xD2, i, 2, [i]);
+        for (byte i = 0; i < 5; i++) t.ControlOut(0x60, i, 0x0502, [i]);
 
         var first = await hub.ExpectAsync<LinkCmdRequest>();
         var second = await hub.ExpectAsync<LinkCmdRequest>();
@@ -158,7 +184,7 @@ public class NetworkTransportTests : IDisposable
     {
         await using var hub = new FakeLinkHub();
         using var t = await Connected(hub);
-        var reply = Task.Run(() => t.ControlIn(0x50, 9, 2, 41, out _));
+        var reply = Task.Run(() => t.ControlIn(0x10, 0, 0x0902, 41, out _));
         var a = await hub.ExpectAsync<LinkCmdRequest>();
         await hub.SendAsync(new LinkCmdResponse(a.Tag, LinkStatus.RateLimited));
         var b = await hub.ExpectAsync<LinkCmdRequest>();
@@ -176,7 +202,7 @@ public class NetworkTransportTests : IDisposable
         using var _t = t;
         t.Bind(Serial);
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Equal(LinkStatus.NoDevice, t.ControlIn(0x50, 9, 2, 41, out _));
+        Assert.Equal(LinkStatus.NoDevice, t.ControlIn(0x10, 0, 0x0902, 41, out _));
         Assert.True(watch.ElapsedMilliseconds < 200);
     }
 

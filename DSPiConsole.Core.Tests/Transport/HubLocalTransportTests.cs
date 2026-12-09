@@ -110,7 +110,7 @@ public sealed class HubLocalTransportTests : IDisposable
         ConnectAndWait();
         LinkNotification? seen = null;
         _local.NotificationReceived += (_, n) => seen = n;
-        _local.ControlOut(0xD2, 0, 2, new byte[] { 1, 2, 3, 4 });
+        _local.ControlOut(0x60, 0, 0x0502, new byte[] { 1, 2, 3, 4 });   // ROUTE.USER_VOLUME
         _usb.Notify(HostParamChanged, 1);
         Assert.NotNull(seen);
         Assert.True(_local.IsOwnWrite(seen!.Origin));
@@ -122,7 +122,7 @@ public sealed class HubLocalTransportTests : IDisposable
         ConnectAndWait();
         var remote = _hub.OpenSession(LinkRole.Control);
         var done = new TaskCompletionSource<LinkCmdResponse>();
-        _hub.Submit(new LinkCmdRequest(1, _hub.CurrentHandle, LinkDirection.Set, 0xD2, 0, 2, payload: new byte[] { 1, 2, 3, 4 }), remote.Id, r => done.SetResult(r));
+        _hub.Submit(new LinkCmdRequest(1, _hub.CurrentHandle, LinkDirection.Set, 0x60, 0, 0x0502, payload: new byte[] { 1, 2, 3, 4 }), remote.Id, r => done.SetResult(r));
         Assert.Equal(LinkStatus.Ok, done.Task.Result.Status);
 
         LinkNotification? seen = null;

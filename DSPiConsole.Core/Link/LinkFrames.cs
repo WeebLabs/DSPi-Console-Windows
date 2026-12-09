@@ -253,6 +253,14 @@ public sealed record LinkCmdRequest : LinkFrame
     public byte Handle { get; init; }
     public LinkDirection Direction { get; init; }
     public byte BRequest { get; init; }
+
+    /// <summary>The paged command ID, <c>(wIndex &amp; 0xFF00) | bRequest</c>
+    /// (spec 8.2). The low byte of wIndex is the vendor interface.</summary>
+    public ushort CommandId => (ushort)((WIndex & 0xFF00) | BRequest);
+
+    /// <summary>The page, the high byte of wIndex; 0 is no page, which a 1.3 hub
+    /// refuses (spec 8.2).</summary>
+    public byte Page => (byte)(WIndex >> 8);
     public ushort WValue { get; init; }
     public ushort WIndex { get; init; }
 

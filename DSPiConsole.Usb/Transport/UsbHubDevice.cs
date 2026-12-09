@@ -125,8 +125,14 @@ public sealed class UsbHubDevice : IHubDevice
             // unknown (spec 7.4).
             FirmwareBeta: p.Length >= 7 ? p[6] : null,
             Link: LinkDeviceLinkKind.Usb,
-            BoardName: boardName);
+            BoardName: boardName,
+            Protocol: ProtocolOf(usb));
     }
+
+    /// <summary>The device object's <c>protocol</c>, from the probe: null for
+    /// anything but a paged board (spec 7.4).</summary>
+    public static LinkDeviceProtocol? ProtocolOf(IDspTransport usb) =>
+        usb.Protocol == VendorProtocolState.Paged && usb.ProtocolInfo is { } p ? new LinkDeviceProtocol(p.Major, p.Minor) : null;
 
     private const ushort VendorInterface = 2;
 }

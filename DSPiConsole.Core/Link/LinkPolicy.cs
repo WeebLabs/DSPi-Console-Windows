@@ -52,42 +52,41 @@ public static class LinkRoleExtensions
     };
 }
 
-/// <summary>One row of the command table.</summary>
+/// <summary>One row of the command table: a paged command (spec 1.3, 9.3).</summary>
 public sealed record LinkCommandEntry
 {
-    [JsonPropertyName("code")] public required byte Code { get; init; }
-    /// <summary>The firmware's REQ_ name without the prefix, for logs and UI.</summary>
+    /// <summary>The command ID, <c>(page &lt;&lt; 8) | command</c>.</summary>
+    [JsonPropertyName("id")] public required ushort Id { get; init; }
+    /// <summary>The firmware's <c>PAGE.NAME</c>, for logs and UI.</summary>
     [JsonPropertyName("name")] public required string Name { get; init; }
-    /// <summary>Directions the firmware accepts; anything else STALLs. Kept as
-    /// the wire strings so an unknown direction is ignored, not a failure.</summary>
-    [JsonPropertyName("dirs")] public required IReadOnlyList<string> Dirs { get; init; }
-    /// <summary>The strictest class of the row, and the class of every
-    /// direction <see cref="Classes"/> does not name.</summary>
-    [JsonPropertyName("class")] public required LinkCommandClass Class { get; init; }
-    /// <summary>Per-direction classes keyed "set" / "get" (spec 9.3, 1.1).</summary>
-    [JsonPropertyName("classes")] public IReadOnlyDictionary<string, LinkCommandClass>? Classes { get; init; }
+    /// <summary>The class of each direction the command has, keyed "get" /
+    /// "set". A direction it does not name is not the command's, and is config.
+    /// Kept as wire strings so an unknown direction is ignored, not a failure.</summary>
+    [JsonPropertyName("classes")] public required IReadOnlyDictionary<string, LinkCommandClass> Classes { get; init; }
     [JsonPropertyName("note")] public string? Note { get; init; }
 
-    public bool Accepts(LinkDirection direction) => Dirs.Contains(LinkPolicy.WireName(direction));
+    public bool Has(LinkDirection direction) => Classes.ContainsKey(LinkPolicy.WireName(direction));
 
+    /// <summary>The direction's class; config for a direction the command lacks.</summary>
     public LinkCommandClass ClassFor(LinkDirection direction) =>
-        Classes != null && Classes.TryGetValue(LinkPolicy.WireName(direction), out var c) ? c : Class;
+        Classes.TryGetValue(LinkPolicy.WireName(direction), out var c) ? c : LinkCommandClass.Config;
 }
 
 /// <summary>
-/// The hub's command authorization table: every vendor bRequest with the
-/// transfer directions the firmware accepts and the class that decides which
-/// roles may issue it. The table is dspi-link's policy/commands.json, embedded
-/// as a resource so it is never hand-transcribed (spec 9.3). Rule 7 of spec
-/// section 10: an unlisted bRequest is config, admin only, so a new firmware
-/// command stays locked down until somebody classifies it. Port of the macOS
-/// Console's LinkPolicy.
+/// The hub's command authorization table: every paged command ID of firmware
+/// 1.1.7 with the class of each direction it has, which decides which roles may
+/// issue it. The table is dspi-link's policy/commands.json, embedded as a
+/// resource so it is never hand-transcribed (spec 9.3). The ID comes from the
+/// CMD frame as <c>(wIndex &amp; 0xFF00) | bRequest</c> (spec 6.3, 8.2), never
+/// from bRequest alone. Rule 7 of spec section 10: an unlisted ID, or a
+/// direction the command does not have, is config, admin only, so a new firmware
+/// command stays locked down until somebody classifies it.
 /// </summary>
 public sealed class LinkPolicy
 {
     private const string ResourceName = "DSPiConsole.Core.Link.commands.json";
 
-    private readonly Dictionary<byte, LinkCommandEntry> _byCode;
+    private readonly Dictionary<ushort, LinkCommandEntry> _byId;
 
     /// <summary>Spec version the table was taken from.</summary>
     public string SpecVersion { get; }
@@ -104,20 +103,20 @@ public sealed class LinkPolicy
         SpecVersion = specVersion;
         Generated = generated;
         Entries = entries;
-        _byCode = new Dictionary<byte, LinkCommandEntry>();
-        foreach (var e in entries) _byCode.TryAdd(e.Code, e);
+        _byId = new Dictionary<ushort, LinkCommandEntry>();
+        foreach (var e in entries) _byId.TryAdd(e.Id, e);
     }
 
     /// <summary>Parses a table. Throws <see cref="JsonException"/> when it is
-    /// malformed, a field is missing or null, or a code appears twice (which
+    /// malformed, a field is missing or null, or an ID appears twice (which
     /// would make classification and the denied list disagree).</summary>
     public static LinkPolicy Parse(ReadOnlySpan<byte> json)
     {
         var doc = JsonSerializer.Deserialize<Document>(json, LinkJson.Options)
                   ?? throw new JsonException("Empty command table.");
-        var seen = new HashSet<byte>();
+        var seen = new HashSet<ushort>();
         foreach (var entry in doc.Commands)
-            if (!seen.Add(entry.Code)) throw new JsonException($"The command table lists 0x{entry.Code:X2} twice.");
+            if (!seen.Add(entry.Id)) throw new JsonException($"The command table lists 0x{entry.Id:X4} twice.");
         return new LinkPolicy(doc.SpecVersion, doc.Generated, doc.Commands);
     }
 
@@ -148,33 +147,26 @@ public sealed class LinkPolicy
         }
     }
 
-    public LinkCommandEntry? Entry(byte code) => _byCode.GetValueOrDefault(code);
+    public LinkCommandEntry? Entry(ushort id) => _byId.GetValueOrDefault(id);
 
-    /// <summary>Fails safe: an unlisted code, or a direction the firmware does
-    /// not accept for a listed code, is config and so admin only.</summary>
-    public LinkCommandClass Classify(byte code, LinkDirection direction) =>
-        _byCode.TryGetValue(code, out var entry) && entry.Accepts(direction)
-            ? entry.ClassFor(direction)
-            : LinkCommandClass.Config;
+    /// <summary>Fails safe: an unlisted ID, or a direction a listed command does
+    /// not have, is config and so admin only.</summary>
+    public LinkCommandClass Classify(ushort id, LinkDirection direction) =>
+        _byId.TryGetValue(id, out var entry) ? entry.ClassFor(direction) : LinkCommandClass.Config;
 
-    public bool IsAllowed(LinkRole role, byte code, LinkDirection direction) =>
-        role.Permits(Classify(code, direction));
+    public bool IsAllowed(LinkRole role, ushort id, LinkDirection direction) =>
+        role.Permits(Classify(id, direction));
 
-    /// <summary>Every (code, direction) in the table this role may not use, for
-    /// the auth reply's policy.denied (spec 6.3, 7.3), so clients can grey out controls without
-    /// replicating the classification. Unlisted codes are not listed: they are
-    /// already denied by the fail-safe rule.</summary>
-    public IReadOnlyList<(byte Code, LinkDirection Direction)> Denied(LinkRole role)
+    /// <summary>Every (ID, direction) in the table this role may not use, for the
+    /// auth reply's policy.denied_ids (spec 6.3, 7.3), so clients can grey out
+    /// controls without replicating the classification. Unlisted IDs are not
+    /// listed: they are already denied by the fail-safe rule.</summary>
+    public IReadOnlyList<(ushort Id, LinkDirection Direction)> Denied(LinkRole role)
     {
-        var denied = new List<(byte, LinkDirection)>();
-        foreach (var entry in Entries.OrderBy(e => e.Code))
-        {
-            foreach (var dir in entry.Dirs)
-            {
-                if (ParseDirection(dir) is not { } d) continue;
-                if (!role.Permits(entry.ClassFor(d))) denied.Add((entry.Code, d));
-            }
-        }
+        var denied = new List<(ushort, LinkDirection)>();
+        foreach (var entry in Entries.OrderBy(e => e.Id))
+            foreach (var d in new[] { LinkDirection.Set, LinkDirection.Get })
+                if (entry.Has(d) && !role.Permits(entry.ClassFor(d))) denied.Add((entry.Id, d));
         return denied;
     }
 

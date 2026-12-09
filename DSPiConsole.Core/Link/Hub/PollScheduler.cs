@@ -34,7 +34,11 @@ public sealed class PollScheduler : IDisposable
 {
     /// <summary>One poll's full identity. Subscriptions with the same tuple are
     /// the same physical read and are executed once (spec 7.6).</summary>
-    public readonly record struct PollSpec(byte Handle, byte Req, ushort WValue, ushort WIndex, ushort Len);
+    public readonly record struct PollSpec(byte Handle, byte Req, ushort WValue, ushort WIndex, ushort Len)
+    {
+        /// <summary>The paged command ID, <c>(idx &amp; 0xFF00) | req</c> (spec 7.6, 8.2).</summary>
+        public ushort CommandId => (ushort)((WIndex & 0xFF00) | Req);
+    }
 
     /// <summary>One entry of a <c>poll.subscribe</c>.</summary>
     public readonly record struct PollRequest(int Slot, PollSpec Spec, double Hz);
@@ -184,18 +188,18 @@ public sealed class PollScheduler : IDisposable
 
     /// <summary>
     /// True when a session other than <paramref name="excluding"/> holds a poll
-    /// of any of <paramref name="codes"/>: the router's RTA STOP rule (spec
-    /// 7.15, a poll of 0x0B/0x0C/0x0F counts as watching). Takes only the
-    /// scheduler's lock, which is never held across a device read.
+    /// of any of <paramref name="codes"/> (command IDs): the router's RTA STOP
+    /// rule (spec 7.15, a poll of the analyser reads counts as watching). Takes
+    /// only the scheduler's lock, which is never held across a device read.
     /// </summary>
-    public bool SessionsSubscribed(IReadOnlySet<byte> codes, ushort excluding)
+    public bool SessionsSubscribed(IReadOnlySet<ushort> codes, ushort excluding)
     {
         ArgumentNullException.ThrowIfNull(codes);
         lock (_lock)
         {
             foreach (var state in _specs.Values)
             {
-                if (!codes.Contains(state.Spec.Req)) continue;
+                if (!codes.Contains(state.Spec.CommandId)) continue;
                 foreach (var key in state.Subs.Keys)
                     if (key.Session != excluding) return true;
             }
@@ -319,7 +323,7 @@ public sealed class PollScheduler : IDisposable
         }
         catch (Exception ex)
         {
-            LinkLog.Write($"Link hub: poll 0x{spec.Req:X2} threw: {ex.GetType().Name}: {ex.Message}");
+            LinkLog.Write($"Link hub: poll 0x{spec.CommandId:X4} threw: {ex.GetType().Name}: {ex.Message}");
             response = new LinkCmdResponse(0, LinkStatus.Error);
         }
 
@@ -388,23 +392,20 @@ public sealed class PollScheduler : IDisposable
 
     // ---- Helpers (call with _lock held) ----
 
-    /// <summary>Polls travel as GET transfers, so the command must be classed
-    /// read for GET (a write-as-read command like SAVE_PARAMS never is, even
-    /// for an admin) and the role must permit it (spec 6.3, 7.6).</summary>
-    /// <summary>A read the session's role allows, and not the bulk blob
-    /// (0xA0-0xA3): polling a full chunked read many times a second would
-    /// crowd the router, and device.snapshot exists for it. Nothing paged
-    /// (a page in wIndex's high byte): polls run as the hub's own session,
-    /// past the router's paged check, and the policy still keys on the 1.1.6
-    /// opcodes, so they wait for the policy keyed by command ID (P5 of the
-    /// 1.1.7 port).</summary>
-    private bool IsPollable(LinkRole role, PollSpec spec) =>
-        IsPollable(role, spec.Req) && (spec.WIndex >> 8) == 0;
-
-    private bool IsPollable(LinkRole role, byte req) =>
-        req is < 0xA0 or > 0xA3
-        && _policy.Classify(req, LinkDirection.Get) == LinkCommandClass.Read
-        && _policy.IsAllowed(role, req, LinkDirection.Get);
+    /// <summary>A paged GET the session's role allows (spec 6.3, 7.6), not of
+    /// page 0 (no command on paged firmware), asking for at least one byte
+    /// (spec 8.2), and not the bulk blob (STORE.ALL_PARAMS and its chunks):
+    /// polling a full bulk read many times a second would crowd the router,
+    /// and device.snapshot exists for it.</summary>
+    private bool IsPollable(LinkRole role, PollSpec spec)
+    {
+        ushort id = spec.CommandId;
+        return (spec.WIndex >> 8) != 0
+            && spec.Len != 0
+            && id is not (0x0240 or 0x0241)
+            && _policy.Classify(id, LinkDirection.Get) == LinkCommandClass.Read
+            && _policy.IsAllowed(role, id, LinkDirection.Get);
+    }
 
     private bool IsCurrentLocked(SpecState state) =>
         !_stopped && _specs.TryGetValue(state.Spec, out var current) && ReferenceEquals(current, state);

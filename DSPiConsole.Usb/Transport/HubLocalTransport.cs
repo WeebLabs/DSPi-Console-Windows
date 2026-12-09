@@ -69,6 +69,7 @@ public sealed class HubLocalTransport : IDspTransport
     public DSPiDeviceInfo? SelectedDevice => _usb.SelectedDevice;
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices => _usb.AvailableDevices;
     public DSPiConsole.Usb.Protocol.VendorProtocolState Protocol => _usb.Protocol;
+    public DSPiConsole.Usb.Protocol.VendorProtocolInfo? ProtocolInfo => _usb.ProtocolInfo;
 
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;
@@ -131,8 +132,10 @@ public sealed class HubLocalTransport : IDspTransport
             if (hubDevice != null) break;
         }
         // A board that never answered its platform request is still the
-        // local UI's to use; it is shared with what little is known.
-        hubDevice ??= new UsbHubDevice(_usb, new HubDeviceInfo(device.Serial, 0, "0.0.0", 0));
+        // local UI's to use. The probe said it is paged, so it is shared with
+        // its protocol and its firmware unknown (no "fw"), never a made-up
+        // version a client would act on.
+        hubDevice ??= new UsbHubDevice(_usb, new HubDeviceInfo(device.Serial, 0, null, 0, Protocol: UsbHubDevice.ProtocolOf(_usb)));
 
         lock (_lock)
         {

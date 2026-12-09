@@ -18,8 +18,9 @@ public static class LinkSessionIds
 public sealed record HubDeviceInfo(
     string Serial,
     byte Platform,
-    /// <summary>"1.1.6", without the beta.</summary>
-    string Firmware,
+    /// <summary>"1.1.7", without the beta; null when the platform read never
+    /// answered (the field is then omitted, spec 7.4).</summary>
+    string? Firmware,
     int Outputs,
     /// <summary>Beta number, 0 for a final; null when the platform reply is
     /// too short to say (spec 7.4).</summary>
@@ -29,7 +30,10 @@ public sealed record HubDeviceInfo(
     LinkDeviceLinkKind Link = LinkDeviceLinkKind.Usb,
     /// <summary>The board's own name: null when the firmware can't store one,
     /// empty when it can but is unnamed.</summary>
-    string? BoardName = null);
+    string? BoardName = null,
+    /// <summary>The vendor protocol from SYS.PROTOCOL_INFO; null for a legacy
+    /// board, which the hub refuses every CMD and poll for (spec 7.4).</summary>
+    LinkDeviceProtocol? Protocol = null);
 
 /// <summary>One device the hub drives. <see cref="Execute"/> blocks; the
 /// router calls it from that device's own worker, never the UI thread.</summary>

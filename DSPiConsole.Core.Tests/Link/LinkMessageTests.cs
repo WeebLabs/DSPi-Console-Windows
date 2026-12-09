@@ -227,7 +227,7 @@ public class LinkMessageTests
     [Fact]
     public void SpecExampleAuthReply()
     {
-        var ok = Decode<LinkOk>("""{"t": "ok", "id": 1, "session": 12, "role": "control", "policy": {"denied": [[240, 1], [83, 1]]}}""");
+        var ok = Decode<LinkOk>("""{"t": "ok", "id": 1, "session": 12, "role": "control", "policy": {"denied": [], "denied_ids": [[304, 0], [560, 0]]}}""");
         Assert.Equal(1, ok.Id);
         var body = ok.DecodeBody<LinkAuthOkBody>();
         Assert.Equal(12, body.Session);
@@ -235,8 +235,8 @@ public class LinkMessageTests
         Assert.Null(body.Token);
         var denied = body.Policy?.DeniedCommands ?? [];
         Assert.Equal(2, denied.Count);
-        Assert.Equal(0xF0, denied[0].BRequest);
-        Assert.Equal(LinkDirection.Get, denied[0].Direction);
+        Assert.Equal(0x0130, denied[0].Id);
+        Assert.Equal(LinkDirection.Set, denied[0].Direction);
     }
 
     [Fact]
@@ -390,12 +390,12 @@ public class LinkMessageTests
     // ── Spec 1.2 ──
 
     [Fact]
-    public void ThisBuildSpeaksOnePointTwo()
+    public void ThisBuildSpeaksOnePointThree()
     {
         var hello = new LinkHelloClient(new LinkClientInfo("PC", "DSPi Console", "1.1.6"), new LinkProtoVersion());
         var proto = Object(hello)["proto"]!;
         Assert.Equal(1, proto["major"]!.GetValue<int>());
-        Assert.Equal(2, proto["minor"]!.GetValue<int>());
+        Assert.Equal(3, proto["minor"]!.GetValue<int>());
         // Built without one, a hello still says which version it speaks.
         Assert.True(Object(new LinkHelloHub(new LinkHubInfo("u", "h", LinkHubKind.Console), LinkAuthMode.None, ["cmd"])).ContainsKey("proto"));
         Assert.True(Object(new LinkHelloClient(new LinkClientInfo("x"))).ContainsKey("proto"));

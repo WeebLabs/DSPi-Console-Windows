@@ -136,11 +136,15 @@ public class LinkFixtureTests
         var auth = Ok("auth_ok.json").DecodeBody<LinkAuthOkBody>();
         Assert.Equal(12, auth.Session);
         Assert.Equal(LinkRole.Control, auth.Role);
-        Assert.Equal((0xF0, LinkDirection.Get), auth.Policy!.DeniedCommands[0]);
+        // Spec 1.3: denied_ids carries command IDs; denied is sent empty.
+        Assert.Equal(new (ushort, LinkDirection)[] { (0x0130, LinkDirection.Set), (0x0230, LinkDirection.Set) }, auth.Policy!.DeniedCommands);
+        Assert.Empty(auth.Policy.Denied!);
 
         var devices = Ok("device_list_ok.json").DecodeBody<LinkDeviceListBody>().Devices;
         Assert.Equal("E46058388B1A2E2C", devices[0].Serial);
         Assert.Equal(32, devices[0].WireVersion);
+        Assert.Equal(new LinkDeviceProtocol(1, 0), devices[0].Protocol);
+        Assert.True(devices[0].SpeaksPaged);
 
         Assert.NotEmpty(Ok("auth_list_ok.json").DecodeBody<LinkAuthListBody>().Clients);
         Assert.NotEmpty(Ok("poll_subscribe_ok.json").DecodeBody<LinkPollSubscribeBody>().Granted);

@@ -520,18 +520,22 @@ public sealed class LinkAuthStoreTests : IDisposable
     }
 
     [Fact]
-    public void SwitchingToOpenClosesThePairingWindowButKeepsClients()
+    public void SwitchingTheModeClosesThePairingWindowAndRevokesEveryToken()
     {
         var store = MakeStore();
         store.AuthMode = LinkAuthMode.Pin;
         var pairing = PairSucceeding(store);
+        var revoked = new List<int>();
+        store.ClientRevoked += (_, cid) => revoked.Add(cid);
         store.BeginPairing();
 
+        // Spec 6.2 (D4): switching the auth mode either way revokes every token.
         store.AuthMode = LinkAuthMode.None;
         Assert.Null(store.ActivePin);
-        Assert.Single(store.Clients);
+        Assert.Empty(store.Clients);
+        Assert.Equal(new[] { pairing.Client!.Cid }, revoked);
         store.AuthMode = LinkAuthMode.Pin;
-        Assert.True(store.Authenticate(pairing.Token!, "10.0.0.1").Succeeded);
+        Assert.False(store.Authenticate(pairing.Token!, "10.0.0.1").Succeeded);
     }
 
     // ── Rate limiting (spec 6.2) ──

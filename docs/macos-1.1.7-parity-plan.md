@@ -101,7 +101,7 @@ Consequences for Windows today:
 | D1 | How to handle 1.1.6 boards | Copy the Mac. Control 1.1.7 only. Recognise a 1.1.6 board (probe STALL **and** 0x7F answers) well enough to show its version in the mismatch banner and update it through the old 0xF0. Never "connect" it. |
 | D2 | Which dspi-link ref to vendor | **Resolved 2026-12-09: fb24a67** (the user updated dspi-link; full 307-row coverage). Original analysis: `main` 4aec5ab lacks policy rows for 96 firmware commands (pins, input blocks, upmix v2, spatial, AC-3, PWM, RADIO). `pin-availability-policy` covers all but 50 (PWM, RADIO, some DIAG) and adds section 9.1.2 (Wi-Fi device link), with 10 owner decisions still open. The Mac shipped its own full 307-row table. Recommendation: wait for the user to update dspi-link (merge the branch and add PWM/RADIO rows) and vendor that. Failing that, take the branch plus the Mac's table for the missing rows. **The user noted dspi-link is behind; ask whether they will bring it up first.** |
 | D3 | Ship Wi-Fi device support in 1.1.7? | It is the largest item, and its spec (9.1.2) is unsettled, with Mac/spec field-name mismatches (`offline_reason` values, `holder` object vs string). Recommendation: yes, as the last phase, following the firmware wire format and the Mac UX. Link-sharing a Wi-Fi board (`link: "wifi"`) only once the spec decisions land. Also: does the user have a Pico W or Pico 2 W? |
-| D4 | Token revocation on an auth-mode change | Spec 7.12 says every mode change revokes every token, matching the Mac (f05d364). Windows deliberately keeps paired tokens (c154773). Recommendation: follow the spec. |
+| D4 | Token revocation on an auth-mode change | Spec 7.12 says every mode change revokes every token, matching the Mac (f05d364). Windows deliberately keeps paired tokens (c154773). **Resolved 2026-12-09: follow the spec** (the user chose it). |
 | D5 | Release shape | The Mac ships betas (1.1.7-beta1..3) and its updater now offers betas by default. Recommendation: Windows betas at phase boundaries once P5 lands (the first build that can talk to a 1.1.7 board), then a final. The 1.1.6 decision was one final release; confirm the change. |
 | D6 | Retry on TIMEOUT | Windows deliberately doesn't retry a timeout. Spec 1.3 section 8.1 now says: retry a read once after about 150 ms, and confirm a write by reading it back. Recommendation: follow the spec. |
 | D7 | Pin conflict UX | Windows' `PinConflictPrompt` ("choose a new pin here") has no Mac equivalent. The Mac lists held pins disabled with the owner named, and refuses with "GPIO n is held by X". Recommendation: adopt the Mac's board-driven model and retire the prompt, since the local rules it depends on are going. |
@@ -306,6 +306,14 @@ Mac bea9981 and the 2026-11-28 batch. Wait for D2 and D4. Releasable only after 
 - Browse restarts (30a006a, 5ec256c) only if Windows' DnsServiceBrowse shows the same staleness; test first.
 
 **L-f: Tests.** Port the 1.3 fixtures, plus refusal-reporting tests (4813c58).
+
+**Status (2026-12-09, uncommitted): L-a to L-d and L-f done; L-e and the gates open.**
+- **L-a:** dspi-link fb24a67 vendored. `LinkPolicy` is keyed by command ID, `denied_ids` sent (`denied` empty), hello minor 3, web page rebuilt from fb24a67 (`build.ps1` default updated).
+- **L-b, router:** every request is checked by the ID-keyed policy; the `ServesPagedToRemotes` bypass and all 1.1.6 opcode paths (RTA_CONTROL, SET_EQ_PARAM key, write-as-read classing) are gone. Analyser matching and poll keys use the full ID. Attribution skips the SETs the firmware documents as silent: RTA start/stop/reset, OUTPUT.LATENCY, FX.SUBHARM_SOLO, CS.BINDING, CS.SLOT_NAME. `device.rename` writes SYS.DEVICE_NAME 0x0124 (it was still sending 0x56 on page 0).
+- **L-b, device:** the device object carries `protocol` from the USB probe. The identity-read fallback no longer advertises "0.0.0": it omits `fw` and keeps the probe's protocol. Status pass-through, LAST_RESULT and the gate codes were already in place from P1 (`VendorGate`). **Deviation:** a legacy board is still not listed by this hub (spec says "may"), so `fw.install` over Link cannot reach one here; the local updater handles it.
+- **L-c:** replies leave in arrival order (a reply slot per request, as on the Mac), a cold snapshot is read on demand as the asking session, poll `len` 0 is bad_request, a poll for a board without protocol 1 is `unsupported`, `poll.error` maps the status to a 7.1 code with the hex status in msg, `hub.stats` has per-device cmds/errors/avg_rtt_ms, `/info` and the TXT counts list only online protocol-1 devices. D4: any auth-mode switch forgets every client (live sessions close 4002); under open access a stale `auth.token` gets the courtesy admin ok instead of an error. Snapshot epochs were already covered by the cache's read tokens.
+- **L-d:** `NetworkTransport.Protocol` comes from the device object (major 1 paged, none legacy, other unsupported), so a legacy remote board shows "needs a firmware update". The client refuses page-0 requests and zero-length GETs locally. **Fix found on the way:** Connected/Disconnected were raised on the Link receive loop, and the device's command-set read on connect then waited on that loop; they now run on an ordered chain off it.
+- **Tests:** 1128 pass. Router, poll, RTA-sharing, policy and transport tests were ported from 1.1.6 opcodes to command IDs; new tests cover reply order, cold snapshot, poll gates, `hub.stats`, silent SETs, the client gate and a legacy remote board.
 
 **Gates**
 - ⏸ Gate 1': Mac 1.1.7 hub with Windows client, and the reverse.
@@ -579,13 +587,14 @@ Protocol and transport
 - [ ] P4 "Saving to flash" for the active slot, per-refusal lock wording
 
 Link
-- [ ] P5 Re-vendor dspi-link, ID policy, `denied_ids`, minor 3, web rebuild
-- [ ] P5 `protocol` field, legacy 0x86 / poll unsupported, no "0.0.0" attach
-- [ ] P5 Status pass-through 0x08-0x7F, LAST_RESULT forward, gate replies
-- [ ] P5 Page-0 refusal, `len` 0 refusal, full-ID poll and analyser keys, chunk bulk, `device.rename` 0x0124
-- [ ] P5 Writer exclusion widened
-- [ ] P5 Cold snapshot, TOO_LARGE order, `poll.error` codes, `hub.stats`, `/info` shared only, snapshot epochs, token revocation (D4)
-- [ ] P5 Client gating on `protocol`, the "not connected because..." UI, PIN-cancel return, the verification items
+- [x] P5 Re-vendor dspi-link, ID policy, `denied_ids`, minor 3, web rebuild
+- [x] P5 `protocol` field, legacy 0x86 / poll unsupported, no "0.0.0" attach
+- [x] P5 Status pass-through 0x08-0x7F, LAST_RESULT forward, gate replies
+- [x] P5 Page-0 refusal, `len` 0 refusal, full-ID poll and analyser keys, chunk bulk, `device.rename` 0x0124
+- [x] P5 Writer exclusion widened
+- [x] P5 Cold snapshot, TOO_LARGE order, `poll.error` codes, `hub.stats`, `/info` shared only, snapshot epochs, token revocation (D4)
+- [x] P5 Client gating on `protocol`, the "not connected because..." UI
+- [ ] P5 L-e polish: PIN-cancel return, the verification items
 - [ ] P5 Gates 1', B', and the old Gates 2-4
 
 Settings and features

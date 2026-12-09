@@ -109,7 +109,8 @@ internal sealed class FakeLinkHub : IAsyncDisposable
             auth == LinkAuthMode.Pin ? pinSource ?? LinkPinSource.Window : null);
 
     public static LinkDeviceInfo Board(int handle = 0, string serial = "E46058388B1A2E2C") =>
-        new(handle, serial, "Living room", 1, "1.1.6", 0, 9, 8, 32, LinkDeviceState.Online, LinkDeviceLinkKind.Usb);
+        new(handle, serial, "Living room", 1, "1.1.7", 0, 9, 8, 32, LinkDeviceState.Online, LinkDeviceLinkKind.Usb,
+            Protocol: new LinkDeviceProtocol(1, 0));
 
     /// <summary>Runs the usual open-mode handshake: answers hello, the courtesy
     /// pair (session <paramref name="session"/>) and device.list.</summary>

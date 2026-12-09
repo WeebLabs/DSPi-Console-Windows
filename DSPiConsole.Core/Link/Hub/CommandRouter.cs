@@ -53,8 +53,7 @@ public sealed class CommandRouter : IDisposable
     private WriterEntry? _lastConsumed;
     private int _noDeviceLogged;
 
-    /// <summary>Code is the 16-bit command: the page (wIndex high byte, 0 for
-    /// the 1.1.6 opcodes) and bRequest.</summary>
+    /// <summary>Code is the 16-bit command ID.</summary>
     private readonly record struct WriterEntry(ulong Token, ushort Session, ushort Code, uint Param, DateTime At);
 
     /// <summary>Last time each session read analyser bands or bins or sent
@@ -65,38 +64,39 @@ public sealed class CommandRouter : IDisposable
     /// <summary>The firmware's own analyser idle timeout, so a swallowed STOP
     /// never keeps the analyser running longer than an unread one would.</summary>
     public static readonly TimeSpan RtaWatchWindow = TimeSpan.FromSeconds(5);
-    /// <summary>The analyser reads that count as watching: the paged
-    /// MEAS.RTA_BANDS, RTA_BINS and RTA_BANDS_ALL, and the 1.1.6 GET_BANDS,
-    /// GET_BINS and GET_BANDS_ALL (page 0).</summary>
-    private static readonly HashSet<ushort> RtaWatchCommands = new() { RtaWire.Bands, RtaWire.Bins, RtaWire.BandsAll, 0x0B, 0x0C, 0x0F };
+    /// <summary>The analyser reads that count as watching (spec 7.15):
+    /// MEAS.RTA_BANDS, RTA_BINS and RTA_BANDS_ALL, matched by full command ID.</summary>
+    public static IReadOnlySet<ushort> RtaWatchCommands { get; } = new HashSet<ushort> { RtaWire.Bands, RtaWire.Bins, RtaWire.BandsAll };
 
-    /// <summary>The 1.1.6 analyser reads, for the poll scheduler, which still
-    /// keys polls on the 8-bit opcode. Polls of paged commands are not served
-    /// yet (P5 of the 1.1.7 port).</summary>
-    public static IReadOnlySet<byte> RtaWatchCodeSet { get; } = new HashSet<byte> { 0x0B, 0x0C, 0x0F };
-
-    private const byte SetEqParam = 0x42;
-    // The 1.1.6 bulk opcodes, then the 1.1.7 bulk commands (STORE.ALL_PARAMS,
-    // ALL_PARAMS_CHUNK, MEAS.RTA_BANDS_ALL).
+    /// <summary>The commands the firmware flags BULK (STORE.ALL_PARAMS,
+    /// ALL_PARAMS_CHUNK, MEAS.RTA_BANDS_ALL): they get the bulk timeout.</summary>
     private static readonly HashSet<ushort> BulkCommands = new() { 0x0240, 0x0241, RtaWire.BandsAll };
 
-    /// <summary>The 16-bit command a request addresses: the page from the
-    /// wIndex high byte (0 for every 1.1.6 opcode) and bRequest.</summary>
-    public static ushort CommandId(LinkCmdRequest request) => (ushort)((request.WIndex & 0xFF00) | request.BRequest);
+    /// <summary>SETs the firmware documents as never sending a notification,
+    /// so they are not writers for attribution: their entry would only sit in
+    /// the queue and claim the next session's notification. The analyser's
+    /// start, stop and reset; OUTPUT.LATENCY (commands.md 8.5);
+    /// FX.SUBHARM_SOLO, which has no wire offset; CS.BINDING and CS.SLOT_NAME
+    /// (control_surfaces_spec). A same-value write sends none either, which
+    /// the attribution window absorbs.</summary>
+    private static readonly HashSet<ushort> NonNotifyingSets = new()
+    {
+        RtaWire.Start, RtaWire.Stop, RtaWire.ResetAverages,
+        0x0420, // OUTPUT.LATENCY
+        0x082B, // FX.SUBHARM_SOLO
+        0x0A20, // CS.BINDING
+        0x0A21, // CS.SLOT_NAME
+    };
 
-    /// <summary>A request of the paged protocol (firmware 1.1.7).</summary>
-    public static bool IsPaged(LinkCmdRequest request) => (request.WIndex >> 8) != 0;
+    /// <summary>The 16-bit command ID a request addresses (spec 8.2).</summary>
+    public static ushort CommandId(LinkCmdRequest request) => request.CommandId;
 
     /// <summary>Whether a session other than the given one holds a poll for
-    /// one of the codes (the hub wires this to its PollScheduler).</summary>
-    public Func<IReadOnlySet<byte>, ushort, bool>? OtherSessionPolls { get; set; }
+    /// one of the commands (the hub wires this to its PollScheduler).</summary>
+    public Func<IReadOnlySet<ushort>, ushort, bool>? OtherSessionPolls { get; set; }
 
     public Func<DateTime> Now { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>Serve paged requests to remote sessions without a policy
-    /// check. Tests only, until the policy is keyed by command ID (P5 of the
-    /// 1.1.7 port) and replaces this.</summary>
-    internal bool ServesPagedToRemotes { get; init; }
     public TimeSpan CommandTimeout { get; init; } = TimeSpan.FromSeconds(2);
     public TimeSpan BulkTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxInflightPerSession { get; init; } = 8;
@@ -126,15 +126,17 @@ public sealed class CommandRouter : IDisposable
     /// at once, before the device is touched, but answered in turn like every
     /// other command, on the router's worker. Every command completes exactly
     /// once, so a caller blocked on the completion always hears back.</summary>
-    public void Submit(LinkCmdRequest request, RouterSession session, Action<RoutedResult> completion)
+    public void Submit(LinkCmdRequest request, RouterSession session, Action<RoutedResult> answer)
     {
-        // 1. Role. Fails safe: an unclassified command is config, admin only.
-        // The policy table still keys on the 1.1.6 opcodes, so a paged request
-        // is served to this console and the hub only, until the policy is
-        // re-keyed by command ID (P5 of the 1.1.7 port).
-        if (IsPaged(request)
-                ? !ServesPagedToRemotes && session.Id is not (LinkSessionIds.Local or LinkSessionIds.Internal)
-                : !_policy.IsAllowed(session.Role, request.BRequest, request.Direction))
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        Action<RoutedResult> completion = result =>
+        {
+            Count(result.Response.Status, System.Diagnostics.Stopwatch.GetElapsedTime(started));
+            answer(result);
+        };
+        // 1. Role, by command ID and direction (spec 6.3). Fails safe: an
+        // unclassified command is config, admin only.
+        if (!_policy.IsAllowed(session.Role, request.CommandId, request.Direction))
         {
             Answer(Reject(request, LinkStatus.Denied));
             return;
@@ -160,6 +162,31 @@ public sealed class CommandRouter : IDisposable
             try { _queue.Add(() => completion(result)); }
             catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { completion(result); }
         }
+    }
+
+    // ── hub.stats (spec 7.9) ──
+
+    private long _commands;
+    private long _errors;
+    private long _rttTicks;
+
+    /// <summary>Commands answered, those not OK, and the mean time from
+    /// submission to answer, queueing included.</summary>
+    public (long Commands, long Errors, double AverageRttMs) Stats
+    {
+        get
+        {
+            long n = Interlocked.Read(ref _commands);
+            long ticks = Interlocked.Read(ref _rttTicks);
+            return (n, Interlocked.Read(ref _errors), n == 0 ? 0 : TimeSpan.FromTicks(ticks / n).TotalMilliseconds);
+        }
+    }
+
+    private void Count(LinkStatus status, TimeSpan elapsed)
+    {
+        Interlocked.Increment(ref _commands);
+        if (status != LinkStatus.Ok) Interlocked.Increment(ref _errors);
+        Interlocked.Add(ref _rttTicks, elapsed.Ticks);
     }
 
     /// <summary>The lock and in-flight checks, under the lock; null admits the
@@ -198,7 +225,7 @@ public sealed class CommandRouter : IDisposable
             try { result = Execute(request, session, generation, timeout); }
             catch (Exception ex)
             {
-                LinkLog.Write($"hub: command 0x{request.BRequest:X2} threw {ex.GetType().Name}");
+                LinkLog.Write($"hub: command 0x{request.CommandId:X4} threw {ex.GetType().Name}");
                 result = Reject(request, LinkStatus.Error);
             }
             finally
@@ -241,31 +268,22 @@ public sealed class CommandRouter : IDisposable
         if (shutDown || !_device.IsConnected || _device.Generation != generation)
         {
             if (session.Id != LinkSessionIds.Local && Interlocked.Increment(ref _noDeviceLogged) <= 10)
-                LinkLog.Write($"hub: router {_handle} refused 0x{request.BRequest:X2} from session {session.Id}: " +
+                LinkLog.Write($"hub: router {_handle} refused 0x{request.CommandId:X4} from session {session.Id}: " +
                               (shutDown ? "shut down" : !_device.IsConnected ? "board not connected" : $"generation {generation} became {_device.Generation}"));
             return Reject(request, LinkStatus.NoDevice);
         }
 
         // Decided here, in queue order, so a band read queued ahead of a STOP
-        // counts as watching.
-        // Answered as the board would: the 1.1.6 write-as-read acknowledged
-        // with 0x01, the paged STOP is a SET with no reply data.
+        // counts as watching. Answered as the board would: a SET, no data.
         if (RtaStopIsSwallowed(request, session.Id))
-            return new RoutedResult(new LinkCmdResponse(request.Tag, LinkStatus.Ok, IsPaged(request) ? Array.Empty<byte>() : new byte[] { 0x01 }), 0);
+            return new RoutedResult(new LinkCmdResponse(request.Tag, LinkStatus.Ok, Array.Empty<byte>()), 0);
 
-        // Anything that can change device state is a write for attribution:
-        // a paged SET, or a 1.1.6 command the policy doesn't class as a read
-        // (write-as-reads included). Not the analyser's start, stop and reset:
-        // they never notify, so their entry would only sit in the queue and
-        // claim the next session's notification (another console's RTA_CONFIG
-        // taken for our echo).
+        // Every SET that notifies is a write for attribution (a GET never
+        // changes anything in 1.1.7).
         ulong? token = null;
         WriterEntry? previous = null;
-        ushort code = CommandId(request);
-        bool isWrite = IsPaged(request)
-            ? request.Direction == LinkDirection.Set && !IsRtaControl(code)
-            : request.BRequest != LegacyRtaControl
-              && _policy.Classify(request.BRequest, request.Direction) != LinkCommandClass.Read;
+        ushort code = request.CommandId;
+        bool isWrite = request.Direction == LinkDirection.Set && !NonNotifyingSets.Contains(code);
         if (isWrite)
         {
             uint param = ParameterKey(request);
@@ -316,26 +334,17 @@ public sealed class CommandRouter : IDisposable
     }
 
     /// <summary>Which parameter a write targets, so repeats merge exactly where
-    /// the firmware coalesces. REQ_SET_EQ_PARAM sends wValue 0 and names its
-    /// channel and band in the payload.</summary>
-    public static uint ParameterKey(LinkCmdRequest request)
-    {
-        var p = request.Payload;
-        if (IsPaged(request) || request.BRequest != SetEqParam || p.Length < 2) return request.WValue;
-        return request.WValue | (uint)p[0] << 16 | (uint)p[1] << 24;
-    }
+    /// the firmware coalesces: a paged command addresses it in wValue.</summary>
+    public static uint ParameterKey(LinkCmdRequest request) => request.WValue;
 
     private bool RtaStopIsSwallowed(LinkCmdRequest request, ushort session)
     {
         // The scheduler's reads run as the hub; who they're for is asked of
         // the scheduler itself (OtherSessionPolls).
         if (session == LinkSessionIds.Internal) return false;
-        ushort code = CommandId(request);
-        // 1.1.6 had one RTA_CONTROL, with the action in wValue (0 stop, 1 start).
-        bool legacyControl = code == LegacyRtaControl;
-        bool start = code == RtaWire.Start || legacyControl && request.WValue == 1;
-        bool stop = code == RtaWire.Stop || legacyControl && request.WValue == 0;
-        if (legacyControl && !start && !stop) return false;
+        ushort code = request.CommandId;
+        bool start = code == RtaWire.Start;
+        bool stop = code == RtaWire.Stop;
         if (!start && !stop && !RtaWatchCommands.Contains(code)) return false;
         var now = Now();
         if (!stop)
@@ -353,13 +362,8 @@ public sealed class CommandRouter : IDisposable
             others = _rtaWatchers.Count > 0;
         }
         // Asked outside the lock: the scheduler has its own.
-        return others || (OtherSessionPolls?.Invoke(RtaWatchCodeSet, session) ?? false);
+        return others || (OtherSessionPolls?.Invoke(RtaWatchCommands, session) ?? false);
     }
-
-    /// <summary>1.1.6's RTA_CONTROL (start, stop, reset by wValue).</summary>
-    private const byte LegacyRtaControl = 0x0E;
-
-    private static bool IsRtaControl(ushort command) => command is RtaWire.Start or RtaWire.Stop or RtaWire.ResetAverages;
 
     private static RoutedResult Reject(LinkCmdRequest request, LinkStatus status) =>
         new(new LinkCmdResponse(request.Tag, status), 0);

@@ -37,7 +37,7 @@ public class LinkClientTests
     // ── Hello and open access ──
 
     [Fact]
-    public async Task HelloNamesTheConsoleAndSpeaksOnePointTwo()
+    public async Task HelloNamesTheConsoleAndSpeaksOnePointThree()
     {
         await using var hub = new FakeLinkHub();
         using var client = Client(hub);
@@ -46,7 +46,7 @@ public class LinkClientTests
         Assert.Equal("Studio PC", hello.Client.Name);
         Assert.Equal("DSPi Console", hello.Client.App);
         Assert.Equal("1.1.6", hello.Client.Version);
-        Assert.Equal(new LinkProtoVersion(1, 2), hello.Proto);
+        Assert.Equal(new LinkProtoVersion(1, 3), hello.Proto);
     }
 
     /// <summary>Open mode: the courtesy pair learns our session id (spec 6.1),

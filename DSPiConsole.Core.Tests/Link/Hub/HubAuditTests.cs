@@ -52,8 +52,10 @@ public sealed class HubAuditTests : IDisposable
         Assert.False(h.IsAuthenticated);
     }
 
+    /// <summary>Spec 6.2 (D4): switching the auth mode revokes every token,
+    /// so a paired session is closed with 4002 and must pair again.</summary>
     [Fact]
-    public void APairedSessionSurvivesTurningPairingOnAndIsAdminWhenOpen()
+    public void APairedSessionIsClosedWhenTheAuthModeChanges()
     {
         _auth.AuthMode = LinkAuthMode.Pin;
         var pin = _auth.BeginPairing();
@@ -61,40 +63,21 @@ public sealed class HubAuditTests : IDisposable
         h.ReceiveText(new LinkAuthPair(1, pin, "Phone", LinkRole.Viewer).Encode());
         Assert.True(SpinWait.SpinUntil(() => h.IsAuthenticated, 2000));
         _auth.AuthMode = LinkAuthMode.None;
-        _auth.AuthMode = LinkAuthMode.Pin;
-        Assert.Null(CloseCode(output, 300));
+        Assert.Equal((ushort?)LinkCloseCode.TokenRevoked, CloseCode(output, 2000));
     }
 
     [Theory]
-    [InlineData(LinkRole.Viewer)]
-    [InlineData(LinkRole.Control)]
-    public void APairedSessionGetsItsRoleBackWhenPairingReturns(LinkRole role)
+    [InlineData(LinkAuthMode.Pin, LinkAuthMode.None)]
+    [InlineData(LinkAuthMode.None, LinkAuthMode.Pin)]
+    public void ASwitchEitherWayForgetsEveryClient(LinkAuthMode from, LinkAuthMode to)
     {
         _auth.AuthMode = LinkAuthMode.Pin;
-        var paired = _auth.Pair(_auth.BeginPairing(), "Phone", role, "192.168.1.50");
-        var cid = paired.Client!.Cid;
-        var session = _hub.OpenSession(paired.Client.Role, clientId: cid);
-        Assert.Equal(role, session.Role);
-
-        _auth.AuthMode = LinkAuthMode.None;
-        Assert.Equal(LinkRole.Admin, session.Role);
-        _auth.AuthMode = LinkAuthMode.Pin;
-        Assert.Equal(role, session.Role);
-    }
-
-    [Fact]
-    public void ARoleChangedWhileOpenAppliesWhenPairingReturns()
-    {
-        _auth.AuthMode = LinkAuthMode.Pin;
-        var paired = _auth.Pair(_auth.BeginPairing(), "Phone", LinkRole.Admin, "192.168.1.50");
-        var cid = paired.Client!.Cid;
-        var session = _hub.OpenSession(paired.Client.Role, clientId: cid);
-
-        _auth.AuthMode = LinkAuthMode.None;
-        _auth.SetRole(cid, LinkRole.Viewer);
-        Assert.Equal(LinkRole.Admin, session.Role);   // open access: still an admin
-        _auth.AuthMode = LinkAuthMode.Pin;
-        Assert.Equal(LinkRole.Viewer, session.Role);
+        var paired = _auth.Pair(_auth.BeginPairing(), "Phone", LinkRole.Control, "192.168.1.50");
+        _auth.AuthMode = from;
+        if (from == LinkAuthMode.Pin) Assert.Single(_auth.Clients);
+        _auth.AuthMode = to;
+        Assert.Empty(_auth.Clients);
+        Assert.Null(_auth.Client(paired.Client!.Cid));
     }
 
     [Fact]

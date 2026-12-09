@@ -92,8 +92,9 @@ public sealed class LinkSessionHandlerTests : IDisposable
         return c;
     }
 
+    /// <summary>ROUTE.USER_VOLUME (0x0560), a control SET.</summary>
     private static LinkCmdRequest Volume(ushort tag, byte handle = 0) =>
-        new(tag, handle, LinkDirection.Set, 0xD2, 0, 2, payload: new byte[] { 0, 0, 0xA0, 0xC1 });
+        new(tag, handle, LinkDirection.Set, 0x60, 0, 0x0502, payload: new byte[] { 0, 0, 0xA0, 0xC1 });
 
     // ── hello and auth ──
 
@@ -110,7 +111,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         Assert.Contains(LinkCapability.Cmd, hello.Caps);
         Assert.Contains(LinkCapability.Lock, hello.Caps);
         Assert.Equal(8192, hello.Limits!.MaxPayload);
-        Assert.Equal(2, hello.Version.Minor);
+        Assert.Equal(3, hello.Version.Minor);
         Assert.True(c.Handler.IsAuthenticated);
     }
 
@@ -233,7 +234,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         var r = c.NextFrame<LinkCmdResponse>();
         Assert.Equal(42, r.Tag);
         Assert.Equal(LinkStatus.Ok, r.Status);
-        Assert.Contains(_device.Executed, e => e.BRequest == 0xD2);
+        Assert.Contains(_device.Executed, e => e.CommandId == 0x0560);
     }
 
     [Fact]
@@ -252,8 +253,74 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         _hub.AttachDevice(_device);
         var c = Hello();
-        c.Send(new LinkCmdRequest(3, 0, LinkDirection.Get, 0x7F, 0, 2, 9000));
+        c.Send(new LinkCmdRequest(3, 0, LinkDirection.Get, 0x20, 0, 0x0102, 9000));
         Assert.Equal(LinkStatus.TooLarge, c.NextFrame<LinkCmdResponse>().Status);
+    }
+
+    /// <summary>Spec 8.2: replies leave in the order the requests came, so a
+    /// TOO_LARGE decided at once waits for the command sent before it.</summary>
+    [Fact]
+    public void AnEarlyRefusalWaitsForTheCommandBeforeIt()
+    {
+        _device.Gate = new ManualResetEventSlim(false);
+        _hub.AttachDevice(_device);
+        var c = Hello();
+        c.Send(Volume(1));
+        c.Send(new LinkCmdRequest(2, 0, LinkDirection.Get, 0x20, 0, 0x0102, 9000));
+        Assert.False(c.Out.TryTake(out _, 200), "the refusal overtook the command before it");
+        _device.Gate.Set();
+        Assert.Equal((ushort)1, c.NextFrame<LinkCmdResponse>().Tag);
+        var refused = c.NextFrame<LinkCmdResponse>();
+        Assert.Equal(((ushort)2, LinkStatus.TooLarge), (refused.Tag, refused.Status));
+    }
+
+    /// <summary>Spec 7.5: with the cache cold the snapshot is read on demand,
+    /// not answered no_device.</summary>
+    [Fact]
+    public void AColdSnapshotIsReadOnDemand()
+    {
+        var blob = new byte[5920];
+        blob[0] = 38;
+        _device.Answer = r => r.CommandId == 0x0240 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : null!;
+        _hub.AttachDevice(_device);
+        var c = Hello();
+        c.Send(new LinkDeviceSnapshotRequest(6, 0));
+        var body = c.NextMessage<LinkOk>().DecodeBody<LinkSnapshotBody>();
+        Assert.Equal(38, body.WireVersion);
+        Assert.Equal(blob.Length, Convert.FromBase64String(body.BulkB64!).Length);
+    }
+
+    [Fact]
+    public void APollOfLengthZeroIsABadRequest()
+    {
+        _hub.AttachDevice(_device);
+        var c = Hello();
+        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(0, 0x10, 0, 0x0902, 0, 10) }));
+        Assert.Equal(LinkErrorCode.BadRequest, Assert.IsType<LinkErr>(c.NextMessage()).Code);
+    }
+
+    /// <summary>Spec 7.4: a board without protocol major 1 is never polled.</summary>
+    [Fact]
+    public void ALegacyBoardsPollIsUnsupported()
+    {
+        _device.Info = _device.Info with { Protocol = null };
+        _hub.AttachDevice(_device);
+        var c = Hello();
+        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(0, 0x10, 0, 0x0902, 41, 10) }));
+        Assert.Equal(LinkErrorCode.Unsupported, Assert.IsType<LinkErr>(c.NextMessage()).Code);
+    }
+
+    [Fact]
+    public void HubStatsCountTheDevicesCommands()
+    {
+        _hub.AttachDevice(_device);
+        var c = Hello();
+        c.Send(Volume(1));
+        c.NextFrame<LinkCmdResponse>();
+        c.Send(new LinkHubStatsRequest(9));
+        var stats = c.NextMessage<LinkOk>().DecodeBody<LinkHubStatsBody>();
+        var device = Assert.Single(stats.Devices!);
+        Assert.True(device.Cmds >= 1);
     }
 
     [Fact]
@@ -319,7 +386,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         var d = Assert.Single(list.Devices);
         Assert.Equal(0, d.Handle);
         Assert.Equal(LinkDeviceState.Online, d.State);
-        Assert.Equal("1.1.6", d.Fw);
+        Assert.Equal("1.1.7", d.Fw);
         _hub.DetachDevice();
         var changed = c.NextMessage<LinkDeviceChanged>();
         Assert.Equal(LinkDeviceState.Offline, changed.Device.State);
@@ -456,7 +523,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
         var c = Hello();
         c.Send(new LinkDeviceRename(7, 0, "Living room"));
         c.NextMessage<LinkOk>();
-        var write = _device.Executed.Last(r => r.BRequest == 0x56);
+        var write = _device.Executed.Last(r => r.CommandId == 0x0124);   // SYS.DEVICE_NAME
         Assert.Equal("Living room", Models.DeviceNameText.Decode(write.Payload));
     }
 
@@ -513,7 +580,7 @@ public sealed class LinkSessionHandlerTests : IDisposable
     {
         _hub.AttachDevice(_device);
         var c = Hello();
-        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(0, 0x7F, 0, 2, 7, 10) }));
+        c.Send(new LinkPollSubscribe(4, 0, new[] { new LinkPollSpec(0, 0x20, 0, 0x0102, 7, 10) }));
         var granted = c.NextMessage<LinkOk>().DecodeBody<LinkPollSubscribeBody>();
         Assert.Equal(10, Assert.Single(granted.Granted).Hz);
         var poll = c.NextFrame<LinkPollFrame>();
