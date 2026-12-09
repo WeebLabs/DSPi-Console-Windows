@@ -288,9 +288,6 @@ public static class CsLimits
     /// <c>on_delay</c>/<c>off_delay</c> pair is in 0.1 s units.</summary>
     public const double MacroDelayUnitSeconds = 0.01;
     public const double IndicatorDelayUnitSeconds = 0.1;
-
-    /// <summary>The only GPIOs a pot may occupy (ADC0..2). GPIO 29 (VSYS) excluded.</summary>
-    public static readonly byte[] AdcPins = { 26, 27, 28 };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

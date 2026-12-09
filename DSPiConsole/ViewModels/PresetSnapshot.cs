@@ -88,6 +88,9 @@ public class PresetSnapshot
     // per-pair I2S data pins for pairs 1..3.
     public byte[] SpdifRxPinsExt = new byte[3];
     public byte SpdifEnabledExt;
+    public bool SpdifRxEnabled = true;
+    public int SpdifRxCount = 1;
+    public bool I2sInputEnabled;
     public int I2sInputChannels;
     public byte[] I2sRxPinsExt = new byte[3];
 
@@ -281,6 +284,9 @@ public class PresetSnapshot
             snap.SpdifRxPinsExt[i] = vm.SpdifRxPinAt(i + 1);
             if (vm.SpdifInputEnabled(i + 1)) snap.SpdifEnabledExt |= (byte)(1 << i);
         }
+        snap.SpdifRxEnabled = vm.SpdifRxEnabled;
+        snap.SpdifRxCount = vm.SpdifEnabledCount;
+        snap.I2sInputEnabled = vm.I2sInputEnabled;
         snap.I2sInputChannels = vm.I2sInputChannels;
         snap.I2sRxPinsExt[0] = vm.I2sRxPinAt(1);
         snap.I2sRxPinsExt[1] = vm.I2sRxPinAt(2);
@@ -371,6 +377,9 @@ public class PresetSnapshot
         I2sInputRateHz = src.I2sInputRateHz;
         SpdifRxPinsExt = (byte[])src.SpdifRxPinsExt.Clone();
         SpdifEnabledExt = src.SpdifEnabledExt;
+        SpdifRxEnabled = src.SpdifRxEnabled;
+        SpdifRxCount = src.SpdifRxCount;
+        I2sInputEnabled = src.I2sInputEnabled;
         I2sInputChannels = src.I2sInputChannels;
         I2sRxPinsExt = (byte[])src.I2sRxPinsExt.Clone();
         AdatEnabled = src.AdatEnabled;
@@ -399,10 +408,6 @@ public static class PresetDiff
 
     // Number of enabled S/PDIF inputs from the 3-bit ext enable mask (input 0
     // is always enabled).
-    private static int SpdifInputCount(byte extMask) =>
-        1 + ((extMask & 1) != 0 ? 1 : 0) + ((extMask & 2) != 0 ? 1 : 0)
-          + ((extMask & 4) != 0 ? 1 : 0);
-
     private static bool Differs(float a, float b) => Math.Abs(a - b) > 0.05f;
 
     private static int Count(params bool[] changed) => changed.Count(c => c);
@@ -755,8 +760,12 @@ public static class PresetDiff
         // S/PDIF RX pins + instance enable
         if (old.SpdifRxPin != cur.SpdifRxPin)
             changes.Add(new("io.spdif-rx.0", "S/PDIF RX pin", $"GPIO {old.SpdifRxPin}", $"GPIO {cur.SpdifRxPin}"));
-        if (old.SpdifEnabledExt != cur.SpdifEnabledExt)
-            changes.Add(new("io.spdif-inst", "S/PDIF inputs", $"{SpdifInputCount(old.SpdifEnabledExt)}", $"{SpdifInputCount(cur.SpdifEnabledExt)}"));
+        if (old.SpdifRxCount != cur.SpdifRxCount)
+            changes.Add(new("io.spdif-inst", "S/PDIF inputs", $"{old.SpdifRxCount}", $"{cur.SpdifRxCount}"));
+        if (old.SpdifRxEnabled != cur.SpdifRxEnabled)
+            changes.Add(new("io.spdif-on", "S/PDIF input", old.SpdifRxEnabled ? "on" : "off", cur.SpdifRxEnabled ? "on" : "off"));
+        if (old.I2sInputEnabled != cur.I2sInputEnabled)
+            changes.Add(new("io.i2s-on", "I2S input", old.I2sInputEnabled ? "on" : "off", cur.I2sInputEnabled ? "on" : "off"));
         for (int i = 0; i < Math.Min(old.SpdifRxPinsExt.Length, cur.SpdifRxPinsExt.Length); i++)
             if (old.SpdifRxPinsExt[i] != cur.SpdifRxPinsExt[i])
                 changes.Add(new($"io.spdif-rx.{i + 1}", $"S/PDIF {i + 2} RX pin", $"GPIO {old.SpdifRxPinsExt[i]}", $"GPIO {cur.SpdifRxPinsExt[i]}"));

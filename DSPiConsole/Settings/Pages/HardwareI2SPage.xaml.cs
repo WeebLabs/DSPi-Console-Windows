@@ -1,6 +1,8 @@
 ﻿using System.ComponentModel;
 using System.Threading.Tasks;
 using DSPiConsole.Usb;
+using DSPiConsole.Core.Models;
+using System.Collections.Generic;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -27,33 +29,20 @@ namespace DSPiConsole.Settings.Pages;
 public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
 {
     private bool _suppress;
+    private bool _watchingPins;
     private readonly ComboBox[] _rxCombos;
 
     public HardwareI2SPage()
     {
         InitializeComponent();
 
-        // BCK can use any audio-capable GPIO; populate it once at
-        // construction with every ValidPins entry. RefreshConflicts
-        // only toggles IsEnabled and updates each item's Content
-        // label — it MUST NOT clear/rebuild the Items collection,
-        // because doing so races the popup-dismissal of a user
-        // selection and triggers "Element not found" (E_FAIL) in
-        // WinUI's ComboBox layout on the next tick.
-        foreach (var pin in HardwarePins.ValidPins)
-            BckPinCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-        foreach (var pin in HardwarePins.ValidPins)
-            SlaveBckCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-
-        // Same for the input's data pins — one combo per stereo pair, each
-        // tagged with its pair index so the shared handler knows which it is.
+        // Every pin picker is filled from the board's answer (RefreshConflicts):
+        // I2S_BCK_PIN_AVAIL for the master and slave clock pairs, and
+        // I2S_RX_PIN_AVAIL per data pair. Each data combo is tagged with its
+        // pair index so the shared handler knows which it is.
         _rxCombos = new[] { RxPinCombo0, RxPinCombo1, RxPinCombo2, RxPinCombo3 };
         for (int pair = 0; pair < _rxCombos.Length; pair++)
-        {
             _rxCombos[pair].Tag = pair;
-            foreach (var pin in HardwarePins.ValidPins)
-                _rxCombos[pair].Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-        }
 
         // Subscriptions go in Loaded/Unloaded so they survive sidebar
         // navigation cycles — see HardwareOutputAssignmentPage for the
@@ -92,6 +81,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         {
             Vm.PropertyChanged -= OnVmPropertyChanged;
             Vm.PropertyChanged += OnVmPropertyChanged;
+            if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
             // Re-sync from VM state in case events were missed while
             // we were unloaded (e.g., a preset switch happened while
             // the user was viewing a different Settings page).
@@ -102,7 +92,11 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         HardwarePins.PinAssignmentsChanged -= OnExternalPinChange;
-        if (Vm != null) Vm.PropertyChanged -= OnVmPropertyChanged;
+        if (Vm != null)
+        {
+            Vm.PropertyChanged -= OnVmPropertyChanged;
+            if (_watchingPins) { _watchingPins = false; Vm.UnwatchPins(); }
+        }
     }
 
     private void OnExternalPinChange() =>
@@ -128,6 +122,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             || e.PropertyName == nameof(MainViewModel.I2sClockPinModeSupported)
             || e.PropertyName == nameof(MainViewModel.I2sClockPinMode)
             || e.PropertyName == nameof(MainViewModel.I2sBckPinSlave)
+            || e.PropertyName == nameof(MainViewModel.I2sInputEnabled)
             || e.PropertyName == nameof(MainViewModel.I2sSlaveActive)
             || e.PropertyName == nameof(MainViewModel.I2sRxPin)
             || e.PropertyName == nameof(MainViewModel.I2sInputChannels)
@@ -179,7 +174,6 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
                 SelectByStringTag(ClockModeCombo, Vm.I2sClockMode);
 
             BckPinCard.Description = $"LRCK auto-assigned to GPIO {Vm.I2SBckPin + 1} (BCK + 1).";
-            BckPinCombo.IsEnabled = !Vm.AnySlotIsI2S && !slave;
 
             RefreshClockCards();
             RefreshInputCards();
@@ -222,6 +216,8 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         ClockHeading.Visibility = Vis(input);
         InputDivider.Visibility = Vis(input);
         InputHeading.Visibility = Vis(input);
+        InputBlockCard.Visibility = Vis(input);
+        InputBlockToggle.IsOn = input && Vm.I2sInputEnabled;
 
         // Channel selector only on parts with more than one stereo pair (RP2350).
         bool multi = input && Vm.I2sMaxInputChannels > 2;
@@ -279,130 +275,44 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
 
     private static Visibility Vis(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Refresh the BCK and slave-BCK pin pickers' per-item
-    /// state so that pins claimed by other features appear disabled and
-    /// labelled with their owner ("GPIO 6 (Output 1)"), while
-    /// still-selectable pins read as a plain "GPIO N". The Items
-    /// collection itself is never modified here — that's a hard
-    /// requirement because WinUI's ComboBox throws "Element not found"
-    /// (E_FAIL) when its Items are cleared/rebuilt on a dispatcher tick
-    /// that races the popup dismissal of a user selection. Both combos
-    /// are populated once, in the constructor.</summary>
+    /// <summary>The clock-pair and data-pin pickers, from the board's answer.
+    /// A clock pair takes BCK and BCK + 1 (LRCLK); the board's mask lists only
+    /// starts whose LRCLK is usable too and names what holds either pin. The
+    /// board refuses to move a clock pair that an I2S output is using (STATE),
+    /// which locks the picker with the reason.</summary>
     private void RefreshConflicts()
     {
         if (Vm == null) return;
+        string? unavailable = Vm.PinMapUnavailableReason;
 
         _suppress = true;
         try
         {
-            // ── BCK ──────────────────────────────────────────────────
-            // BCK reserves pin AND pin+1 (LRCK). An item is selectable
-            // iff
-            //   • it's the current BCK (always selectable so the user
-            //     can re-confirm), OR
-            //   • the pin isn't claimed by a non-clock feature, AND
-            //     pin+1 is audio-capable, AND
-            //     pin+1 isn't claimed by a non-clock feature.
-            // The current BCK/LRCK pair is exempted from the owner map
-            // here because both pins move atomically with the
-            // reassignment.
-            var owners = HardwarePins.BuildOwnerMap(Vm);
-            byte currentBck = Vm.I2SBckPin;
+            var bck = Vm.PinAvail(PinAvailKey.Bck(0));
+            string? bckLocked = unavailable
+                ?? (Vm.I2sSlaveActive ? "An external master drives BCK in I2S slave mode" : null)
+                ?? (Vm.AnySlotIsI2S || bck?.Status == PinAvailability.StatusState
+                    ? "All outputs must be S/PDIF before changing the BCK pin" : null);
+            PinPicker.Bind(BckPinCombo, Vm.PinChoices(PinAvailKey.Bck(0), Vm.I2SBckPin), Vm.I2SBckPin, bckLocked);
 
-            for (int i = 0; i < BckPinCombo.Items.Count; i++)
-            {
-                if (BckPinCombo.Items[i] is not ComboBoxItem item) continue;
-                if (item.Tag is not byte pin) continue;
-
-                byte lrck = (byte)(pin + 1);
-                bool isCurrent = pin == currentBck;
-                string? ownerLabel = null;
-
-                if (!isCurrent)
-                {
-                    // The pin can't be BCK for one of two reasons,
-                    // each labelled with exactly one owner so the
-                    // dropdown never reads as if a pin has two roles:
-                    //   • the pin itself is claimed by a feature →
-                    //     "GPIO 6 (OUT 1/2)",
-                    //   • or pin+1 (the would-be LRCK) is invalid or
-                    //     already claimed → "GPIO 5 (LRCK Conflict)".
-                    //     Both LRCK-side cases collapse to the same
-                    //     label; the user doesn't need to distinguish
-                    //     "would land on a reserved GPIO" from "would
-                    //     overlap a feature" — they're both the same
-                    //     fix (pick a different BCK).
-                    if (owners.TryGetValue(pin, out var owner)
-                        && owner != "BCK" && owner != "LRCK")
-                        ownerLabel = owner;
-                    else if (!HardwarePins.IsAudioCapable(lrck))
-                        ownerLabel = "LRCK Conflict";
-                    else if (owners.TryGetValue(lrck, out var nextOwner)
-                             && nextOwner != "BCK" && nextOwner != "LRCK")
-                        ownerLabel = "LRCK Conflict";
-                }
-
-                item.Content = ownerLabel != null
-                    ? $"GPIO {pin} ({ownerLabel})"
-                    : $"GPIO {pin}";
-                item.IsEnabled = ownerLabel == null;
-            }
-            SelectPinInCombo(BckPinCombo, currentBck);
-
-            // ── Slave BCK (SPLIT mode) — reserves pin AND pin+1 (LRCLK) ──
             if (Vm.I2sClockPinModeSupported)
             {
-                var slaveOwners = HardwarePins.BuildOwnerMap(Vm, excludeI2sBckSlaveSelf: true);
-                byte currentSlave = Vm.I2sBckPinSlave;
-                for (int i = 0; i < SlaveBckCombo.Items.Count; i++)
-                {
-                    if (SlaveBckCombo.Items[i] is not ComboBoxItem item || item.Tag is not byte pin) continue;
-                    byte lrck = (byte)(pin + 1);
-                    bool isCurrent = pin == currentSlave;
-                    string? ownerLabel = null;
-                    if (!isCurrent)
-                    {
-                        if (slaveOwners.TryGetValue(pin, out var owner)
-                            && owner != "Slave BCK" && owner != "Slave LRCK")
-                            ownerLabel = owner;
-                        else if (!HardwarePins.IsAudioCapable(lrck))
-                            ownerLabel = "LRCK Conflict";
-                        else if (slaveOwners.TryGetValue(lrck, out var nextOwner)
-                                 && nextOwner != "Slave BCK" && nextOwner != "Slave LRCK")
-                            ownerLabel = "LRCK Conflict";
-                    }
-                    item.Content = ownerLabel != null ? $"GPIO {pin} ({ownerLabel})" : $"GPIO {pin}";
-                    item.IsEnabled = ownerLabel == null;
-                }
-                SelectPinInCombo(SlaveBckCombo, currentSlave);
+                var slaveKey = PinAvailKey.Bck(1);
+                string? slaveLocked = unavailable
+                    ?? (Vm.PinAvail(slaveKey)?.Status == PinAvailability.StatusState
+                        ? "The slave clock pair can't move while it is in use" : null);
+                PinPicker.Bind(SlaveBckCombo, Vm.PinChoices(slaveKey, Vm.I2sBckPinSlave), Vm.I2sBckPinSlave, slaveLocked);
             }
 
-            // ── Input data pins — every pair the part has ─────────────
-            // Each pair excludes only its own claim, so an active sibling's
-            // pin still shows as taken. A parked pair's pin reserves nothing,
-            // so a combo offers the pins other parked pairs hold too.
+            // Data pins: claim mode for a pair that is on, store mode for a
+            // parked one (its pin is a stored choice, marked "held by").
             if (Vm.InputI2sSupported)
             {
                 int pairs = Math.Min(Vm.I2sMaxPairs, _rxCombos.Length);
-                for (int pair = 0; pair < _rxCombos.Length; pair++)
+                for (int pair = 0; pair < pairs; pair++)
                 {
-                    if (pair >= pairs) continue; // hidden card — skip
-                    var combo = _rxCombos[pair];
-                    var rxOwners = HardwarePins.BuildOwnerMap(Vm, excludeI2sRxPair: pair);
                     byte currentRx = Vm.I2sRxPinAt(pair);
-
-                    for (int i = 0; i < combo.Items.Count; i++)
-                    {
-                        if (combo.Items[i] is not ComboBoxItem item || item.Tag is not byte pin) continue;
-
-                        string? ownerLabel = null;
-                        if (pin != currentRx && rxOwners.TryGetValue(pin, out var owner))
-                            ownerLabel = owner;
-
-                        item.Content = ownerLabel != null ? $"GPIO {pin} ({ownerLabel})" : $"GPIO {pin}";
-                        item.IsEnabled = ownerLabel == null;
-                    }
-                    SelectPinInCombo(combo, currentRx);
+                    PinPicker.Bind(_rxCombos[pair], Vm.PinChoices(PinAvailKey.I2sRx(pair), currentRx), currentRx, unavailable);
                 }
             }
         }
@@ -417,7 +327,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     private async void OnBckPinChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
-        if (BckPinCombo.SelectedItem is not ComboBoxItem item || item.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(BckPinCombo) is not byte newPin || newPin == Vm.I2SBckPin) return;
 
         ClearStatus();
         var status = await Task.Run(() => Vm.SetI2SBckPin(newPin));
@@ -434,13 +344,11 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             return;
         }
 
-        _suppress = true;
-        SelectPinInCombo(BckPinCombo, Vm.I2SBckPin);
-        _suppress = false;
+        PinPicker.Select(BckPinCombo, Vm.I2SBckPin);
 
         if (status == PinConfigResult.PinInUse)
         {
-            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm),
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.I2sClock, 0),
                 $"GPIO {newPin} or {newPin + 1} is already in use",
                 newPin, (byte)(newPin + 1));
         }
@@ -451,21 +359,6 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
                 PinConfigResult.OutputActive => "All outputs must be S/PDIF before changing BCK pin",
                 _ => $"Failed to set BCK pin (0x{status:X2})"
             }, true);
-        }
-    }
-
-    /// <summary>Select the combo entry whose byte Tag matches
-    /// <paramref name="pin"/>. No-op if no match — leaves the
-    /// previous selection in place rather than blanking the combo.</summary>
-    private static void SelectPinInCombo(ComboBox combo, byte pin)
-    {
-        for (int i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is ComboBoxItem item && item.Tag is byte p && p == pin)
-            {
-                combo.SelectedIndex = i;
-                return;
-            }
         }
     }
 
@@ -530,8 +423,8 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         if (status == PinConfigResult.PinInUse)
         {
             ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, excludeI2sBckSlaveSelf: true),
-                "The slave clock pair overlaps another pin — free it first.",
+                HardwarePins.BuildAssignmentMap(Vm, PinFunction.I2sClock, 1),
+                "Can't split the clock pins: the slave pair is in use", "Can't split the clock pins:",
                 Vm.I2sBckPinSlave, (byte)(Vm.I2sBckPinSlave + 1));
             DispatcherQueue.TryEnqueue(Refresh);
             return;
@@ -546,7 +439,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     private async void OnSlaveBckChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
-        if (SlaveBckCombo.SelectedItem is not ComboBoxItem item || item.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(SlaveBckCombo) is not byte newPin || newPin == Vm.I2sBckPinSlave) return;
         ClearStatus();
 
         var status = await Task.Run(() => Vm.SetI2sBckPinSlave(newPin));
@@ -557,13 +450,11 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             ShowStatus($"Slave BCK set to GPIO {newPin}, LRCLK = GPIO {newPin + 1}", false);
             return;
         }
-        _suppress = true;
-        SelectPinInCombo(SlaveBckCombo, Vm.I2sBckPinSlave);
-        _suppress = false;
+        PinPicker.Select(SlaveBckCombo, Vm.I2sBckPinSlave);
         if (status == PinConfigResult.PinInUse)
         {
             ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, excludeI2sBckSlaveSelf: true),
+                HardwarePins.BuildAssignmentMap(Vm, PinFunction.I2sClock, 1),
                 $"GPIO {newPin} or {newPin + 1} is already in use",
                 newPin, (byte)(newPin + 1));
             return;
@@ -575,6 +466,31 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     }
 
     // ── Input handlers ──────────────────────────────────────────────────────
+
+    /// <summary>Switch the I2S input block. On reserves the clock pair (when no
+    /// I2S output already runs it) and the counted data pins as one unit.</summary>
+    private async void OnInputBlockToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        bool on = InputBlockToggle.IsOn;
+        if (on == Vm.I2sInputEnabled) return;
+        var pins = (Vm.AnySlotIsI2S ? Array.Empty<int>() : Vm.ActiveI2sClockPins)
+            .Concat(Enumerable.Range(0, Vm.I2sActivePairs).Select(p => (int)Vm.I2sRxPinAt(p))).ToList();
+
+        ClearStatus();
+        var vm = Vm;
+        var (status, conflict) = await Task.Run(() =>
+        {
+            var st = vm.SetI2sInputEnable(on);
+            return (st, st == PinConfigResult.PinInUse && on ? vm.DescribePinConflict(pins, PinFunction.I2sRx, -1) : null);
+        });
+        var (text, isError) = InputBlockMessage(status, $"I2S input {(on ? "enabled" : "disabled")}",
+            "the I2S input", "I2S", conflict);
+        ShowStatus(text, isError);
+        HardwarePins.RaisePinAssignmentsChanged();
+        _ = Task.Run(vm.FetchI2sInputConfig);
+        DispatcherQueue.TryEnqueue(Refresh);
+    }
 
     private async void OnChannelsChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -605,78 +521,30 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         DispatcherQueue.TryEnqueue(Refresh);
     }
 
-    /// <summary>Raising the channel count activates the pairs above the current
-    /// one, and one of their data pins is taken. Work out which pair, offer a free
-    /// pin for it, and raise the count once it has moved.</summary>
-    private async Task PromptForPairPinAsync(int count)
+    /// <summary>The board refused to raise the channel count: a data pin of a
+    /// pair the raise brings up is held. Name the holders; each pair's picker
+    /// lists the free pins to move to.</summary>
+    private Task PromptForPairPinAsync(int count)
     {
-        if (Vm == null) return;
-        // No self-exclusion: we are looking for whatever blocks a pair that is
-        // not on yet, so every pair currently holding a pin has to be visible.
-        // excludeI2sRxSelf hides pair 0 — pass it here and pair 0's GPIO reads as
-        // free and gets offered as the fix for a clash with pair 0.
-        var claims = HardwarePins.BuildAssignmentMap(Vm);
-
-        // Every pair the raise brings up, not merely the first that clashes: three
-        // pairs can be blocked by three different things, and fixing one at a time
-        // would just be refused on the next with no sign of how many remain.
-        var blocked = new List<int>();
-        var rows = new List<PinReassignment>();
+        if (Vm == null) return Task.CompletedTask;
         int oldPairs = Vm.I2sActivePairs;
+        var pins = new List<byte>();
         for (int pair = oldPairs; pair < count / 2; pair++)
         {
             byte pin = Vm.I2sRxPinAt(pair);
-            if (claims.TryGetValue(pin, out var owner))
-            {
-                blocked.Add(pair);
-                rows.Add(new PinReassignment(PairLabel(pair), pin, owner));
-                continue;
-            }
             // Two pairs the raise brings up on one parked GPIO clash with each
             // other too (firmware check_i2s_rx_pin with the new count).
-            for (int other = oldPairs; other < pair; other++)
-            {
-                if (Vm.I2sRxPinAt(other) != pin) continue;
-                blocked.Add(pair);
-                rows.Add(new PinReassignment(PairLabel(pair), pin,
-                    new PinAssignment(pin, PairLabel(other), PinRole.Input, Id)));
-                ShowStatus($"GPIO {pin} is set on both {PairLabel(other)} and {PairLabel(pair)}", true);
-                break;
-            }
+            for (int other = 0; other < pair; other++)
+                if (Vm.I2sRxPinAt(other) == pin)
+                {
+                    ShowStatus($"GPIO {pin} is set on both {PairLabel(other)} and {PairLabel(pair)}", true);
+                    return Task.CompletedTask;
+                }
+            pins.Add(pin);
         }
-        if (rows.Count == 0)
-        {
-            ShowStatus("A pair's data pin conflicts — assign different GPIOs first", true);
-            return;
-        }
-
-        // Candidates: what reserves a pin once the count is raised. That is
-        // everything active now plus the pairs the raise brings up that keep
-        // their pins; parked pairs above the new count reserve nothing. The
-        // pairs being moved are excluded, since they are what we reassign; a
-        // pair that stays keeps its pin even when a moving pair shared it.
-        var rxClaims = HardwarePins.BuildAssignmentMap(Vm);
-        for (int pair = 0; pair < count / 2; pair++)
-        {
-            if (blocked.Contains(pair)) continue;
-            byte pin = Vm.I2sRxPinAt(pair);
-            if (!rxClaims.ContainsKey(pin))
-                ((Dictionary<byte, PinAssignment>)rxClaims)[pin] =
-                    new PinAssignment(pin, PairLabel(pair), PinRole.Input, Id);
-        }
-
-        await PinConflictPrompt.ShowAsync(XamlRoot, rows, rxClaims, HardwarePins.ValidPins,
-            async pins =>
-            {
-                for (int i = 0; i < blocked.Count; i++)
-                    if (await Task.Run(() => Vm.SetI2sRxPin(pins[i], blocked[i])) != PinConfigResult.Success)
-                        return false;
-                if (await Task.Run(() => Vm.SetI2sInputChannels(count)) != PinConfigResult.Success) return false;
-                HardwarePins.RaisePinAssignmentsChanged();
-                ShowStatus($"{count} channels, {blocked.Count} pin{(blocked.Count == 1 ? "" : "s")} reassigned", false);
-                return true;
-            });
-        DispatcherQueue.TryEnqueue(Refresh);
+        ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm),
+            "Can't raise the channel count: a data pin is in use", "Can't raise the channel count:", pins.ToArray());
+        return Task.CompletedTask;
     }
 
     private async void OnI2sRxPinChanged(object sender, SelectionChangedEventArgs e)
@@ -684,7 +552,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         if (_suppress || Vm == null) return;
         if (sender is not ComboBox combo) return;
         int pair = combo.Tag is int t ? t : 0;
-        if (combo.SelectedItem is not ComboBoxItem item || item.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(combo) is not byte newPin || newPin == Vm.I2sRxPinAt(pair)) return;
 
         ClearStatus();
         var status = await Task.Run(() => Vm.SetI2sRxPin(newPin, pair));
@@ -695,14 +563,12 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             return;
         }
 
-        _suppress = true;
-        SelectPinInCombo(combo, Vm.I2sRxPinAt(pair));
-        _suppress = false;
+        PinPicker.Select(combo, Vm.I2sRxPinAt(pair));
 
         if (status == PinConfigResult.PinInUse)
         {
             ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, excludeI2sRxPair: pair),
+                HardwarePins.BuildAssignmentMap(Vm, PinFunction.I2sRx, pair),
                 $"GPIO {newPin} is already in use", newPin);
         }
         else

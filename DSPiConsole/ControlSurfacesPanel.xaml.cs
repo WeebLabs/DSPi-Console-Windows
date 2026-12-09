@@ -233,6 +233,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _vm.CsAuxChanged += OnAuxChanged;
         _vm.CsBindingsReread -= OnBindingsReread;
         _vm.CsBindingsReread += OnBindingsReread;
+        _vm.PinMapChanged -= OnPinMapChanged;
+        _vm.PinMapChanged += OnPinMapChanged;
+        // Unloaded dropped the watches; cards kept since still need them.
+        foreach (var slot in _pinRefreshers.Keys) WatchCsSlot(slot);
 
         // Catch up on anything that happened while we were detached.
         if (_seenGeneration != s_reloadGeneration)
@@ -256,6 +260,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
 
     private void OnPanelUnloaded(object sender, RoutedEventArgs e)
     {
+        _vm.PinMapChanged -= OnPinMapChanged;
+        UnwatchAllCsSlots();
         StopMacroPoll();
         StopDisplayPoll();
         _vm.PropertyChanged -= OnVmPropertyChanged;
@@ -848,36 +854,32 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     {
         var combo = new ComboBox { MinWidth = 160 };
 
-        // Fill (or refill) the candidate list. Called on build and again in place
-        // whenever another slot claims/frees a pin, so the options stay current
-        // without recreating the card body (which would flash its Apply buttons).
+        // Fill (or refill) from the board's CS.BINDING_PIN_AVAIL for this slot
+        // and type. Called on build and again in place whenever the pin map
+        // moves, so the options stay current without recreating the card body
+        // (which would flash its Apply buttons).
         void Populate()
         {
             var draft = _drafts[slot];
             byte current = isSecond ? draft.Gpio1 : draft.Gpio0;
-            var candidates = FreePins(slot, adcOnly).ToList();
-            if (current != CsLimits.GpioUnused && !candidates.Contains(current)) candidates.Add(current);
-            candidates.Sort();
-
-            combo.Items.Clear();
-            int sel = -1;
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                combo.Items.Add(new ComboBoxItem { Content = $"GPIO {candidates[i]}", Tag = candidates[i] });
-                if (candidates[i] == current) sel = i;
-            }
-            combo.SelectedIndex = sel;
+            PinPicker.Bind(combo, PinCandidates(slot, isSecond), current, _vm.PinMapUnavailableReason);
         }
         Populate();
+        WatchCsSlot(slot);
 
         combo.SelectionChanged += (_, _) =>
         {
-            if (_building) return;
-            if (combo.SelectedItem is ComboBoxItem it && it.Tag is byte pin)
+            if (_building || PinPicker.SelectedPin(combo) is not byte pin) return;
+            if (isSecond) _drafts[slot].Gpio1 = pin; else _drafts[slot].Gpio0 = pin;
+            RefreshStatusIndicators();
+            // The sibling channel's list leaves this pin out.
+            DispatcherQueue.TryEnqueue(() =>
             {
-                if (isSecond) _drafts[slot].Gpio1 = pin; else _drafts[slot].Gpio0 = pin;
-                RefreshStatusIndicators();
-            }
+                if (!_pinRefreshers.TryGetValue(slot, out var mine)) return;
+                _building = true;
+                try { foreach (var r in mine) r(); }
+                finally { _building = false; }
+            });
         };
 
         if (!_pinRefreshers.TryGetValue(slot, out var list))
@@ -886,6 +888,47 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _slotPinCombos[(slot, isSecond)] = combo;
         return combo;
     }
+
+    /// <summary>Pin rows for one role of a binding: the board's answer for this
+    /// slot and type (it owns the ADC, PWM-slice, mux and button-sharing rules),
+    /// with the sibling encoder pin left out so the two channels can't collide.
+    /// A button may also join a pin other buttons hold.</summary>
+    private IReadOnlyList<PinChoice> PinCandidates(int slot, bool isSecond)
+    {
+        var d = _drafts[slot];
+        bool twoPin = (_vm.CsCaps?.DescFor(d.Type)?.PinCount ?? 1) >= 2;
+        byte current = isSecond ? d.Gpio1 : d.Gpio0;
+        byte? sibling = twoPin ? (isSecond ? d.Gpio0 : d.Gpio1) : null;
+        var avail = _vm.CsPinAvail(slot, d.Type);
+        return _vm.PinChoices(avail, PinPickerMode.Claim, PinFunction.ControlSurface, slot,
+                current == CsLimits.GpioUnused ? null : current, isSecond ? 1 : 0,
+                extraFree: d.Type == CsType.Button ? avail?.Shareable ?? 0 : 0)
+            .Where(c => c.Pin != sibling).ToList();
+    }
+
+    // ── Pin map watching ──
+
+    private readonly HashSet<int> _csWatched = new();
+
+    /// <summary>Keep the board's availability for a slot with a pin editor fresh.</summary>
+    private void WatchCsSlot(int slot)
+    {
+        if (_csWatched.Add(slot)) _vm.WatchCsPins(slot);
+    }
+
+    private void UnwatchCsSlot(int slot)
+    {
+        if (_csWatched.Remove(slot)) _vm.UnwatchCsPins(slot);
+    }
+
+    private void UnwatchAllCsSlots()
+    {
+        foreach (var slot in _csWatched) _vm.UnwatchCsPins(slot);
+        _csWatched.Clear();
+    }
+
+    /// <summary>The board's map moved: refill every pin picker in place.</summary>
+    private void OnPinMapChanged() => DispatcherQueue.TryEnqueue(() => RefreshOtherSlotPins(-1));
 
     private FrameworkElement? BuildOperandRows(int slot, CsNounDesc nd)
     {
@@ -1834,6 +1877,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _slotSummaries.Remove(slot);
         _slotApply.Remove(slot);
         _pinRefreshers.Remove(slot);
+        UnwatchCsSlot(slot);
         _slotPinCombos.Remove((slot, false));
         _slotPinCombos.Remove((slot, true));
         _channelRelabel.Remove(slot);
@@ -2174,14 +2218,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         return false;
     }
 
-    /// <summary>GPIOs not claimed by any other feature (or another CS slot).</summary>
-    private IEnumerable<byte> FreePins(int slot, bool adcOnly)
-    {
-        var owners = HardwarePins.BuildOwnerMap(_vm, excludeCsSlot: slot);
-        var pool = adcOnly ? CsLimits.AdcPins : HardwarePins.ValidPins;
-        foreach (var pin in pool)
-            if (!owners.ContainsKey(pin)) yield return pin;
-    }
+    /// <summary>Free pins for a new binding of <paramref name="type"/> in a slot,
+    /// in pin order, from the board's answer.</summary>
+    private IReadOnlyList<byte> FreePins(int slot, CsType type, int role = 0) =>
+        _vm.CsPinAvail(slot, type)?.FreePins(role) ?? Array.Empty<byte>();
 
     private IEnumerable<(int noun, CsNounDesc nd)> AvailableNouns(CsType type)
     {
@@ -2301,10 +2341,14 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             return b;
         }
 
-        // Pins.
-        var free = FreePins(slot, adcOnly).ToList();
-        if (free.Count > 0) b.Gpio0 = free[0];
-        if (twoPins) b.Gpio1 = free.Count > 1 ? free[1] : CsLimits.GpioUnused;
+        // Pins: the first the board says is free for this type, else its first
+        // valid one, else a fallback until it has answered.
+        var avail = _vm.CsPinAvail(slot, type);
+        b.Gpio0 = FreePins(slot, type) is { Count: > 0 } free ? free[0]
+            : avail?.ValidPins() is { Count: > 0 } valid ? valid[0] : _vm.FallbackPin;
+        if (twoPins)
+            b.Gpio1 = FreePins(slot, type, 1).Where(p => p != b.Gpio0).Cast<byte?>().FirstOrDefault()
+                ?? (byte)(b.Gpio0 == 0 ? 1 : 0);
 
         if (type == CsType.Button) b.Event = (byte)CsEvent.Press;
 

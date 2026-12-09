@@ -115,7 +115,7 @@ public partial class MainViewModel
 
         var live = _device.GetI2SClockMode();
         _i2sClockMode = live ?? want;
-        if (before != _i2sClockMode) RecordIoUndo(() => SetI2sClockMode(before));
+        if (before != _i2sClockMode) RecordIoUndo(() => SetI2sClockMode(before), c => { if (c.ClockMode != null) c.ClockMode = before; });
         _i2sSlaveStatus = _device.GetI2SSlaveStatus();
         _dispatcher.TryEnqueue(() =>
         {
@@ -136,7 +136,7 @@ public partial class MainViewModel
         if (status == PinConfigResult.Success)
         {
             _i2sClockPinMode = want;
-            if (before != want) RecordIoUndo(() => SetI2sClockPinMode(before));
+            if (before != want) RecordIoUndo(() => SetI2sClockPinMode(before), c => { if (c.ClockPinMode != null) c.ClockPinMode = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sClockPinMode));
@@ -156,7 +156,7 @@ public partial class MainViewModel
         if (status == PinConfigResult.Success)
         {
             _i2sBckPinSlave = pin;
-            if (before != pin) RecordIoUndo(() => SetI2sBckPinSlave(before));
+            if (before != pin) RecordIoUndo(() => SetI2sBckPinSlave(before), c => { if (c.BckPins is { } a) a[1] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2sBckPinSlave)));
             CheckDirty();
         }

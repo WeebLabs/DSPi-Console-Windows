@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using DSPiConsole.Core.Models;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -14,15 +15,15 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// System › Overview — a read-only map of every GPIO the device is holding.
+/// System › Overview — a read-only map of every GPIO the device reports, from
+/// its claim list (SYS.PIN_CLAIMS).
 ///
 /// <para>
-/// Only <b>held</b> pins are listed. A feature that is configured but switched
-/// off reserves nothing on the device and so appears nowhere here: a disabled
-/// optional S/PDIF input, ADAT while stopped, a control interface that is down,
-/// a control-surface binding the device refused at boot. That is not a
-/// simplification for the sake of the page — it is the firmware's own rule, and
-/// the pin pickers on the other pages follow it too.
+/// The map colours the pins a function holds now. A feature that is configured
+/// but switched off holds nothing (a disabled S/PDIF input, ADAT while stopped,
+/// a control interface that is down): its pin is a stored preference that
+/// blocks nothing, so the map shows it free, and the breakdown lists it after
+/// the held ones, dimmed, so you can still see where it would go.
 /// </para>
 ///
 /// <para>
@@ -83,21 +84,21 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
     /// which mixes all five — each role section shows one colour alone. On the
     /// map the colour is the secondary cue anyway: the reliable read is claimed
     /// (saturated) against free (grey).</para></summary>
-    private static Color RoleTint(PinRole role) => role switch
+    private static Color RoleTint(PinCategory role) => role switch
     {
-        PinRole.Output => Color.FromArgb(255, 0x02, 0x78, 0xC7),   // blue
-        PinRole.Clock => Color.FromArgb(255, 0xBA, 0x38, 0x22),    // brick
-        PinRole.Input => Color.FromArgb(255, 0x04, 0x85, 0x6F),    // teal
-        PinRole.Control => Color.FromArgb(255, 0x95, 0x43, 0xA7),  // orchid
+        PinCategory.Output => Color.FromArgb(255, 0x02, 0x78, 0xC7),   // blue
+        PinCategory.Clock => Color.FromArgb(255, 0xBA, 0x38, 0x22),    // brick
+        PinCategory.Input => Color.FromArgb(255, 0x04, 0x85, 0x6F),    // teal
+        PinCategory.Control => Color.FromArgb(255, 0x95, 0x43, 0xA7),  // orchid
         _ => Color.FromArgb(255, 0x9E, 0x61, 0x04),                // amber
     };
 
-    private static string RoleTitle(PinRole role) => role switch
+    private static string RoleTitle(PinCategory role) => role switch
     {
-        PinRole.Output => "Outputs",
-        PinRole.Clock => "Clocks",
-        PinRole.Input => "Inputs",
-        PinRole.Control => "Control",
+        PinCategory.Output => "Outputs",
+        PinCategory.Clock => "Clocks",
+        PinCategory.Input => "Inputs",
+        PinCategory.Control => "Control",
         _ => "Other",
     };
 
@@ -165,25 +166,40 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
         BodyPanel.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         if (!connected) return;
 
-        var rows = HardwarePins.ActiveAssignments(Vm);
-        var claims = rows.ToDictionary(r => r.Pin);
-        int total = HardwarePins.ValidPins.Length;
-        int free = total - rows.Count;
+        var rows = HardwarePins.AllAssignments(Vm);
+        var claims = HardwarePins.BuildAssignmentMap(Vm);
+        var gpios = HardwarePins.BoardGpios(Vm);
+        int held = gpios.Count(claims.ContainsKey);
+        int free = gpios.Count - held;
 
-        UsageText.Text = $"{rows.Count} of {total} GPIOs in use";
-        FreeText.Text = free == 0 ? "none free" : $"{free} free";
+        if (Vm.PinMapUnavailableReason is { } reason)
+        {
+            UsageText.Text = reason;
+            FreeText.Text = "";
+        }
+        else if (gpios.Count == 0)
+        {
+            UsageText.Text = "Reading the device's pins…";
+            FreeText.Text = "";
+        }
+        else
+        {
+            UsageText.Text = $"{held} of {gpios.Count} GPIOs in use";
+            FreeText.Text = free == 0 ? "none free" : $"{free} free";
+        }
 
-        BuildMap(claims);
-        BuildLegend(rows);
+        BuildMap(gpios, claims);
+        BuildLegend(rows.Where(r => r.Active).ToList());
         BuildGroups(rows);
-        EmptyHint.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyHint.Visibility = rows.Count == 0 && gpios.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ── The map ──────────────────────────────────────────────────────────────
 
-    /// <summary>Every valid GPIO in pin order, tinted by what holds it and muted
-    /// where free, so occupancy reads as colour rather than by parsing numbers.</summary>
-    private void BuildMap(IReadOnlyDictionary<byte, PinAssignment> claims)
+    /// <summary>Every GPIO the board has, in pin order, tinted by what holds it
+    /// and muted where free, so occupancy reads as colour rather than by
+    /// parsing numbers.</summary>
+    private void BuildMap(IReadOnlyList<byte> pins, IReadOnlyDictionary<byte, PinAssignment> claims)
     {
         MapGrid.Children.Clear();
         MapGrid.ColumnDefinitions.Clear();
@@ -192,14 +208,13 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
         MapGrid.RowSpacing = MapCellSpacing;
         MapGrid.MaxWidth = MapWidth;
 
-        var pins = HardwarePins.ValidPins;
-        int rowCount = (pins.Length + MapColumns - 1) / MapColumns;
+        int rowCount = (pins.Count + MapColumns - 1) / MapColumns;
         for (int c = 0; c < MapColumns; c++)
             MapGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (int r = 0; r < rowCount; r++)
             MapGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        for (int i = 0; i < pins.Length; i++)
+        for (int i = 0; i < pins.Count; i++)
         {
             byte pin = pins[i];
             claims.TryGetValue(pin, out var claim);
@@ -209,7 +224,7 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(0, 8, 0, 9),
                 Background = new SolidColorBrush(held
-                    ? RoleTint(claim.Role)
+                    ? RoleTint(claim.Category)
                     : Color.FromArgb(0x20, 0x88, 0x88, 0x88)),
                 Child = new TextBlock
                 {
@@ -223,7 +238,10 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
                         : SecondaryBrush,
                 },
             };
-            ToolTipService.SetToolTip(chip, held ? $"GPIO {pin} — {claim.Label}" : $"GPIO {pin} — available");
+            var stored = Vm!.PinSnapshot.ClaimsOn(pin).Where(c => !c.Active).Select(Vm.PinOwnerName).Distinct().ToList();
+            string tip = held ? $"GPIO {pin} — {claim.Label}" : $"GPIO {pin} — available";
+            if (stored.Count > 0) tip += $" (stored for {string.Join(", ", stored)})";
+            ToolTipService.SetToolTip(chip, tip);
             if (held) MakeClickable(chip, claim);
             Grid.SetColumn(chip, i % MapColumns);
             Grid.SetRow(chip, i / MapColumns);
@@ -344,7 +362,7 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(0, 3, 0, 4),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(RoleTint(row.Role)),
+            Background = new SolidColorBrush(RoleTint(row.Category)),
             Child = new TextBlock
             {
                 Text = $"GP{row.Pin}",
@@ -355,15 +373,18 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
                 Foreground = new SolidColorBrush(Colors.White),
             },
         });
+        // A stored pin (its function is off) blocks nothing: listed after the
+        // held ones, dimmed, and saying so.
+        if (!row.Active) panel.Opacity = 0.55;
         var label = new TextBlock
         {
-            Text = row.Label,
+            Text = row.Active ? row.Label : row.Label + " (off)",
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxWidth = BreakdownLabelMaxWidth,
         };
-        ToolTipService.SetToolTip(label, row.Label);
+        ToolTipService.SetToolTip(label, row.Active ? row.Label : $"{row.Label}: stored pin, held only while it is on");
         panel.Children.Add(label);
         MakeClickable(panel, row);
         return panel;
@@ -392,14 +413,15 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
         element.PointerExited += (_, _) => element.Opacity = 1;
     }
 
-    /// <summary>Claimed pins bucketed by role, empty roles dropped, each list in
-    /// pin order and the roles in the order the enum declares them.</summary>
-    private static IEnumerable<(PinRole Role, IReadOnlyList<PinAssignment> Rows)> GroupByRole(
+    /// <summary>Claims bucketed by role, empty roles dropped, each list held
+    /// pins first and then in pin order, the roles in the order the enum
+    /// declares them.</summary>
+    private static IEnumerable<(PinCategory Role, IReadOnlyList<PinAssignment> Rows)> GroupByRole(
         IReadOnlyList<PinAssignment> rows)
     {
-        foreach (PinRole role in Enum.GetValues<PinRole>())
+        foreach (PinCategory role in Enum.GetValues<PinCategory>())
         {
-            var members = rows.Where(r => r.Role == role).OrderBy(r => r.Pin).ToList();
+            var members = rows.Where(r => r.Category == role).OrderBy(r => r.Active ? 0 : 1).ThenBy(r => r.Pin).ToList();
             if (members.Count > 0) yield return (role, members);
         }
     }

@@ -26,16 +26,26 @@ public class SpdifRxConfigTests
     {
         var cfg = Device([4, 1, 3, 5, 9, 10, 11]).GetSpdifInputConfig();
         Assert.NotNull(cfg);
-        Assert.Equal(4, cfg.Value.count);
-        Assert.Equal(new byte[] { 5, 9, 10, 11 }, cfg.Value.pins);
-        // Block on with three inputs: S/PDIF 2 and 3 enabled, 4 not.
-        Assert.Equal(0b0111, cfg.Value.enableMask);
+        Assert.Equal(4, cfg.Limit);
+        Assert.Equal(new byte[] { 5, 9, 10, 11 }, cfg.Pins);
+        Assert.True(cfg.Enabled);
+        Assert.Equal(3, cfg.Count);
     }
 
     [Fact]
-    public void TheBlockSwitchOffLeavesOnlyTheFirstInput()
+    public void TheBlockSwitchAndCountAreReadApart()
     {
         var cfg = Device([4, 0, 4, 5, 9, 10, 11]).GetSpdifInputConfig();
-        Assert.Equal(1, cfg!.Value.enableMask);
+        Assert.False(cfg!.Enabled);
+        Assert.Equal(4, cfg.Count);
+    }
+
+    [Fact]
+    public void AShortBuildAnswersFewerPins()
+    {
+        var cfg = Device([3, 1, 9, 5, 9, 10]).GetSpdifInputConfig();
+        Assert.Equal(3, cfg!.Limit);
+        Assert.Equal(3, cfg.Count);   // clamped to the limit
+        Assert.Equal(new byte[] { 5, 9, 10 }, cfg.Pins);
     }
 }

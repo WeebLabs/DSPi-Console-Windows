@@ -55,6 +55,7 @@ public sealed partial class SettingsShell : UserControl
         {
             _vm = vm;
             _tracker = tracker;
+            HardwarePins.Attach(vm);
             InitializeComponent();
 
             _pageById = SettingsRegistry.Pages.ToDictionary(p => p.Id);

@@ -63,10 +63,18 @@ public partial class SettingsModule : UserControl, IPinHighlightPage
     /// itself.</para></summary>
     private protected static void ShowPinConflict(TextBlock status, Button link,
                                                  IReadOnlyDictionary<byte, PinAssignment> claims,
-                                                 string fallback, params byte[] pins)
+                                                 string fallback, params byte[] pins) =>
+        ShowPinConflict(status, link, claims, fallback, null, pins);
+
+    /// <summary>The same, with a <paramref name="lead"/> before the owner
+    /// ("Can't enable the master clock:"), for a start the board refused
+    /// because a pin it needs is held (VC_ERR_PIN_IN_USE).</summary>
+    private protected static void ShowPinConflict(TextBlock status, Button link,
+                                                 IReadOnlyDictionary<byte, PinAssignment> claims,
+                                                 string fallback, string? lead, params byte[] pins)
     {
         var brush = new SolidColorBrush(Color.FromArgb(255, 240, 100, 100));
-        if (PinConflict.Describe(status, link, PinConflict.FirstHeld(claims, pins), brush)) return;
+        if (PinConflict.Describe(status, link, PinConflict.FirstHeld(claims, pins), brush, lead)) return;
 
         // Nothing identified: say the generic thing, and take the eye away rather
         // than leave one pointing at whatever the last conflict was.
@@ -75,6 +83,19 @@ public partial class SettingsModule : UserControl, IPinHighlightPage
         status.Foreground = brush;
         status.Visibility = Visibility.Visible;
     }
+
+    /// <summary>Status text for an input block switch or count SET (the Mac's
+    /// handleInputBlockStatus). The device changed nothing on a refusal.</summary>
+    private protected static (string Text, bool IsError) InputBlockMessage(byte status, string done, string what,
+        string source, string? conflict) => status switch
+    {
+        DSPiConsole.Usb.PinConfigResult.Success => (done, false),
+        DSPiConsole.Usb.PinConfigResult.PinInUse or DSPiConsole.Usb.PinConfigResult.InvalidPin =>
+            ($"Can't enable {what}: " + (conflict ?? "a pin it needs is in use or invalid"), true),
+        DSPiConsole.Usb.PinConfigResult.OutputActive => ($"Switch the input source away from {source} first", true),
+        DSPiConsole.Usb.PinConfigResult.InvalidParam => ("The device doesn't support that value", true),
+        _ => ($"Failed to change {what}", true),
+    };
 
     /// <inheritdoc/>
     public virtual bool HighlightPin(byte pin)

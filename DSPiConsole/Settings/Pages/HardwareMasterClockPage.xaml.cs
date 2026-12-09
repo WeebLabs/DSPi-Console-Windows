@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Globalization;
 using System.Threading.Tasks;
+using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
@@ -20,13 +21,15 @@ namespace DSPiConsole.Settings.Pages;
 /// <para>
 /// MCK's pin is the one GPIO assignment that isn't on a wiring page, because it
 /// can only be changed while MCK is off and so has to sit beside the switch that
-/// turns it off. Nothing here is firmware-gated except the rate card, so the page
-/// always registers.
+/// turns it off. Its picker lists what the board's MCK_PIN_AVAIL allows (the
+/// GPOUT-capable pins), naming who holds the rest. Nothing here is
+/// firmware-gated except the rate card, so the page always registers.
 /// </para>
 /// </summary>
 public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsPage
 {
     private bool _suppress;
+    private bool _watchingPins;
 
     public HardwareMasterClockPage()
     {
@@ -37,13 +40,6 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
 
     public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
     {
-        // Which GPIOs can drive MCK is platform-dependent, so the combo's items
-        // can't be declared in XAML. Populated here and again on Platform change
-        // (board swap, or Settings opened before the first connect); both paths
-        // are outside a SelectionChanged dispatch, which is what makes mutating
-        // the Items collection safe — see PopulateMckPinCombo.
-        PopulateMckPinCombo(vm.Platform);
-
         base.Attach(vm, tracker);
         var fetchVm = vm;
         _ = Task.Run(() =>
@@ -59,25 +55,6 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
             .ContinueWith(_ => DispatcherQueue.TryEnqueue(Refresh));
     }
 
-    /// <summary>Fill the MCK pin combo with the platform's GPOUT-capable GPIOs
-    /// (RP2040 = 21 only; RP2350 = 13/15/21). Only ever called from Attach and
-    /// from the Platform PropertyChanged path — never from inside a
-    /// SelectionChanged handler — because WinUI's ComboBox throws "Element not
-    /// found" (E_FAIL) when its Items are rebuilt on a tick that races the
-    /// popup-dismissal of a user selection. RefreshMckConflicts then only
-    /// relabels and toggles the items that are already there.</summary>
-    private void PopulateMckPinCombo(string platform)
-    {
-        _suppress = true;
-        try
-        {
-            MckPinCombo.Items.Clear();
-            foreach (var pin in HardwarePins.McKCapablePins(platform))
-                MckPinCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-        }
-        finally { _suppress = false; }
-    }
-
     private void OnPageLoaded(object sender, RoutedEventArgs e)
     {
         // Another page claiming or releasing a GPIO changes which pins MCK can
@@ -89,6 +66,7 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
         {
             Vm.PropertyChanged -= OnVmPropertyChanged;
             Vm.PropertyChanged += OnVmPropertyChanged;
+            if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
             Refresh();
         }
     }
@@ -96,29 +74,21 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         HardwarePins.PinAssignmentsChanged -= OnExternalPinChange;
-        if (Vm != null) Vm.PropertyChanged -= OnVmPropertyChanged;
+        if (Vm != null)
+        {
+            Vm.PropertyChanged -= OnVmPropertyChanged;
+            if (_watchingPins) { _watchingPins = false; Vm.UnwatchPins(); }
+        }
     }
 
     private void OnExternalPinChange() =>
-        DispatcherQueue.TryEnqueue(RefreshMckConflicts);
+        DispatcherQueue.TryEnqueue(Refresh);
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        // A board swap changes the set of MCK-capable pins, which is a rebuild of
-        // the combo's contents rather than a relabel — so it can't go through the
-        // plain Refresh path below.
-        if (e.PropertyName == nameof(MainViewModel.Platform))
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (Vm != null) PopulateMckPinCombo(Vm.Platform);
-                Refresh();
-            });
-            return;
-        }
-
         switch (e.PropertyName)
         {
+            case nameof(MainViewModel.Platform):
             case nameof(MainViewModel.MckEnabled):
             case nameof(MainViewModel.MckPin):
             case nameof(MainViewModel.MckMultiplier):
@@ -172,10 +142,13 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
 
         MckToggle.IsOn = Vm.MckEnabled;
         MckToggle.IsEnabled = !slave;
-        MckPinCombo.IsEnabled = !Vm.MckEnabled && !slave;
+        // The board refuses to re-route a clock it is driving (STATE), and an
+        // off MCK whose stored pin is held can't start until it is freed.
         MckPinCard.Description = Vm.MckEnabled
             ? "Turn MCK off to change its pin."
-            : "Pin on which MCK is generated.";
+            : Vm.PinStartWarning(PinAvailKey.Mck, "enable MCK") is { } warn
+                ? $"Pin on which MCK is generated. {warn}."
+                : "Pin on which MCK is generated.";
 
         MckMultiplierCombo.SelectedIndex = Vm.MckMultiplier == 256 ? 1 : 0;
         bool highRate = Vm.SampleRateHz >= 96000;
@@ -185,37 +158,17 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
             : "Use 256× for DACs that require higher MCK rates.";
     }
 
-    /// <summary>Relabel the MCK pin picker so pins claimed by other features read
-    /// as "GPIO 13 (OUT 1/2)" and can't be picked, while free ones stay a plain
-    /// "GPIO 13". The Items collection is never touched here — that's a hard
-    /// requirement, see PopulateMckPinCombo.</summary>
+    /// <summary>The MCK pin picker, from the board's MCK_PIN_AVAIL: the
+    /// GPOUT-capable pins, held ones named. MCK off is store mode (a held pin can
+    /// be stored, marked "held by"); on, the board refuses every pin (STATE).</summary>
     private void RefreshMckConflicts()
     {
         if (Vm == null) return;
-
-        _suppress = true;
-        try
-        {
-            var owners = HardwarePins.BuildOwnerMap(Vm, excludeMckSelf: true);
-            byte current = Vm.MckPin;
-
-            for (int i = 0; i < MckPinCombo.Items.Count; i++)
-            {
-                if (MckPinCombo.Items[i] is not ComboBoxItem item) continue;
-                if (item.Tag is not byte pin) continue;
-
-                // The current pin always stays selectable so the user can
-                // re-confirm it.
-                string? ownerLabel = null;
-                if (pin != current && owners.TryGetValue(pin, out var owner))
-                    ownerLabel = owner;
-
-                item.Content = ownerLabel != null ? $"GPIO {pin} ({ownerLabel})" : $"GPIO {pin}";
-                item.IsEnabled = ownerLabel == null;
-            }
-            SelectPinInCombo(MckPinCombo, current);
-        }
-        finally { _suppress = false; }
+        var avail = Vm.PinAvail(PinAvailKey.Mck);
+        string? locked = Vm.PinMapUnavailableReason
+            ?? (Vm.I2sSlaveActive ? "An external master owns the clock in I2S slave mode" : null)
+            ?? (Vm.MckEnabled || avail?.Status == PinAvailability.StatusState ? "Turn MCK off to change its pin" : null);
+        PinPicker.Bind(MckPinCombo, Vm.PinChoices(PinAvailKey.Mck, Vm.MckPin), Vm.MckPin, locked);
     }
 
     // ── Handlers ───────────────────────────────────────────────────────────
@@ -261,13 +214,20 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
         _suppress = true;
         MckToggle.IsOn = Vm.MckEnabled;
         _suppress = false;
+        if (status == PinConfigResult.PinInUse)
+        {
+            // A start the board refused: its stored pin is held.
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.Mck),
+                "Can't enable the master clock: its pin is in use", "Can't enable the master clock:", Vm.MckPin);
+            return;
+        }
         ShowStatus($"Failed to {(newVal ? "enable" : "disable")} master clock", true);
     }
 
     private async void OnMckPinChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
-        if (MckPinCombo.SelectedItem is not ComboBoxItem item || item.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(MckPinCombo) is not byte newPin || newPin == Vm.MckPin) return;
 
         ClearStatus();
         var status = await Task.Run(() => Vm.SetMckPin(newPin));
@@ -282,25 +242,21 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
             return;
         }
 
-        // Revert by matching the device's actual pin by Tag — the combo is
-        // platform-restricted, so item indices don't line up with ValidPins.
-        _suppress = true;
-        SelectPinInCombo(MckPinCombo, Vm.MckPin);
-        _suppress = false;
+        // Revert to the device's actual pin.
+        PinPicker.Select(MckPinCombo, Vm.MckPin);
 
         if (status == PinConfigResult.PinInUse)
         {
-            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, excludeMckSelf: true),
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.Mck),
                 $"GPIO {newPin} is already in use", newPin);
             return;
         }
         ShowStatus(status switch
         {
             PinConfigResult.OutputActive => "Disable MCK before changing its pin",
-            // Filter-on-populate already keeps non-GPOUT pins out of the combo, so
-            // this branch is defensive — a stale combo or a firmware mismatch.
-            PinConfigResult.InvalidPin   => $"GPIO {newPin} can't drive MCK on this platform. "
-                                            + $"Use {string.Join(" / ", Array.ConvertAll(HardwarePins.McKCapablePins(Vm.Platform), p => $"GPIO {p}"))}.",
+            // The picker lists only what the board allows, so this is a stale
+            // list racing a change made elsewhere.
+            PinConfigResult.InvalidPin   => $"GPIO {newPin} can't drive MCK on this board",
             _ => $"Failed to set MCK pin (0x{status:X2})"
         }, true);
     }
@@ -331,21 +287,6 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────
-
-    /// <summary>Select the combo entry whose byte Tag matches <paramref name="pin"/>.
-    /// No-op if no match — leaves the previous selection rather than blanking the
-    /// combo.</summary>
-    private static void SelectPinInCombo(ComboBox combo, byte pin)
-    {
-        for (int i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is ComboBoxItem item && item.Tag is byte p && p == pin)
-            {
-                combo.SelectedIndex = i;
-                return;
-            }
-        }
-    }
 
     private void SelectRate(uint hz)
     {

@@ -76,15 +76,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private byte _i2sRxPin = 1;       // firmware default (PICO_I2S_RX_PIN_DEFAULT)
     private uint _i2sInputRateHz = 48000; // selected I2S-input master rate
 
-    // Multiple SPDIF inputs (firmware v1.1.5+). Several selectable inputs share
-    // one receiver; input 0 (_spdifRxPin) is always enabled. Ext arrays cover
-    // inputs 1..3 (SPDIF2/3/4). _spdifEnabledExt is the enable mask (bit0 =
-    // SPDIF2 .. bit2 = SPDIF4). How many inputs exist is the device's answer,
+    // S/PDIF input block (firmware input blocks). Several selectable inputs
+    // share one receiver; input 0's pin is _spdifRxPin and the ext array covers
+    // inputs 1..3 (SPDIF2/3/4). The block has a switch and a count: while on,
+    // inputs 0..count-1 hold their pins and are selectable; off, it holds none,
+    // and the count is remembered. How many inputs exist is the device's answer,
     // not ours: firmware carried 3 before wire V28 and 4 from V28, so
     // SpdifInputCount tracks REQ_GET_SPDIF_INPUT_CONFIG and SpdifRxNumInputs is
     // only the ceiling this client can represent.
     private readonly byte[] _spdifRxPinsExt = { 20, 21, 22 }; // SPDIF2/3/4 pin defaults
-    private byte _spdifEnabledExt;                            // bit0=SPDIF2 .. bit2=SPDIF4
+    private bool _spdifRxEnabled = true;   // the block switch; on for a fresh unit
+    private int _spdifRxCount = 1;         // the block count, 1..SpdifInputCount
+    private bool _i2sInputEnabled;         // the I2S input block switch
     public const int SpdifRxNumInputs = DspDevice.MaxSpdifInputs;
     private int _spdifInputCount = 3;   // until 0xEF answers
 
@@ -645,6 +648,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             // sync. That keeps output-index mapping stable even
                             // while the rest of the window is still catching up.
                             FetchAll(newPlatform);
+                            // Boot validates the stored pins and may have replaced some.
+                            ReportPinSubstitutions();
                             FetchPresetInfo();
                             FetchInputSource();
                             FetchBandBypassCapability();
@@ -833,6 +838,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 // firmware emits BULK_INVALIDATED(Preset) for a preset switch.
                 _suppressDirtyCheck = true;
                 FetchAll();
+                // A preset load or bulk apply validates its pins as a unit and
+                // may have replaced some.
+                if (src != ParamSource.Unknown) ReportPinSubstitutions();
                 _dispatcher.TryEnqueue(() =>
                 {
                     if (src == ParamSource.Preset || src == ParamSource.Factory)
@@ -1241,7 +1249,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == Usb.PinConfigResult.Success)
         {
             _outputPins[pinOutputId] = pin;
-            if (before != pin) RecordIoUndo(() => SetOutputPinValue(pinOutputId, before));
+            if (before != pin) RecordIoUndo(() => SetOutputPinValue(pinOutputId, before), c => { if (c.OutputPins is { } a && pinOutputId < a.Length) a[pinOutputId] = before; });
             CheckDirty();
         }
         return status;
@@ -1295,22 +1303,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
         : index - 1 < _spdifRxPinsExt.Length ? _spdifRxPinsExt[index - 1]
         : (byte)0;
 
-    /// <summary>Whether SPDIF input <paramref name="index"/> is enabled (input 0 always is).</summary>
-    public bool SpdifInputEnabled(int index) =>
-        index <= 0 || (index - 1 < _spdifRxPinsExt.Length
-                       && (_spdifEnabledExt & (1 << (index - 1))) != 0);
+    /// <summary>Whether S/PDIF input <paramref name="index"/> is in the block:
+    /// the block is on and the index is within its count. Only such an input
+    /// holds its pin or can be selected.</summary>
+    public bool SpdifInputEnabled(int index) => _spdifRxEnabled && index >= 0 && index < SpdifEnabledCount;
 
-    /// <summary>Contiguously-enabled SPDIF input count — the "Instances" value.</summary>
-    public int SpdifEnabledCount
-    {
-        get
-        {
-            int count = 1; // input 0 always on
-            for (int i = 1; i < _spdifInputCount; i++)
-                if (SpdifInputEnabled(i)) count = i + 1;
-            return count;
-        }
-    }
+    /// <summary>The S/PDIF block count (1..SpdifInputCount), remembered while
+    /// the block is off. The "Instances" value.</summary>
+    public int SpdifEnabledCount => Math.Clamp(_spdifRxCount, 1, Math.Max(1, _spdifInputCount));
+
+    /// <summary>The S/PDIF input block switch (INPUT.SPDIF_RX_ENABLE).</summary>
+    public bool SpdifRxEnabled => _spdifRxEnabled;
+
+    /// <summary>The I2S input block switch (INPUT.I2S_RX_ENABLE). While on it
+    /// holds the clock pair and the counted data pins, selected or not.</summary>
+    public bool I2sInputEnabled => _i2sInputEnabled;
 
     public void FetchSpdifRxPin()
     {
@@ -1318,8 +1325,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (pin.HasValue) _spdifRxPin = pin.Value;
     }
 
-    /// <summary>Read the full multi-SPDIF config (0xEF). Falls back to the single
-    /// RX pin and clears MultiSpdifSupported if the firmware STALLs.</summary>
+    /// <summary>Read the S/PDIF input block (INPUT.SPDIF_RX_CONFIG). Falls back
+    /// to the single RX pin and clears MultiSpdifSupported if the board refuses.</summary>
     public void FetchSpdifInputConfig()
     {
         var cfg = _device.GetSpdifInputConfig();
@@ -1329,21 +1336,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
             FetchSpdifRxPin();
             return;
         }
-        var (count, mask, pins) = cfg.Value;
-        // Trust the device's count, bounded by what it actually sent and by what
-        // this client can hold, so a firmware with more inputs than we know about
-        // degrades to the ones we can address instead of indexing past the array.
-        _spdifInputCount = Math.Clamp(Math.Min(count, pins.Length), 1, SpdifRxNumInputs);
-        if (pins.Length > 0) _spdifRxPin = pins[0];
+        // Trust the device's limit, bounded by what this client can hold, so a
+        // firmware with more inputs degrades to the ones we can address.
+        _spdifInputCount = Math.Clamp(cfg.Limit, 1, SpdifRxNumInputs);
+        _spdifRxPin = cfg.Pins[0];
         for (int i = 1; i < _spdifInputCount; i++)
-            _spdifRxPinsExt[i - 1] = pins[i];
-        // The mask is (ext<<1)|1: bit1=SPDIF2 .. bit3=SPDIF4.
-        _spdifEnabledExt = (byte)((mask >> 1) & 0x07);
+            _spdifRxPinsExt[i - 1] = cfg.Pins[i];
+        _spdifRxEnabled = cfg.Enabled;
+        _spdifRxCount = cfg.Count;
         _dispatcher.TryEnqueue(() =>
         {
             MultiSpdifSupported = true;
             OnPropertyChanged(nameof(SpdifInputCount));
+            OnPropertyChanged(nameof(SpdifRxEnabled));
             OnPropertyChanged(nameof(SpdifRxPin));
+            RaiseActiveInputsChanged();
         });
     }
 
@@ -1356,47 +1363,72 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             if (index <= 0) _spdifRxPin = pin;
             else if (index - 1 < _spdifRxPinsExt.Length) _spdifRxPinsExt[index - 1] = pin;
-            if (before != pin) RecordIoUndo(() => SetSpdifRxPin(before, index));
+            if (before != pin) RecordIoUndo(() => SetSpdifRxPin(before, index), c => { if (c.SpdifPins is { } a && index >= 0 && index < a.Length) a[index] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(SpdifRxPin)));
             CheckDirty();
         }
         return status;
     }
 
-    /// <summary>Enable/disable optional SPDIF input <paramref name="index"/> (1..3).</summary>
-    public byte SetSpdifInputEnable(int index, bool enable)
+    /// <summary>Switch the S/PDIF input block on or off. A PinConfigResult status.</summary>
+    public byte SetSpdifRxEnable(bool enable)
     {
-        bool before = SpdifInputEnabled(index);
-        var status = _device.SetSpdifInputEnable(index, enable);
-        if (status == PinConfigResult.Success && index >= 1)
+        bool before = _spdifRxEnabled;
+        var status = _device.SetSpdifRxEnable(enable);
+        if (status == PinConfigResult.Success)
         {
-            if (enable) _spdifEnabledExt |= (byte)(1 << (index - 1));
-            else _spdifEnabledExt &= (byte)~(1 << (index - 1));
-            if (before != enable) RecordIoUndo(() => SetSpdifInputEnable(index, before));
-            _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(SpdifRxPin)));
+            _spdifRxEnabled = enable;
+            if (before != enable) RecordIoUndo(() => SetSpdifRxEnable(before), c => c.SpdifEnabled = before);
+            _dispatcher.TryEnqueue(() =>
+            {
+                OnPropertyChanged(nameof(SpdifRxEnabled));
+                OnPropertyChanged(nameof(SpdifRxPin));
+                RaiseActiveInputsChanged();
+            });
             CheckDirty();
         }
         return status;
     }
 
-    /// <summary>Set the number of active SPDIF inputs: enable inputs
-    /// 1..target-1, disable inputs &gt;= target. Returns the first failing status
-    /// (or Success), then re-syncs from the device.</summary>
+    /// <summary>Set the S/PDIF block count in one SET (a raise while on claims
+    /// every new input's pin as one unit, so it is all or nothing).</summary>
     public byte SetSpdifInputCount(int target)
     {
-        byte result = PinConfigResult.Success;
-        for (int i = 1; i < target && i < _spdifInputCount; i++)
+        int before = SpdifEnabledCount;
+        target = Math.Clamp(target, 1, Math.Max(1, _spdifInputCount));
+        var status = _device.SetSpdifRxCount(target);
+        if (status == PinConfigResult.Success)
         {
-            var s = SetSpdifInputEnable(i, true);
-            if (s != PinConfigResult.Success && result == PinConfigResult.Success) result = s;
+            _spdifRxCount = target;
+            if (before != target) RecordIoUndo(() => SetSpdifInputCount(before), c => { if (c.SpdifCount != null) c.SpdifCount = before; });
+            _dispatcher.TryEnqueue(() =>
+            {
+                OnPropertyChanged(nameof(SpdifInputCount));
+                OnPropertyChanged(nameof(SpdifRxPin));
+                RaiseActiveInputsChanged();
+            });
+            CheckDirty();
         }
-        for (int i = _spdifInputCount - 1; i >= target; i--)
+        return status;
+    }
+
+    /// <summary>Switch the I2S input block on or off. A PinConfigResult status.</summary>
+    public byte SetI2sInputEnable(bool enable)
+    {
+        bool before = _i2sInputEnabled;
+        var status = _device.SetI2sInputEnable(enable);
+        if (status == PinConfigResult.Success)
         {
-            var s = SetSpdifInputEnable(i, false);
-            if (s != PinConfigResult.Success && result == PinConfigResult.Success) result = s;
+            _i2sInputEnabled = enable;
+            if (before != enable) RecordIoUndo(() => SetI2sInputEnable(before), c => c.I2sEnabled = before);
+            _dispatcher.TryEnqueue(() =>
+            {
+                OnPropertyChanged(nameof(I2sInputEnabled));
+                RaiseActiveInputsChanged();
+            });
+            CheckDirty();
         }
-        FetchSpdifInputConfig();
-        return result;
+        return status;
     }
 
     // ── ADAT bulk output (V17+, RP2350 only) ──
@@ -1440,7 +1472,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _adatEnabled = enable;
-            if (before != enable) RecordIoUndo(() => SetAdatEnable(before));
+            if (before != enable) RecordIoUndo(() => SetAdatEnable(before), c => c.AdatEnabled = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatEnabled)));
             CheckDirty();
         }
@@ -1457,7 +1489,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             // Firmware 1.1.7: only 0xFF means the default; GPIO 0 is a pin.
             _adatPin = pin == 0xFF ? AdatDefaultPin : pin;
-            if (before != _adatPin) RecordIoUndo(() => SetAdatPin(before));
+            if (before != _adatPin) RecordIoUndo(() => SetAdatPin(before), c => c.AdatPin = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatPin)));
             CheckDirty();
         }
@@ -1485,6 +1517,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Read the channel count + per-pair data pins for multichannel I2S input.</summary>
     public void FetchI2sInputConfig()
     {
+        if (_device.GetI2sInputEnable() is bool on && on != _i2sInputEnabled)
+        {
+            _i2sInputEnabled = on;
+            _dispatcher.TryEnqueue(() => { OnPropertyChanged(nameof(I2sInputEnabled)); RaiseActiveInputsChanged(); });
+        }
         var ch = _device.GetI2sInputChannels();
         if (ch.HasValue && ch.Value is 2 or 4 or 6 or 8) _i2sInputChannels = ch.Value;
         var p0 = _device.GetI2sRxPin(0);
@@ -1506,7 +1543,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             if (pair <= 0) _i2sRxPin = pin;
             else if (pair - 1 < _i2sRxPinsExt.Length) _i2sRxPinsExt[pair - 1] = pin;
-            if (before != pin) RecordIoUndo(() => SetI2sRxPin(before, pair));
+            if (before != pin) RecordIoUndo(() => SetI2sRxPin(before, pair), c => { if (c.I2sRxPins is { } a && pair >= 0 && pair < a.Length) a[pair] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2sRxPin)));
             CheckDirty();
         }
@@ -1522,7 +1559,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _i2sInputChannels = (byte)count;
-            if (before != count) RecordIoUndo(() => SetI2sInputChannels(before));
+            if (before != count) RecordIoUndo(() => SetI2sInputChannels(before), c => { if (c.I2sChannels != null) c.I2sChannels = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sInputChannels));
@@ -1553,7 +1590,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (ok)
         {
             _i2sInputRateHz = hz;
-            if (before != hz) RecordIoUndo(() => SetI2sInputRate(before));
+            if (before != hz) RecordIoUndo(() => SetI2sInputRate(before), c => { if (c.I2sRate != null) c.I2sRate = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sInputRateHz));
@@ -1570,7 +1607,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _outputSlotTypes[slot] = type;
-            if (before != type) RecordIoUndo(() => SetOutputSlotType(slot, before));
+            if (before != type) RecordIoUndo(() => SetOutputSlotType(slot, before), c => { if (c.SlotTypes is { } a && slot < a.Length) a[slot] = (byte)before; });
             UpdateDynamicChannelNames();
             // AnySlotIsI2S is a computed property that depends on the
             // slot-type array; settings UI subscribers (Hardware pages)
@@ -1588,7 +1625,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _i2sBckPin = pin;
-            if (before != pin) RecordIoUndo(() => SetI2SBckPin(before));
+            if (before != pin) RecordIoUndo(() => SetI2SBckPin(before), c => { if (c.BckPins is { } a) a[0] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2SBckPin)));
             CheckDirty();
         }
@@ -1602,7 +1639,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _mckEnabled = enabled;
-            if (before != enabled) RecordIoUndo(() => SetMckEnable(before));
+            if (before != enabled) RecordIoUndo(() => SetMckEnable(before), c => c.MckEnabled = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckEnabled)));
             CheckDirty();
         }
@@ -1616,7 +1653,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _mckPin = pin;
-            if (before != pin) RecordIoUndo(() => SetMckPin(before));
+            if (before != pin) RecordIoUndo(() => SetMckPin(before), c => c.MckPin = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckPin)));
             CheckDirty();
         }
@@ -1630,7 +1667,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == PinConfigResult.Success)
         {
             _mckMultiplier = multiplier;
-            if (before != multiplier) RecordIoUndo(() => SetMckMultiplier(before));
+            if (before != multiplier) RecordIoUndo(() => SetMckMultiplier(before), c => c.MckMultiplier = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckMultiplier)));
             CheckDirty();
         }
@@ -1823,9 +1860,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 int n = Math.Min(bp.SpdifRxPinExt.Length, _spdifRxPinsExt.Length);
                 for (int i = 0; i < n; i++)
-                    _spdifRxPinsExt[i] = bp.SpdifRxPinExt[i];
-                _spdifEnabledExt = bp.SpdifRxEnabledExt;
+                    if (bp.SpdifRxPinExt[i] != 0) _spdifRxPinsExt[i] = bp.SpdifRxPinExt[i];
+                _spdifRxCount = bp.SpdifRxCount;
+                // The build's limit comes from SPDIF_RX_CONFIG; assume the full
+                // limit until it lands.
                 _spdifInputCount = n + 1;
+            }
+            // The input block switches: bit 0 S/PDIF, bit 1 I2S (ADAT is
+            // seeded with the ADAT input).
+            if (bp.HasInputEnable)
+            {
+                _spdifRxEnabled = (bp.InputEnableMask & 0x01) != 0;
+                _i2sInputEnabled = (bp.InputEnableMask & 0x02) != 0;
             }
         }
         // I2S input data pin + master rate (V12+ wire format)
@@ -1931,6 +1977,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             SeedLimiterFromBulk(bp);
             SeedAdatInputFromBulk(bp);
             SeedI2sClockFromBulk(bp);
+            // The pin map: claims now, availability while a pin view watches.
+            // Every bulk re-read lands here, so the shape follows the board.
+            RefreshPinMap();
             LevellerMasksSupported = Has(VC.DYN.LEVELLER_MASKS) && bp.NumInputChannels > 2;
             if (LevellerMasksSupported)
             {
@@ -3216,6 +3265,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public async Task<DacHwMuteConfig?> ApplyDacHwMuteAsync(DacHwMuteConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
+        // Firmware 1.1.7 refuses a hold of 0 ms on an enabled mute: the Mac
+        // turns it into its 5 ms default rather than send a refused config.
+        if (config.Enabled && config.HoldMs == 0) config = config.With(holdMs: 5);
         // Local update first so the UI doesn't snap back during the USB
         // round-trip. If the transfer fails the next FetchDacHwMute will reset
         // it; if the firmware silently rejects, the next bulk refresh wins.
@@ -3745,11 +3797,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         List<Action> log;
+        PinIOConfig? target;
         lock (_ioUndoLock)
         {
             if (_ioUndoLog.Count == 0) { CheckDirty(); return; }
             log = new List<Action>(_ioUndoLog);
+            target = _pinIOBaseline;
             _ioUndoLog.Clear();
+            _pinIOBaseline = null;
         }
 
         bool prevDirty = _suppressDirtyCheck;
@@ -3760,6 +3815,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             await Task.Run(() =>
             {
+                if (target != null)
+                {
+                    // Back to the baseline in the order the board accepts
+                    // (release, store, move, start).
+                    var (problems, notes) = ApplyPinIO(target);
+                    var said = problems.Concat(notes).ToList();
+                    if (said.Count > 0) DeviceRefusal.Show("Revert: " + string.Join("; ", said), null);
+                    return;
+                }
                 for (int i = log.Count - 1; i >= 0; i--)
                     log[i](); // restore that edit's pre-change value
             });
@@ -3864,6 +3928,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MckMultiplier));
         OnPropertyChanged(nameof(AnySlotIsI2S));
         OnPropertyChanged(nameof(SpdifRxPin));
+        OnPropertyChanged(nameof(SpdifRxEnabled));
+        OnPropertyChanged(nameof(I2sInputEnabled));
         // Input pins/channels/rate are plain fields updated by the bulk parse;
         // fan out their PropertyChanged so the input settings pages re-sync
         // instead of showing stale values after a (re)connect or preset load.
@@ -3888,15 +3954,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly object _ioUndoLock = new();
     private bool _suppressUndoRecording;
 
-    private void RecordIoUndo(Action revert)
+    /// <summary>Record an IO edit. <paramref name="unpatch"/> writes the
+    /// edit's previous value into a config: the first edit after a baseline
+    /// takes the baseline as "now, with this edit undone", since every other
+    /// field is still at its baseline then. Settings Revert moves the board
+    /// back to it through <see cref="PinIOApply"/>.</summary>
+    private void RecordIoUndo(Action revert, Action<PinIOConfig> unpatch)
     {
         if (_suppressUndoRecording) return;
-        lock (_ioUndoLock) _ioUndoLog.Add(revert);
+        PinIOConfig? baseline = null;
+        lock (_ioUndoLock) if (_ioUndoLog.Count == 0) baseline = CurrentPinIOConfig();
+        if (baseline != null) unpatch(baseline);
+        lock (_ioUndoLock)
+        {
+            if (_ioUndoLog.Count == 0) _pinIOBaseline = baseline;
+            _ioUndoLog.Add(revert);
+        }
     }
+
+    /// <summary>The IO configuration before the first unsaved IO edit.</summary>
+    private PinIOConfig? _pinIOBaseline;
 
     private void ClearIoUndoLog()
     {
-        lock (_ioUndoLock) _ioUndoLog.Clear();
+        lock (_ioUndoLock) { _ioUndoLog.Clear(); _pinIOBaseline = null; }
     }
 
     /// <summary>Raised when the set of unsaved output-config (IO block) changes

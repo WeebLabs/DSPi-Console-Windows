@@ -395,8 +395,8 @@ internal static class PinConflict
         if (owner is not { } claim) return false;
 
         target.Text = string.IsNullOrEmpty(lead)
-            ? $"GPIO {claim.Pin} is already used by {claim.Label}."
-            : $"{lead} GPIO {claim.Pin} is already used by {claim.Label}.";
+            ? $"GPIO {claim.Pin} is held by {claim.Label}."
+            : $"{lead} GPIO {claim.Pin} is held by {claim.Label}.";
         target.Foreground = foreground;
         target.Visibility = Visibility.Visible;
 

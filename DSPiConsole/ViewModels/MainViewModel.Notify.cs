@@ -119,7 +119,7 @@ public partial class MainViewModel
             // pin, the input block switches, ADAT clock mode.
             const int tail = BulkParamsParser.InputCfgTailOffset;
             if (sub == tail + 1) Task.Run(FetchI2sClockConfig);             // i2s clock mode
-            else if (sub == tail + 3) Task.Run(() => { FetchSpdifInputConfig(); FetchAdatInputConfig(); }); // block switches
+            else if (sub == tail + 3) Task.Run(() => { FetchSpdifInputConfig(); FetchI2sInputConfig(); FetchAdatInputConfig(); }); // block switches
             else if (sub == tail + 2 || sub == tail + 4) Task.Run(FetchAdatInputConfig);
             else if (sub == 1 || (sub >= 8 && sub <= tail)) Task.Run(FetchSpdifInputConfig);
             else switch (sub)

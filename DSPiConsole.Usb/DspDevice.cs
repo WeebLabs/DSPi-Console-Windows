@@ -209,6 +209,10 @@ public static class PresetResult
 /// <summary>
 /// Output slot type: S/PDIF or I2S.
 /// </summary>
+/// <summary>The S/PDIF input block: the build's input limit, the block switch,
+/// the block count and one GPIO per input up to the limit.</summary>
+public sealed record SpdifRxConfig(int Limit, bool Enabled, int Count, byte[] Pins);
+
 public enum OutputSlotType : byte
 {
     Spdif = 0,
@@ -507,6 +511,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// </summary>
     public int WireFormatVersion { get; set; }
 
+    /// <summary>The board's pin map, read on connect and on every change
+    /// (pin_availability_query_spec.md). Pin pickers watch it.</summary>
+    public PinMap PinMap { get; }
+
     public DspDevice() : this(new UsbTransport()) { }
 
     /// <summary>Drives a device through <paramref name="transport"/>, which
@@ -514,6 +522,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     public DspDevice(IDspTransport transport)
     {
         _transport = transport;
+        PinMap = new PinMap((VendorCommand c, ushort v, int n, out byte[] d) => Get(c, v, n, out d), () => _transport.Generation);
         _transport.Connected += OnTransportConnected;
         _transport.Disconnected += OnTransportDisconnected;
         _transport.AvailableDevicesChanged += (_, _) => AvailableDevicesChanged?.Invoke(this, EventArgs.Empty);
@@ -534,6 +543,10 @@ public partial class DspDevice : ObservableObject, IDisposable
         if (NoteUnattachedBoard(device)) return;
         // What a paged board implements, before anyone asks it anything.
         LoadCommands();
+        // A new connection starts with no pin answers; the generation restarts
+        // at every boot, so a remembered one means nothing (spec 9.3). The
+        // view model asks for the first read once it knows the board's shape.
+        PinMap.Reset();
         _selectedDeviceInfo = device;
         IsConnected = true;
         ErrorMessage = _transport.ErrorMessage;
@@ -556,6 +569,7 @@ public partial class DspDevice : ObservableObject, IDisposable
         }
         if (held) _transport.ReleaseDeviceLock();
         ClearUnattachedBoard();
+        PinMap.Reset();
         IsConnected = false;
         ErrorMessage = _transport.ErrorMessage;
         DeviceDisconnected?.Invoke(this, EventArgs.Empty);
@@ -1693,9 +1707,16 @@ public partial class DspDevice : ObservableObject, IDisposable
                 }
                 break;
 
-            case 0x03: // BULK_INVALIDATED
+            case 0x03: // BULK_INVALIDATED (also raised for a DSPi Link RESYNC)
                 if (len < 5) return;
+                // A restore or a board that rebooted behind a hub: the pin
+                // generation proves nothing, so re-read regardless.
+                PinMap.RequestRefresh(force: true);
                 BulkInvalidated?.Invoke(this, (ParamSource)buf[4]);
+                break;
+
+            case 0x11: // PIN_MAP_CHANGED: [ver, evt, flags, seq, generation u32]
+                PinMap.RequestRefresh();
                 break;
 
             case 0x04: // PRESET_LOADED (followed by BULK_INVALIDATED)
@@ -1738,9 +1759,9 @@ public partial class DspDevice : ObservableObject, IDisposable
                 break;
 
             // Firmware 1.1.7 events with no view yet, passed over: 0x0E
-            // SPDIF_FORMAT (AC-3 / DTS decode), 0x11 PIN_MAP_CHANGED (the pin
-            // map store), and on radio builds 0x12 RADIO, 0x13 BT_STATE and
-            // 0x14 BT_NOW_PLAYING. Any other unknown event is ignored too.
+            // SPDIF_FORMAT (AC-3 / DTS decode), and on radio builds 0x12
+            // RADIO, 0x13 BT_STATE and 0x14 BT_NOW_PLAYING. Any other unknown
+            // event is ignored too.
         }
     }
 
@@ -1874,50 +1895,47 @@ public partial class DspDevice : ObservableObject, IDisposable
     public const int MaxSpdifInputs = 4;
 
     /// <summary>
-    /// Get the multi-S/PDIF input config (INPUT.SPDIF_RX_CONFIG, 7 bytes): the
-    /// input count limit, the block switch, the block count, then one GPIO per
-    /// input. Returned as the input count, an enable mask in the old shape
-    /// (bit0 = input 1, always on; bit1..bit3 = S/PDIF 2..4, on while the block
-    /// is on and the input is within the block count), and the pins. Null if
-    /// the board refuses it.
+    /// The S/PDIF input block (INPUT.SPDIF_RX_CONFIG, 3 + limit bytes): the
+    /// build's input limit, the block switch, the block count, then one GPIO
+    /// per input. While the block is on, inputs 0..count-1 hold their pins and
+    /// are selectable; off, it holds none. Null if the board refuses it.
     /// </summary>
-    public (byte count, byte enableMask, byte[] pins)? GetSpdifInputConfig()
+    public SpdifRxConfig? GetSpdifInputConfig()
     {
         var r = ControlTransferIn(VC.INPUT.SPDIF_RX_CONFIG, 0, 3 + MaxSpdifInputs);
         if (r == null || r.Length < 4) return null;
-        int count = Math.Min(Math.Min(r[0], (byte)MaxSpdifInputs), r.Length - 3);
-        var pins = new byte[count];
-        Array.Copy(r, 3, pins, 0, count);
-        bool blockOn = r[1] != 0;
-        byte mask = 1;
-        for (int i = 1; i < count; i++)
-            if (blockOn && i < r[2]) mask |= (byte)(1 << i);
-        return ((byte)count, mask, pins);
+        int limit = Math.Max(1, Math.Min(Math.Min((int)r[0], MaxSpdifInputs), r.Length - 3));
+        var pins = new byte[limit];
+        Array.Copy(r, 3, pins, 0, limit);
+        return new SpdifRxConfig(limit, r[1] != 0, Math.Clamp((int)r[2], 1, limit), pins);
     }
 
-    /// <summary>
-    /// Enable or disable an optional S/PDIF input (index 1..3; input 0 is always
-    /// enabled). Returns a <see cref="PinConfigResult"/> status byte (0xFF on
-    /// transfer failure).
-    ///
-    /// 1.1.7 retired the per-input switch for a block of inputs 1..N
-    /// (INPUT.SPDIF_RX_COUNT) under one block switch (INPUT.SPDIF_RX_ENABLE).
-    /// Until the block UI lands (P6 of the 1.1.7 port) this keeps the old
-    /// meaning as closely as a contiguous block allows: enabling input i grows
-    /// the block to cover it and switches the block on; disabling input i cuts
-    /// the block back to the inputs below it.
-    /// </summary>
-    public byte SetSpdifInputEnable(int index, bool enable)
+    /// <summary>Switch the S/PDIF input block on or off (INPUT.SPDIF_RX_ENABLE).
+    /// On claims the pins of inputs 1..count as one unit (PinInUse/InvalidPin on
+    /// a clash, nothing changes); off is refused (OutputActive) while a S/PDIF
+    /// input is the active or pending source.</summary>
+    public byte SetSpdifRxEnable(bool enable) =>
+        Action(VC.INPUT.SPDIF_RX_ENABLE, 0, (byte)(enable ? 1 : 0), LegacyStatusFamily.Pin, 0xFF);
+
+    /// <summary>Set the S/PDIF block count, 1..limit (INPUT.SPDIF_RX_COUNT).
+    /// Settable while the block is off; a raise while on claims every new pin
+    /// as one unit; a cut below the active or pending source is refused
+    /// (OutputActive).</summary>
+    public byte SetSpdifRxCount(int count) =>
+        Action(VC.INPUT.SPDIF_RX_COUNT, 0, (byte)Math.Clamp(count, 1, MaxSpdifInputs), LegacyStatusFamily.Pin, 0xFF);
+
+    /// <summary>Switch the I2S input block on or off (INPUT.I2S_RX_ENABLE). On
+    /// reserves the clock pair and the counted data pins as one unit (PinInUse
+    /// on a clash); the clocks start only when I2S is selected. Off is refused
+    /// (OutputActive) while I2S is the active or pending source.</summary>
+    public byte SetI2sInputEnable(bool enable) =>
+        Action(VC.INPUT.I2S_RX_ENABLE, 0, (byte)(enable ? 1 : 0), LegacyStatusFamily.Pin, 0xFF);
+
+    /// <summary>The I2S input block switch, or null if the board refuses it.</summary>
+    public bool? GetI2sInputEnable()
     {
-        if (index is < 1 or > 3) return PinConfigResult.InvalidOutput;
-        if (GetBytes(VC.INPUT.SPDIF_RX_COUNT) is not [var count, ..]) return 0xFF;
-        int want = Math.Max(1, enable ? Math.Max(count, index + 1) : Math.Min(count, index));
-        byte result = want == count
-            ? PinConfigResult.Success
-            : Action(VC.INPUT.SPDIF_RX_COUNT, 0, (byte)want, LegacyStatusFamily.Pin, 0xFF);
-        if (result == PinConfigResult.Success && enable)
-            result = Action(VC.INPUT.SPDIF_RX_ENABLE, 0, 1, LegacyStatusFamily.Pin, 0xFF);
-        return result;
+        var r = ControlTransferIn(VC.INPUT.I2S_RX_ENABLE, 0, 1);
+        return r is { Length: >= 1 } ? r[0] != 0 : null;
     }
 
     /// <summary>

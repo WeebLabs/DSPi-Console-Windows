@@ -49,23 +49,14 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     {
         InitializeComponent();
 
-        // Populate the mux-appropriate pin candidates once; RefreshConflicts only
-        // toggles their enabled state.
-        foreach (var pin in HardwarePins.ValidPins)
-        {
-            if (pin % 4 == 0) UartTxCombo.Items.Add(PinItem(pin));
-            if (pin % 4 == 1) UartRxCombo.Items.Add(PinItem(pin));
-            if (pin % 2 == 0) I2cSdaCombo.Items.Add(PinItem(pin));
-            if (pin % 2 == 1) I2cSclCombo.Items.Add(PinItem(pin));
-        }
+        // The pin pickers are filled from the board's UART/I2C_PIN_AVAIL
+        // (RefreshConflicts): it owns the mux and same-instance rules.
         foreach (var baud in CtrlIfaceLimits.BaudChoices)
             UartBaudCombo.Items.Add(new ComboBoxItem { Content = BaudLabel(baud), Tag = baud });
 
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
     }
-
-    private static ComboBoxItem PinItem(byte pin) => new() { Content = $"GPIO {pin}", Tag = pin };
 
     private static string BaudLabel(uint baud) =>
         baud % 1000 == 0 ? $"{baud / 1000}k" : baud.ToString();
@@ -86,15 +77,22 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         {
             Vm.PropertyChanged -= OnVmPropertyChanged;
             Vm.PropertyChanged += OnVmPropertyChanged;
+            if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
             Refresh();
         }
         StartStatusPoll();
     }
 
+    private bool _watchingPins;
+
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         HardwarePins.PinAssignmentsChanged -= OnExternalPinChange;
-        if (Vm != null) Vm.PropertyChanged -= OnVmPropertyChanged;
+        if (Vm != null)
+        {
+            Vm.PropertyChanged -= OnVmPropertyChanged;
+            if (_watchingPins) { _watchingPins = false; Vm.UnwatchPins(); }
+        }
         _statusTimer?.Stop();
     }
 
@@ -171,8 +169,8 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         {
             UartEnableToggle.IsOn = _uartDraft.Enabled;
             UartNotifyToggle.IsOn = _uartDraft.NotifyEnable;
-            SelectByTag(UartTxCombo, _uartDraft.TxPin);
-            SelectByTag(UartRxCombo, _uartDraft.RxPin);
+            PinPicker.Select(UartTxCombo, _uartDraft.TxPin);
+            PinPicker.Select(UartRxCombo, _uartDraft.RxPin);
             SelectByTag(UartBaudCombo, _uartDraft.Baud);
         }
         finally { _suppress = false; }
@@ -184,8 +182,8 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         try
         {
             I2cEnableToggle.IsOn = _i2cDraft.Enabled;
-            SelectByTag(I2cSdaCombo, _i2cDraft.SdaPin);
-            SelectByTag(I2cSclCombo, _i2cDraft.SclPin);
+            PinPicker.Select(I2cSdaCombo, _i2cDraft.SdaPin);
+            PinPicker.Select(I2cSclCombo, _i2cDraft.SclPin);
             I2cAddrBox.Value = _i2cDraft.Address;
             I2cAddrHex.Text = $"0x{_i2cDraft.Address:X2}";
         }
@@ -198,16 +196,18 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     {
         _uartDraft.Enabled = UartEnableToggle.IsOn;
         _uartDraft.NotifyEnable = UartNotifyToggle.IsOn;
-        if (UartTxCombo.SelectedItem is ComboBoxItem tx && tx.Tag is byte txp) _uartDraft.TxPin = txp;
-        if (UartRxCombo.SelectedItem is ComboBoxItem rx && rx.Tag is byte rxp) _uartDraft.RxPin = rxp;
+        if (PinPicker.SelectedPin(UartTxCombo) is byte txp) _uartDraft.TxPin = txp;
+        if (PinPicker.SelectedPin(UartRxCombo) is byte rxp) _uartDraft.RxPin = rxp;
+        _uartDraft.RxPin = PairedPin(PinAvailKey.Uart, _uartDraft.TxPin, _uartDraft.RxPin);
         if (UartBaudCombo.SelectedItem is ComboBoxItem b && b.Tag is uint baud) _uartDraft.Baud = baud;
     }
 
     private void ReadI2cDraft()
     {
         _i2cDraft.Enabled = I2cEnableToggle.IsOn;
-        if (I2cSdaCombo.SelectedItem is ComboBoxItem sda && sda.Tag is byte sdap) _i2cDraft.SdaPin = sdap;
-        if (I2cSclCombo.SelectedItem is ComboBoxItem scl && scl.Tag is byte sclp) _i2cDraft.SclPin = sclp;
+        if (PinPicker.SelectedPin(I2cSdaCombo) is byte sdap) _i2cDraft.SdaPin = sdap;
+        if (PinPicker.SelectedPin(I2cSclCombo) is byte sclp) _i2cDraft.SclPin = sclp;
+        _i2cDraft.SclPin = PairedPin(PinAvailKey.I2c, _i2cDraft.SdaPin, _i2cDraft.SclPin);
     }
 
     private void OnUartFieldChanged(object sender, RoutedEventArgs e)
@@ -216,12 +216,16 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         ReadUartDraft();
         _uartEdited = UartDirty();   // editing back to the device value clears it
         RefreshPillsAndButtons();
+        // The RX list follows TX's instance, and enable switches the mode. Not
+        // inside this SelectionChanged: rebuilt on the next tick.
+        DispatcherQueue.TryEnqueue(RefreshConflicts);
     }
 
     private void OnI2cFieldChanged(object sender, RoutedEventArgs e)
     {
         if (_suppress || Vm == null) return;
         ReadI2cDraft();
+        DispatcherQueue.TryEnqueue(RefreshConflicts);
         _i2cEdited = I2cDirty();
         RefreshPillsAndButtons();
     }
@@ -239,34 +243,43 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
 
     // ── Conflict + status refresh ────────────────────────────────────────────
 
+    /// <summary>The four pin pickers, from the board's UART/I2C_PIN_AVAIL (two
+    /// groups, one per hardware instance; two roles). TX and SDA list every
+    /// instance's role-0 pins; RX and SCL list only the instance the TX or SDA
+    /// pin is on, so a pair can't straddle two instances. Claim mode while the
+    /// draft has the interface enabled, store mode while it is off.</summary>
     private void RefreshConflicts()
     {
         if (Vm == null) return;
-        var uartOwners = HardwarePins.BuildOwnerMap(Vm, excludeUartSelf: true);
-        GreyOwnedPins(UartTxCombo, uartOwners, _uartDraft.TxPin);
-        GreyOwnedPins(UartRxCombo, uartOwners, _uartDraft.RxPin);
-        var i2cOwners = HardwarePins.BuildOwnerMap(Vm, excludeI2cSelf: true);
-        GreyOwnedPins(I2cSdaCombo, i2cOwners, _i2cDraft.SdaPin);
-        GreyOwnedPins(I2cSclCombo, i2cOwners, _i2cDraft.SclPin);
-    }
-
-    private void GreyOwnedPins(ComboBox combo, System.Collections.Generic.IReadOnlyDictionary<byte, string> owners, byte current)
-    {
         _suppress = true;
         try
         {
-            foreach (var obj in combo.Items)
-            {
-                if (obj is not ComboBoxItem item || item.Tag is not byte pin) continue;
-                bool isCurrent = pin == current;
-                string? owner = null;
-                if (!isCurrent && owners.TryGetValue(pin, out var o)) owner = o;
-                item.Content = owner != null ? $"GPIO {pin} ({owner})" : $"GPIO {pin}";
-                item.IsEnabled = owner == null;
-            }
-            SelectByTag(combo, current);
+            BindPair(PinAvailKey.Uart, PinFunction.UartCtrl, _uartDraft.Enabled, UartTxCombo, _uartDraft.TxPin, UartRxCombo, _uartDraft.RxPin);
+            BindPair(PinAvailKey.I2c, PinFunction.I2cCtrl, _i2cDraft.Enabled, I2cSdaCombo, _i2cDraft.SdaPin, I2cSclCombo, _i2cDraft.SclPin);
         }
         finally { _suppress = false; }
+    }
+
+    private void BindPair(PinAvailKey key, PinFunction function, bool enabled, ComboBox first, byte firstPin, ComboBox second, byte secondPin)
+    {
+        var avail = Vm!.PinAvail(key);
+        var mode = enabled ? PinPickerMode.Claim : PinPickerMode.Store;
+        int? group = avail?.GroupOf(firstPin, 0);
+        string? locked = Vm.PinMapUnavailableReason;
+        PinPicker.Bind(first, Vm.PinChoices(avail, mode, function, 0, firstPin, role: 0), firstPin, locked);
+        PinPicker.Bind(second, Vm.PinChoices(avail, mode, function, 0, secondPin, role: 1, group: group), secondPin, locked);
+    }
+
+    /// <summary>A role-0 pin moved to another instance: bring the role-1 pin
+    /// along to that instance (its first free pin, else its first valid one).</summary>
+    private byte PairedPin(PinAvailKey key, byte first, byte second)
+    {
+        if (Vm?.PinAvail(key) is not { } avail || avail.PairValid(first, second)) return second;
+        if (avail.GroupOf(first, 0) is not int g) return second;
+        var free = avail.FreePins(1, g);
+        if (free.Count > 0) return free[0];
+        var valid = avail.ValidPins(1, g);
+        return valid.Count > 0 ? valid[0] : second;
     }
 
     private void RefreshPillsAndButtons()
@@ -315,7 +328,7 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         RefreshConflicts();
         RefreshPillsAndButtons();
         if (status == PinConfigResult.PinInUse)
-            ShowPinConflict(UartStatusText, UartPinButton, HardwarePins.BuildAssignmentMap(Vm, excludeUartSelf: true),
+            ShowPinConflict(UartStatusText, UartPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.UartCtrl),
                 StatusMessage("UART", status, isUart: true), cfg.TxPin, cfg.RxPin);
         else
             ShowStatus(UartStatusText, UartPinButton, StatusMessage("UART", status, isUart: true), status != PinConfigResult.Success);
@@ -336,7 +349,7 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         RefreshConflicts();
         RefreshPillsAndButtons();
         if (status == PinConfigResult.PinInUse)
-            ShowPinConflict(I2cStatusText, I2cPinButton, HardwarePins.BuildAssignmentMap(Vm, excludeI2cSelf: true),
+            ShowPinConflict(I2cStatusText, I2cPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.I2cCtrl),
                 StatusMessage("I2C", status, isUart: false), cfg.SdaPin, cfg.SclPin);
         else
             ShowStatus(I2cStatusText, I2cPinButton, StatusMessage("I2C", status, isUart: false), status != PinConfigResult.Success);

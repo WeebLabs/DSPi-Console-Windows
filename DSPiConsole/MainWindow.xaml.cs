@@ -3246,6 +3246,8 @@ public sealed partial class MainWindow : Window
                 // SpdifRxPin doubles as the "S/PDIF input config changed" signal
                 // (pins, enables, instance count) — resync the Source items.
                 case nameof(MainViewModel.SpdifRxPin):
+                case nameof(MainViewModel.SpdifRxEnabled):
+                case nameof(MainViewModel.I2sInputEnabled):
                 case nameof(MainViewModel.MultiSpdifSupported):
                 case nameof(MainViewModel.AdatInputSelectable):
                     RefreshSourceComboBox();
@@ -4610,22 +4612,18 @@ public sealed partial class MainWindow : Window
             SourceSection.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (!show) return;
 
-            // I2S is only a valid choice on firmware that bundles I2S input
-            // (V12+). Keep the item visible but disabled on older firmware.
-            SourceI2sItem.IsEnabled = ViewModel.InputI2sSupported;
-
-            // ADAT input (V24+, RP2350): listed only once it's enabled with a
-            // valid RX pin — a disabled ADAT input is hidden entirely.
-            SourceAdatItem.Visibility = ViewModel.AdatInputSelectable
-                ? Visibility.Visible : Visibility.Collapsed;
-
-            // Extra S/PDIF receivers (multi-instance firmware): show one item per
-            // enabled instance. The first item is numbered once siblings appear
-            // (BuiltInInputSourceTitle).
-            int spdifCount = ViewModel.MultiSpdifSupported ? ViewModel.SpdifEnabledCount : 1;
-            SourceSpdif2Item.Visibility = spdifCount >= 2 ? Visibility.Visible : Visibility.Collapsed;
-            SourceSpdif3Item.Visibility = spdifCount >= 3 ? Visibility.Visible : Visibility.Collapsed;
-            SourceSpdif4Item.Visibility = spdifCount >= 4 ? Visibility.Visible : Visibility.Collapsed;
+            // Only sources the board would accept now (their input block is on;
+            // ADAT also needs a pin), plus the live source whatever its block
+            // says, so the picker always shows what is playing.
+            var offered = ViewModel.InputSourceOptions;
+            Visibility Offered(InputSource s) => offered.Contains(s) ? Visibility.Visible : Visibility.Collapsed;
+            SourceI2sItem.IsEnabled = true;
+            SourceSpdifItem.Visibility = Offered(InputSource.Spdif);
+            SourceI2sItem.Visibility = Offered(InputSource.I2s);
+            SourceAdatItem.Visibility = Offered(InputSource.Adat);
+            SourceSpdif2Item.Visibility = Offered(InputSource.Spdif2);
+            SourceSpdif3Item.Visibility = Offered(InputSource.Spdif3);
+            SourceSpdif4Item.Visibility = Offered(InputSource.Spdif4);
 
             // Each item reads the user's name for its source, or the built-in label.
             bool selectedRelabeled = false;

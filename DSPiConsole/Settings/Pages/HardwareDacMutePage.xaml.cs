@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Usb;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -27,6 +28,7 @@ namespace DSPiConsole.Settings.Pages;
 public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
 {
     private bool _suppress;
+    private bool _watchingPins;
 
     private const string ConfigKey = "hardware.dac-mute.config";
 
@@ -39,17 +41,6 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     public HardwareDacMutePage()
     {
         InitializeComponent();
-
-        // The "No pin (disabled)" sentinel is permanent — it stays in
-        // the combo at index 0 across rebuilds and is how the user
-        // disables the feature without burning a GPIO. The GPIO
-        // entries past it are rebuilt by RebuildPinCombo (filter on
-        // populate: pins owned elsewhere are omitted).
-        PinCombo.Items.Add(new ComboBoxItem
-        {
-            Content = "No pin (disabled)",
-            Tag = DacHwMuteConfig.PinNone
-        });
 
         // Subscriptions in Loaded/Unloaded so they survive sidebar
         // navigation cycles (see HardwareOutputAssignmentPage for why).
@@ -70,6 +61,7 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         {
             Vm.PropertyChanged -= OnVmPropertyChanged;
             Vm.PropertyChanged += OnVmPropertyChanged;
+            if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
             // Re-sync from VM state in case events were missed while
             // we were unloaded.
             Refresh();
@@ -79,14 +71,16 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         HardwarePins.PinAssignmentsChanged -= OnExternalPinChange;
-        if (Vm != null) Vm.PropertyChanged -= OnVmPropertyChanged;
+        if (Vm != null)
+        {
+            Vm.PropertyChanged -= OnVmPropertyChanged;
+            if (_watchingPins) { _watchingPins = false; Vm.UnwatchPins(); }
+        }
     }
 
     private void OnExternalPinChange() =>
-        // External pin change (e.g. BCK moved on the I²S page).
-        // Preserve whatever pin the user currently has selected —
-        // that's either the device value (no pending edit) or the
-        // user's pending choice. Either way it remains pickable.
+        // The board's map moved (e.g. BCK moved on the I2S page). Keep
+        // whatever pin is selected: the device value, or a pending choice.
         DispatcherQueue.TryEnqueue(() => RebuildPinCombo(SelectedPin()));
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -134,21 +128,6 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         ClearPinTargets();
         byte mapPin = Vm.DacHwMute.Pin;
         if (mapPin != DacHwMuteConfig.PinNone) RegisterPinTarget(mapPin, PinCombo);
-    }
-
-    private void SelectPinInCombo(byte pin)
-    {
-        for (int i = 0; i < PinCombo.Items.Count; i++)
-        {
-            if (PinCombo.Items[i] is ComboBoxItem item && item.Tag is byte p && p == pin)
-            {
-                PinCombo.SelectedIndex = i;
-                return;
-            }
-        }
-        // Pin not in our list — fall back to "No pin" so the UI doesn't
-        // show a confusing blank selection.
-        PinCombo.SelectedIndex = 0;
     }
 
     private byte SelectedPin() =>
@@ -204,29 +183,18 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         return fallback;
     }
 
-    /// <summary>Rebuild the GPIO part of the pin combo so it lists
-    /// only pins this picker can actually use — <paramref name="preserve"/>
-    /// (always included, so the user's current / pending choice
-    /// stays visible) plus any audio-capable GPIO not claimed by
-    /// another feature. The "No pin (disabled)" sentinel at index 0
-    /// is permanent and stays across rebuilds.</summary>
+    /// <summary>The pin picker, from the board's DAC_MUTE_PIN_AVAIL, after a
+    /// "No pin (disabled)" row. Claim mode while the (staged) config has mute
+    /// enabled, so held pins are listed disabled with their owner; store mode
+    /// while it is off, where a held pin can be kept, marked "held by".</summary>
     private void RebuildPinCombo(byte preserve)
     {
         if (Vm == null) return;
-        var owners = HardwarePins.BuildOwnerMap(Vm, excludeDacMuteSelf: true);
-
         _suppress = true;
         try
         {
-            // Strip everything past the "No pin" sentinel at index 0.
-            while (PinCombo.Items.Count > 1) PinCombo.Items.RemoveAt(1);
-
-            foreach (var pin in HardwarePins.ValidPins)
-            {
-                if (pin == preserve || !owners.ContainsKey(pin))
-                    PinCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-            }
-            SelectPinInCombo(preserve);
+            var rows = Vm.PinChoices(PinAvailKey.DacMute, preserve, willUse: EnableToggle.IsOn);
+            PinPicker.Bind(PinCombo, rows, preserve, Vm.PinMapUnavailableReason, "No pin (disabled)");
         }
         finally { _suppress = false; }
     }
@@ -244,13 +212,23 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     private void OnConfigChanged(object sender, RoutedEventArgs e)
     {
         if (_suppress || Vm == null || Tracker == null) return;
-        // Enabling with no pin is nonsensical: take the first free GPIO, so the
-        // switch never leaves an empty picker behind it.
-        if (ReferenceEquals(sender, EnableToggle) && EnableToggle.IsOn && SelectedPin() == DacHwMuteConfig.PinNone)
+        if (ReferenceEquals(sender, EnableToggle))
         {
-            var owners = HardwarePins.BuildOwnerMap(Vm, excludeDacMuteSelf: true);
-            byte? free = HardwarePins.ValidPins.Cast<byte?>().FirstOrDefault(p => !owners.ContainsKey(p!.Value));
-            if (free is { } pin) RebuildPinCombo(pin);
+            // Enabling with no pin is nonsensical: take the first pin the board
+            // says is free, so the switch never leaves an empty picker behind.
+            byte pin = SelectedPin();
+            if (EnableToggle.IsOn && pin == DacHwMuteConfig.PinNone
+                && Vm.PinAvail(PinAvailKey.DacMute)?.FreePins() is { Count: > 0 } free)
+                pin = free[0];
+            // On and off change the picker's mode (held pins disabled or marked).
+            RebuildPinCombo(pin);
+            // A hold of 0 ms is refused once mute is on: the Mac's 5 ms default.
+            if (EnableToggle.IsOn && SelectedMs(HoldCombo, Vm.DacHwMute.HoldMs) == 0)
+            {
+                _suppress = true;
+                try { SelectMsInCombo(HoldCombo, 5); }
+                finally { _suppress = false; }
+            }
         }
         UpdateTestButtonEnablement();
 
@@ -265,6 +243,8 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     private void OnConfigChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null || Tracker == null) return;
+        // The picker refilling itself (a deferred rebuild) is not a choice.
+        if (ReferenceEquals(sender, PinCombo) && PinPicker.SelectedPin(PinCombo) == null) return;
         UpdateTestButtonEnablement();
         StageConfigSnapshot();
     }
@@ -300,6 +280,10 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
             {
                 var result = await vm.ApplyDacHwMuteAsync(pending);
                 if (result == null) return (byte)0xFF;
+                // A deferred apply: an enabled mute whose pin was held stays
+                // off. Say who holds it.
+                if (pending.Enabled && !result.Enabled && pending.Pin != DacHwMuteConfig.PinNone)
+                    DispatcherQueue.TryEnqueue(() => ShowRefusedStart(pending.Pin));
                 // Pin change → tell other Hardware pages to refresh
                 // their conflict labels.
                 if (result.Pin != current.Pin)
@@ -351,6 +335,17 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
             await Task.Delay(1200);
             UpdateTestButtonEnablement();
         }
+    }
+
+    /// <summary>The board kept mute off: its pin is held by another function.</summary>
+    private void ShowRefusedStart(byte pin)
+    {
+        if (Vm == null) return;
+        var owner = HardwarePins.BuildAssignmentMap(Vm, PinFunction.DacMute).TryGetValue(pin, out var o) ? o.Label : null;
+        TestFeedback.Text = owner != null
+            ? $"Can't enable mute control: GPIO {pin} is held by {owner}."
+            : "Can't enable mute control: its pin is in use or not valid here.";
+        TestFeedback.Visibility = Visibility.Visible;
     }
 
     // ── ISettingsPage ──────────────────────────────────────────────────

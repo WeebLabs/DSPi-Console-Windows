@@ -108,7 +108,7 @@ public partial class MainViewModel
         if (status == PinConfigResult.Success)
         {
             _adatInputEnabled = enable;
-            if (before != enable) RecordIoUndo(() => SetAdatInputEnable(before));
+            if (before != enable) RecordIoUndo(() => SetAdatInputEnable(before), c => c.AdatInEnabled = before);
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(AdatInputEnabled));
@@ -127,7 +127,7 @@ public partial class MainViewModel
         if (status == PinConfigResult.Success)
         {
             _adatInputPin = pin;
-            if (before != pin) RecordIoUndo(() => SetAdatInputPin(before));
+            if (before != pin) RecordIoUndo(() => SetAdatInputPin(before), c => c.AdatInPin = before);
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(AdatInputPin));
@@ -147,7 +147,7 @@ public partial class MainViewModel
         if (status == PinConfigResult.Success)
         {
             _adatInputClockMode = want;
-            if (before != want) RecordIoUndo(() => SetAdatInputClockMode(before));
+            if (before != want) RecordIoUndo(() => SetAdatInputClockMode(before), c => c.AdatInClockMode = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatInputClockMode)));
             CheckDirty();
         }

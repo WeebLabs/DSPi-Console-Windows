@@ -333,6 +333,26 @@ Mac bea9981 and the 2026-11-28 batch. Wait for D2 and D4. Releasable only after 
 ### P6: Pin availability and input blocks (L, about 1.5 weeks)
 Mac da30dca and e5c0a62. Firmware 103ba37, 66e8dce and a91933b; spec `pin_availability_query_spec.md`.
 
+**Status 2026-12-09:** code done, uncommitted; 1187 tests pass and the app builds. Not yet seen in the running app, and the board check below is still open.
+- **Model and store:**
+  - `Core/Models/PinAvailability.cs` holds the decoders, owner names and picker rows.
+  - `Usb/PinMap.cs` is the store; the view-model side is `MainViewModel.Pins.cs`.
+  - `Settings/PinPicker.cs` binds a ComboBox to the rows. It rebuilds only when they change, and waits for the drop-down to close first.
+- **Pickers:** every Hardware page, the Control Surfaces bindings and the display bus, and `DacHwMuteControl` now come from the board's answer. Gone: `PinConflictPrompt.cs`, `ValidPins`, `IsAudioCapable`, `McKCapablePins`, `BuildOwnerMap`, `CsLimits.AdcPins`, and the UART `% 4` and I2C `% 2` rules.
+  - `HardwarePins.cs` stays, as the claim map for the Overview and the conflict links.
+  - The CS display now has separate SDA and SCL pickers (Mac layout). A pick on the other bus moves its partner there.
+- **PinIOApply:** a faithful port in `Core/Models/PinIOApply.cs`, with its 25 tests. The device adapter is `MainViewModel.PinIO.cs`.
+  - Used by the preset import, Settings Revert and Reset Pins.
+  - Revert's target is the IO config before the first unsaved edit: `RecordIoUndo` now carries an un-patch per field.
+  - PWM right pins and levels stay null until P7d.
+- **Input blocks:**
+  - `SpdifRxConfig` record and the block setters on `DspDevice`.
+  - The view model has the S/PDIF switch and count and the I2S switch, plus `InputSourceSelectable`/`AllInputSources`.
+  - The S/PDIF and I2S pages have their switches, and the count is changed in one SET.
+  - The main window's source picker filters by block.
+  - Preset fields `spdifInputEnabled`/`spdifInputCount`/`i2sInputEnabled`, with the firmware's migration.
+- **Messages:** "Pins changed on load" is shown after connect and after any non-RESYNC bulk invalidation. Enabling DAC mute with a 0 ms hold sends 5 ms (in the page and in `ApplyDacHwMuteAsync`).
+
 **Decoders and pin store**
 - Decoders for the `*_PIN_AVAIL` GETs:
 
@@ -606,8 +626,9 @@ Link
 - [ ] P5 Gates 1', B', and the old Gates 2-4
 
 Settings and features
-- [ ] P6 PinMap, owner pickers, Pin Overview, holder-naming refusals, PinIOApply, "Pins changed on load", DAC mute 5 ms default; local rules deleted
-- [ ] P6 Input blocks: switches, count, picker filtering, messages, preset fields and migration
+- [x] P6 PinMap, owner pickers, Pin Overview, holder-naming refusals, PinIOApply, "Pins changed on load", DAC mute 5 ms default; local rules deleted
+- [x] P6 Input blocks: switches, count, picker filtering, messages, preset fields and migration
+- [ ] P6 Pin regression on the user's board (read-only first, then moves only with consent)
 - [ ] P7a Upmixer v2 model, window redesign, matrix badge, presets and migration, onboarding
 - [ ] P7b Stereo Spatializer window, Ctrl+Shift+R, presets, onboarding
 - [ ] P7c AC-3/DTS section, Stats BITSTREAM, presets, the "Lightpipe, no pin assigned" fix

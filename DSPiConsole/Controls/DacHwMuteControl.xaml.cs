@@ -4,6 +4,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Usb;
+using DSPiConsole.Settings;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -32,20 +34,6 @@ public sealed partial class DacHwMuteControl : UserControl
     private bool _hasSetInitialExpansion; // Refresh seeds expansion state once; user owns it afterward.
     private DispatcherTimer? _sliderDebounce;
     private DacHwMuteConfig? _pendingSliderConfig;
-    private IReadOnlyDictionary<byte, string>? _pinOwners;
-
-    // GPIO pin list. Mirrors the platform's exposed audio-capable pins (same
-    // set the output / I²S / SPDIF-RX pickers use). 0xFF is presented as
-    // "No Pin" — the firmware's sentinel for "feature disabled even if
-    // enabled=1". Centralizing this list in a HardwarePins constants class
-    // would be ideal future cleanup; for now we keep it inline to avoid
-    // racing the Settings dialog's ValidPins constant out of sync.
-    private static readonly byte[] ValidPins =
-    [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
-        13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-        26, 27, 28
-    ];
 
     // Debounce window for the two slider controls. Long enough that a steady
     // drag coalesces to one SET-per-pause, short enough that letting go of
@@ -63,7 +51,6 @@ public sealed partial class DacHwMuteControl : UserControl
     public DacHwMuteControl()
     {
         InitializeComponent();
-        PopulatePinCombo();
         WireEvents();
     }
 
@@ -78,32 +65,9 @@ public sealed partial class DacHwMuteControl : UserControl
         Refresh();
     }
 
-    /// <summary>Provide a snapshot of pins currently claimed by other features
-    /// (outputs, I²S, SPDIF RX). Each entry maps GPIO → owner label so the
-    /// pin combo can grey-out and label conflicted choices. Call again when
-    /// any of those upstream pins change.</summary>
-    public void SetPinOwners(IReadOnlyDictionary<byte, string>? pinOwners)
-    {
-        _pinOwners = pinOwners;
-        RefreshPinComboConflicts();
-    }
-
-    // -----------------------------------------------------------------------
-    // Initial wiring
-    // -----------------------------------------------------------------------
-
-    private void PopulatePinCombo()
-    {
-        PinCombo.Items.Clear();
-        // First item is the "no pin" sentinel.
-        PinCombo.Items.Add(new ComboBoxItem
-        {
-            Content = "No Pin (disabled)",
-            Tag = DacHwMuteConfig.PinNone
-        });
-        foreach (var pin in ValidPins)
-            PinCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-    }
+    /// <summary>Kept for callers; the picker now names owners from the board's
+    /// pin map, so the snapshot is ignored.</summary>
+    public void SetPinOwners(IReadOnlyDictionary<byte, string>? pinOwners) => Refresh();
 
     private void WireEvents()
     {
@@ -164,7 +128,10 @@ public sealed partial class DacHwMuteControl : UserControl
                 EnableToggle.IsOn = cfg.Enabled;
                 // SelectedIndex 0 = Active Low (ActiveLow=true); 1 = Active High.
                 PolarityCombo.SelectedIndex = cfg.ActiveLow ? 0 : 1;
-                SelectPinInCombo(cfg.Pin);
+                // From the board's DAC_MUTE_PIN_AVAIL, after a "No Pin" row.
+                PinPicker.Bind(PinCombo, _vm.PinChoices(PinAvailKey.DacMute,
+                        cfg.Pin == DacHwMuteConfig.PinNone ? null : cfg.Pin, willUse: cfg.Enabled),
+                    cfg.Pin, _vm.PinMapUnavailableReason, "No Pin (disabled)");
                 HoldMsSlider.Value = cfg.HoldMs;
                 ReleaseMsSlider.Value = cfg.ReleaseMs;
                 UpdateHoldText(cfg.HoldMs);
@@ -197,43 +164,6 @@ public sealed partial class DacHwMuteControl : UserControl
         finally
         {
             _suppressApply = false;
-        }
-    }
-
-    private void SelectPinInCombo(byte pin)
-    {
-        for (int i = 0; i < PinCombo.Items.Count; i++)
-        {
-            if (PinCombo.Items[i] is ComboBoxItem item && item.Tag is byte p && p == pin)
-            {
-                PinCombo.SelectedIndex = i;
-                return;
-            }
-        }
-        // Pin not in our list (shouldn't happen; firmware validates) — fall
-        // back to "No Pin" so the UI doesn't show a confusing blank.
-        PinCombo.SelectedIndex = 0;
-    }
-
-    private void RefreshPinComboConflicts()
-    {
-        var current = SelectedPin();
-        for (int i = 1; i < PinCombo.Items.Count; i++) // skip "No Pin" at index 0
-        {
-            if (PinCombo.Items[i] is not ComboBoxItem item || item.Tag is not byte pin) continue;
-            if (_pinOwners != null && _pinOwners.TryGetValue(pin, out var owner))
-            {
-                item.Content = $"GPIO {pin} ({owner})";
-                // Disable conflicting items unless they're the current selection
-                // — letting the user see and re-confirm their own pin is OK,
-                // but they can't pick another feature's pin.
-                item.IsEnabled = pin == current;
-            }
-            else
-            {
-                item.Content = $"GPIO {pin}";
-                item.IsEnabled = true;
-            }
         }
     }
 
@@ -285,7 +215,7 @@ public sealed partial class DacHwMuteControl : UserControl
 
     private void OnPinSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressApply || _vm == null) return;
+        if (_suppressApply || _vm == null || PinPicker.SelectedPin(PinCombo) == null) return;
         UpdateTestButtonEnablement();
         var newPin = SelectedPin();
         _ = _vm.ApplyDacHwMuteAsync(_vm.DacHwMute.With(pin: newPin));

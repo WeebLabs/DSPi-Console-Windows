@@ -20,6 +20,12 @@
     -->
     <StackPanel Spacing="4">
 
+        <controls:SettingsCard x:Name="BlockCard"
+                               Header="S/PDIF Input"
+                               Description="While on, the inputs below hold their pins and can be selected as the source.">
+            <ToggleSwitch x:Name="BlockToggle" Toggled="OnBlockToggled"/>
+        </controls:SettingsCard>
+
         <controls:SettingsCard x:Name="InstancesCard"
                                Header="Instances"
                                Description="Number of selectable S/PDIF inputs sharing one receiver. Each needs its own GPIO."

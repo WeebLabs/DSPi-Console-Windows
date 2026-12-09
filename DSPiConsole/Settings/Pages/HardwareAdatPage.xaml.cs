@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading.Tasks;
 using DSPiConsole.Usb;
+using DSPiConsole.Core.Models;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -24,6 +25,7 @@ namespace DSPiConsole.Settings.Pages;
 public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
 {
     private bool _suppress;
+    private bool _watchingPins;
     private DispatcherQueueTimer? _statusTimer;
     private readonly DSPiConsole.Core.InFlightGate _statusGate = new();
 
@@ -31,20 +33,9 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
     {
         InitializeComponent();
 
-        // Transmit: the ADAT default (GPIO 12) is deliberately absent from
-        // ValidPins (it's not a general audio-routing pin), so add it explicitly.
-        // No "(Not set)" — the output always holds a pin, valid or not.
-        var txPins = new List<byte>(HardwarePins.ValidPins);
-        if (!txPins.Contains(MainViewModel.AdatDefaultPin)) txPins.Add(MainViewModel.AdatDefaultPin);
-        txPins.Sort();
-        foreach (var pin in txPins)
-            OutPinCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
-
-        // Receive: "(Not set)" sentinel first — an unset RX pin is a real state,
-        // and the input can't be enabled until it's chosen.
-        InPinCombo.Items.Add(new ComboBoxItem { Content = "(Not set)", Tag = MainViewModel.AdatInputPinUnset });
-        foreach (var pin in HardwarePins.ValidPins)
-            InPinCombo.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
+        // Both pin pickers are filled from the board's ADAT_TX/RX_PIN_AVAIL
+        // (RefreshConflicts). The receive picker leads with "(Not set)": an
+        // unset RX pin is a real state, and the input can't start until it's set.
 
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
@@ -72,6 +63,7 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
         {
             Vm.PropertyChanged -= OnVmPropertyChanged;
             Vm.PropertyChanged += OnVmPropertyChanged;
+            if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
             Refresh();
         }
 
@@ -92,7 +84,11 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         HardwarePins.PinAssignmentsChanged -= OnExternalPinChange;
-        if (Vm != null) Vm.PropertyChanged -= OnVmPropertyChanged;
+        if (Vm != null)
+        {
+            Vm.PropertyChanged -= OnVmPropertyChanged;
+            if (_watchingPins) { _watchingPins = false; Vm.UnwatchPins(); }
+        }
         _statusTimer?.Stop();
         _statusTimer = null;
     }
@@ -206,39 +202,24 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
 
     private static Visibility Vis(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Grey-out pins owned by other features and reselect the current pin
-    /// in each combo. Items are never rebuilt here (that races WinUI's ComboBox
-    /// popup dismissal) — only their content and enabled state change.</summary>
+    /// <summary>The two pin pickers, from the board's ADAT_TX/RX_PIN_AVAIL: claim
+    /// mode while that half is on, store mode while it is off.</summary>
     private void RefreshConflicts()
     {
         if (Vm == null) return;
         _suppress = true;
         try
         {
-            // Each combo excludes only its own claim, so the transmit pin still
-            // shows as taken on the receive combo and vice versa.
+            string? locked = Vm.PinMapUnavailableReason;
             if (Vm.AdatSupported)
-                ApplyOwners(OutPinCombo, HardwarePins.BuildOwnerMap(Vm, excludeAdatSelf: true), Vm.AdatPin);
+                PinPicker.Bind(OutPinCombo, Vm.PinChoices(PinAvailKey.AdatTx, Vm.AdatPin), Vm.AdatPin, locked);
             if (Vm.AdatInputSupported)
-                ApplyOwners(InPinCombo, HardwarePins.BuildOwnerMap(Vm, excludeAdatInputSelf: true), Vm.AdatInputPin);
+            {
+                int? rx = Vm.AdatInputPin == MainViewModel.AdatInputPinUnset ? null : Vm.AdatInputPin;
+                PinPicker.Bind(InPinCombo, Vm.PinChoices(PinAvailKey.AdatRx, rx), rx ?? PinPicker.NoPin, locked, "(Not set)");
+            }
         }
         finally { _suppress = false; }
-    }
-
-    private static void ApplyOwners(ComboBox combo, IReadOnlyDictionary<byte, string> owners, byte currentPin)
-    {
-        for (int i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is not ComboBoxItem item || item.Tag is not byte pin) continue;
-            if (pin == MainViewModel.AdatInputPinUnset) { item.IsEnabled = true; continue; }
-
-            bool isCurrent = pin == currentPin;
-            string? owner = null;
-            if (!isCurrent && owners.TryGetValue(pin, out var o)) owner = o;
-            item.Content = owner != null ? $"GPIO {pin} ({owner})" : $"GPIO {pin}";
-            item.IsEnabled = owner == null;
-        }
-        SelectPinInCombo(combo, currentPin);
     }
 
     // ── Output handlers ────────────────────────────────────────────────────
@@ -275,70 +256,29 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
         }, true);
     }
 
-    /// <summary>Enabling the output landed on a pin something else holds. Offer a
-    /// free one and switch the output on with it, rather than reporting the clash
-    /// and leaving the user to go and sort it out themselves.</summary>
-    private async Task PromptForOutPinAsync()
+    /// <summary>The board refused to start the output: its pin is held. Name the
+    /// holder; the picker lists the free pins to move to.</summary>
+    private Task PromptForOutPinAsync()
     {
-        if (Vm == null) return;
-        var claims = HardwarePins.BuildAssignmentMap(Vm, excludeAdatSelf: true);
-        if (!claims.TryGetValue(Vm.AdatPin, out var owner))
-        {
-            // Refused for something the map cannot account for: fall back to
-            // naming it on the status line, which is all we can honestly do.
-            ShowPinConflict(StatusText, StatusPinButton, claims,
-                "The transmit pin is already assigned — pick a free GPIO first.", Vm.AdatPin);
-            return;
-        }
-
-        var rows = new List<PinReassignment>
-        {
-            new("the ADAT output", Vm.AdatPin, owner),
-        };
-        await PinConflictPrompt.ShowAsync(XamlRoot, rows, claims, HardwarePins.ValidPins,
-            async pins =>
-            {
-                if (await Task.Run(() => Vm.SetAdatPin(pins[0])) != PinConfigResult.Success) return false;
-                if (await Task.Run(() => Vm.SetAdatEnable(true)) != PinConfigResult.Success) return false;
-                HardwarePins.RaisePinAssignmentsChanged();
-                ShowStatus($"ADAT output enabled on GPIO {pins[0]}", false);
-                return true;
-            });
-        Refresh();
+        if (Vm != null)
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.AdatTx),
+                "Can't enable the ADAT output: its pin is in use", "Can't enable the ADAT output:", Vm.AdatPin);
+        return Task.CompletedTask;
     }
 
     /// <summary>The same for the input's receive pin.</summary>
-    private async Task PromptForInPinAsync()
+    private Task PromptForInPinAsync()
     {
-        if (Vm == null) return;
-        var claims = HardwarePins.BuildAssignmentMap(Vm, excludeAdatInputSelf: true);
-        if (!claims.TryGetValue(Vm.AdatInputPin, out var owner))
-        {
-            ShowPinConflict(StatusText, StatusPinButton, claims,
-                "The receive pin is already claimed — pick a free GPIO.", Vm.AdatInputPin);
-            return;
-        }
-
-        var rows = new List<PinReassignment>
-        {
-            new("the ADAT input", Vm.AdatInputPin, owner),
-        };
-        await PinConflictPrompt.ShowAsync(XamlRoot, rows, claims, HardwarePins.ValidPins,
-            async pins =>
-            {
-                if (await Task.Run(() => Vm.SetAdatInputPin(pins[0])) != PinConfigResult.Success) return false;
-                if (await Task.Run(() => Vm.SetAdatInputEnable(true)) != PinConfigResult.Success) return false;
-                HardwarePins.RaisePinAssignmentsChanged();
-                ShowStatus($"ADAT input enabled on GPIO {pins[0]}", false);
-                return true;
-            });
-        Refresh();
+        if (Vm != null)
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.AdatRx),
+                "Can't enable the ADAT input: its pin is in use", "Can't enable the ADAT input:", Vm.AdatInputPin);
+        return Task.CompletedTask;
     }
 
     private async void OnOutPinChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
-        if (OutPinCombo.SelectedItem is not ComboBoxItem item || item.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(OutPinCombo) is not byte newPin || newPin == Vm.AdatPin) return;
 
         ClearStatus();
         var status = await Task.Run(() => Vm.SetAdatPin(newPin));
@@ -349,13 +289,11 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
             return;
         }
 
-        _suppress = true;
-        SelectPinInCombo(OutPinCombo, Vm.AdatPin);
-        _suppress = false;
+        PinPicker.Select(OutPinCombo, Vm.AdatPin);
         if (status == PinConfigResult.PinInUse)
         {
-            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, excludeAdatSelf: true),
-                $"GPIO {newPin} is already assigned to another output", newPin);
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.AdatTx),
+                $"GPIO {newPin} is already in use", newPin);
             return;
         }
         ShowStatus(status switch
@@ -446,7 +384,7 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
     private async void OnInPinChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppress || Vm == null) return;
-        if (InPinCombo.SelectedItem is not ComboBoxItem item || item.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(InPinCombo) is not byte newPin || newPin == Vm.AdatInputPin) return;
         ClearStatus();
         var status = await Task.Run(() => Vm.SetAdatInputPin(newPin));
         if (status == PinConfigResult.Success)
@@ -456,13 +394,11 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
             ShowStatus($"ADAT receive pin {label}", false);
             return;
         }
-        _suppress = true;
-        SelectPinInCombo(InPinCombo, Vm.AdatInputPin);
-        _suppress = false;
+        PinPicker.Select(InPinCombo, Vm.AdatInputPin);
         if (status == PinConfigResult.PinInUse)
         {
-            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, excludeAdatInputSelf: true),
-                $"GPIO {newPin} is already assigned to another peripheral.", newPin);
+            ShowPinConflict(StatusText, StatusPinButton, HardwarePins.BuildAssignmentMap(Vm, PinFunction.AdatRx),
+                $"GPIO {newPin} is already in use", newPin);
             return;
         }
         ShowStatus(status switch
@@ -470,20 +406,6 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
             PinConfigResult.InvalidPin => $"GPIO {newPin} can't receive the ADAT input.",
             _ => $"Failed to set the ADAT receive pin (0x{status:X2})."
         }, true);
-    }
-
-    /// <summary>Select the combo entry whose byte Tag matches <paramref name="pin"/>.
-    /// No-op if no match — leaves the previous selection rather than blanking.</summary>
-    private static void SelectPinInCombo(ComboBox combo, byte pin)
-    {
-        for (int i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is ComboBoxItem item && item.Tag is byte p && p == pin)
-            {
-                combo.SelectedIndex = i;
-                return;
-            }
-        }
     }
 
     /// <summary>Select the combo item whose string Tag ("0"/"1") equals the byte

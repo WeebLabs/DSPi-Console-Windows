@@ -78,6 +78,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             // PropertyChanged catches Platform changes (board swap).
             Vm.PropertyChanged -= OnVmPropertyChanged;
             Vm.PropertyChanged += OnVmPropertyChanged;
+            if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
 
             // Sync from current VM state — covers any events that
             // fired while we were unloaded (sidebar navigated away,
@@ -93,8 +94,11 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         {
             Vm.BulkRefreshed -= OnBulkRefreshed;
             Vm.PropertyChanged -= OnVmPropertyChanged;
+            if (_watchingPins) { _watchingPins = false; Vm.UnwatchPins(); }
         }
     }
+
+    private bool _watchingPins;
 
     private void OnExternalPinChange()
     {
@@ -311,21 +315,13 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         Grid.SetColumn(typePicker, 0);
         controls.Children.Add(typePicker);
 
-        // Populate every audio-capable GPIO up front. RefreshAllConflicts
-        // later toggles each item's IsEnabled and updates its Content
-        // ("GPIO 6 (OUT 3/4)") — it MUST NOT mutate the Items
-        // collection, because clearing/rebuilding ComboBox.Items on a
-        // dispatcher tick that races a popup dismissal throws "Element
-        // not found" (E_FAIL) in WinUI's ComboBox layout. Same fix as
-        // the I²S BCK / S/PDIF RX combos.
+        // Rows come from the board's OUTPUT_PIN_AVAIL (RefreshGpioCombo).
         var gpioPicker = new ComboBox
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
             Tag = output,
         };
-        foreach (var pin in HardwarePins.ValidPins)
-            gpioPicker.Items.Add(new ComboBoxItem { Content = $"GPIO {pin}", Tag = pin });
         gpioPicker.SelectionChanged += OnGpioChanged;
         Grid.SetColumn(gpioPicker, 1);
         controls.Children.Add(gpioPicker);
@@ -374,7 +370,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             // Going to I2S brings the shared clock pair in alongside the slot's
             // own data pin, so any of the three may be what is already held.
             ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, excludeOutputId: output.Id),
+                HardwarePins.BuildAssignmentMap(Vm, PinFunction.Output, output.SlotIndex),
                 I2SError(status, output.Name),
                 Vm.I2SBckPin, (byte)(Vm.I2SBckPin + 1), Vm.GetOutputPinValue(output.Id));
             return;
@@ -386,7 +382,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     {
         if (_suppress || Vm == null) return;
         if (sender is not ComboBox combo || combo.Tag is not HardwarePins.PinOutput output) return;
-        if (combo.SelectedItem is not ComboBoxItem selectedItem || selectedItem.Tag is not byte newPin) return;
+        if (PinPicker.SelectedPin(combo) is not byte newPin || newPin == Vm.GetOutputPinValue(output.Id)) return;
 
         ClearStatus();
 
@@ -406,7 +402,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (status == PinConfigResult.PinInUse && Vm != null)
         {
             ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, excludeOutputId: output.Id),
+                HardwarePins.BuildAssignmentMap(Vm, PinFunction.Output, output.SlotIndex),
                 GpioError(status, output.Name), newPin);
             return;
         }
@@ -425,21 +421,13 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (Vm == null) return;
         var row = _rows.FirstOrDefault(r => r.output.Id == output.Id);
         if (row == default) return;
-        SelectPinInCombo(row.gpioPicker, Vm.GetOutputPinValue(output.Id));
+        PinPicker.Select(row.gpioPicker, Vm.GetOutputPinValue(output.Id));
     }
 
     private static void UpdateBadgeVisibility(Border badge, byte currentPin, byte defaultPin) =>
         badge.Visibility = currentPin == defaultPin ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Refresh per-item state on every GPIO picker so pins
-    /// claimed by other features appear disabled and labelled with
-    /// their owner ("GPIO 6 (OUT 3/4)"), while still-selectable pins
-    /// read as plain "GPIO N". The Items collection itself is never
-    /// modified here — that's a hard requirement because WinUI's
-    /// ComboBox throws "Element not found" (E_FAIL) when its Items
-    /// are cleared/rebuilt on a dispatcher tick that races the
-    /// popup-dismissal of a user selection. Items are populated once
-    /// in BuildPinCard.</summary>
+    /// <summary>Refill every GPIO picker from the board's answer.</summary>
     private void RefreshAllConflicts()
     {
         if (Vm == null) return;
@@ -448,53 +436,21 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     }
 
     /// <summary>
-    /// Update one row's GPIO picker so each item is correctly enabled
-    /// and labelled against the current owner map. Selection is
-    /// restored by matching the Tag byte. Does NOT touch the Items
-    /// collection — see RefreshAllConflicts for the rationale.
+    /// One output's GPIO picker, from the board's OUTPUT_PIN_AVAIL for its
+    /// slot: the pins it may drive, held ones disabled with their owner named.
+    /// The board refuses a pin change while the slot is I2S and streaming
+    /// (STATE), which locks the picker with the reason.
     /// </summary>
     private void RefreshGpioCombo(HardwarePins.PinOutput targetOutput, ComboBox picker)
     {
         if (Vm == null) return;
-        var owners = HardwarePins.BuildOwnerMap(Vm, excludeOutputId: targetOutput.Id);
         byte currentPin = Vm.GetOutputPinValue(targetOutput.Id);
-
+        var key = PinAvailKey.Output(targetOutput.SlotIndex);
+        string? locked = Vm.PinMapUnavailableReason
+            ?? (Vm.PinAvail(key)?.Status == PinAvailability.StatusState ? "This output's pin can't change while it is in use" : null);
         _suppress = true;
-        try
-        {
-            for (int i = 0; i < picker.Items.Count; i++)
-            {
-                if (picker.Items[i] is not ComboBoxItem item) continue;
-                if (item.Tag is not byte pin) continue;
-
-                bool isCurrent = pin == currentPin;
-                string? ownerLabel = null;
-                if (!isCurrent && owners.TryGetValue(pin, out var owner))
-                    ownerLabel = owner;
-
-                item.Content = ownerLabel != null
-                    ? $"GPIO {pin} ({ownerLabel})"
-                    : $"GPIO {pin}";
-                item.IsEnabled = ownerLabel == null;
-            }
-            SelectPinInCombo(picker, currentPin);
-        }
+        try { PinPicker.Bind(picker, Vm.PinChoices(key, currentPin), currentPin, locked); }
         finally { _suppress = false; }
-    }
-
-    /// <summary>Select the item whose Tag is the given pin byte. No-op
-    /// if no item matches — leaves the previous selection in place
-    /// rather than blanking the combo.</summary>
-    private static void SelectPinInCombo(ComboBox combo, byte pin)
-    {
-        for (int i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is ComboBoxItem item && item.Tag is byte p && p == pin)
-            {
-                combo.SelectedIndex = i;
-                return;
-            }
-        }
     }
 
     private async void OnResetClick(object sender, RoutedEventArgs e)
@@ -502,67 +458,40 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (Vm == null) return;
         ClearStatus();
 
-        // Per-preset: reset writes through immediately, in the firmware's
-        // required order. Slot types must go to S/PDIF before BCK pin can
-        // move; MCK must be off before its pin can move.
-
-        // Reset slot types → S/PDIF.
-        int slotCount = Vm.NumOutputSlots;
-        for (int s = 0; s < slotCount; s++)
+        // Every slot S/PDIF on its default pin, and the clocks at their
+        // defaults (MCK off on GPIO 13 at 128x, BCK 14). One PinIOApply run, so
+        // the SETs go in the order the board accepts: a function holds its
+        // pins only while on, and a swap between two outputs goes through a
+        // free pin.
+        var vm = Vm;
+        var target = new PinIOConfig
         {
-            if (Vm.GetOutputSlotType(s) != OutputSlotType.Spdif)
-            {
-                var typeStatus = await Task.Run(() => Vm.SetOutputSlotType(s, OutputSlotType.Spdif));
-                if (typeStatus != PinConfigResult.Success)
-                {
-                    ShowStatus($"Failed to reset Output {s + 1} type", isError: true);
-                    return;
-                }
-            }
-        }
+            SlotTypes = Enumerable.Repeat((byte)OutputSlotType.Spdif, vm.NumOutputSlots).ToArray(),
+            OutputPins = Enumerable.Range(0, vm.NumOutputSlots)
+                .Select(id => _rows.FirstOrDefault(r => r.output.Id == id).output?.DefaultPin ?? vm.GetOutputPinValue(id))
+                .ToArray(),
+            BckPins = new[] { (byte)14, vm.I2sBckPinSlave },
+            MckEnabled = false,
+            MckPin = 13,
+            MckMultiplier = 128,
+        };
+        var (problems, notes) = await Task.Run(() => vm.ApplyPinIO(target));
 
-        // Reset GPIO pins.
+        _suppress = true;
         foreach (var (output, typePicker, gpioPicker, badge) in _rows)
         {
-            byte defaultPin = output.DefaultPin;
-            byte currentPin = Vm.GetOutputPinValue(output.Id);
-            if (currentPin == defaultPin) continue;
-
-            byte status = await Task.Run(() => Vm.SetOutputPinValue(output.Id, defaultPin));
-
-            if (status == PinConfigResult.Success)
-            {
-                _suppress = true;
-                var idx = System.Array.IndexOf(HardwarePins.ValidPins, defaultPin);
-                if (idx >= 0) gpioPicker.SelectedIndex = idx;
-                UpdateBadgeVisibility(badge, defaultPin, output.DefaultPin);
-                _suppress = false;
-            }
-            else
-            {
-                ShowStatus($"Failed to reset {output.Name}: {GpioError(status, output.Name)}", isError: true);
-                return;
-            }
+            typePicker.SelectedIndex = vm.GetOutputSlotType(output.SlotIndex) == OutputSlotType.I2S ? 1 : 0;
+            UpdateBadgeVisibility(badge, vm.GetOutputPinValue(output.Id), output.DefaultPin);
         }
-
-        // Reset I²S clocks to defaults (MCK off, BCK 14, MCK pin 13, mult 128).
-        await Task.Run(() =>
-        {
-            Vm.SetMckEnable(false);
-            Vm.SetI2SBckPin(14);
-            Vm.SetMckPin(13);
-            Vm.SetMckMultiplier(128);
-        });
-
-        // Re-sync UI: type combos back to S/PDIF.
-        _suppress = true;
-        foreach (var (_, typePicker, _, _) in _rows)
-            typePicker.SelectedIndex = 0;
         _suppress = false;
 
         HardwarePins.RaisePinAssignmentsChanged();
         RefreshAllConflicts();
-        ShowStatus("All hardware settings reset to defaults.", isError: false);
+        if (problems.Count > 0)
+            ShowStatus("Reset incomplete: " + string.Join("; ", problems), isError: true);
+        else
+            ShowStatus("All hardware settings reset to defaults."
+                       + (notes.Count > 0 ? " " + string.Join(" ", notes.Select(n => n + ".")) : ""), isError: false);
     }
 
     private void ShowStatus(string msg, bool isError)

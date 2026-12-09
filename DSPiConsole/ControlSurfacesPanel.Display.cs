@@ -377,48 +377,53 @@ public sealed partial class ControlSurfacesPanel
         return row;
     }
 
-    /// <summary>SCL is not offered separately: the pin mux fixes it as SDA + 1, so
-    /// a second picker could only build pairs the device refuses.</summary>
+    /// <summary>The display's bus pins, SDA and SCL, each from the board's
+    /// CS.BINDING_PIN_AVAIL for the display type (two groups, one per I2C
+    /// instance; role 0 SDA, role 1 SCL). Picking a pin on the other instance
+    /// moves its partner there, as on the Mac.</summary>
     private FrameworkElement BuildDisplayPinRow(int slot)
     {
-        var combo = new ComboBox { MinWidth = 220 };
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(Row("SDA Pin", DisplayPinCombo(slot, role: 0)));
+        panel.Children.Add(Row("SCL Pin", DisplayPinCombo(slot, role: 1)));
+        return panel;
+    }
 
+    private ComboBox DisplayPinCombo(int slot, int role)
+    {
+        var combo = new ComboBox { MinWidth = 160 };
         void Populate()
         {
-            byte current = _drafts[slot].Gpio0;
-            var pairs = I2cSdaCandidates(slot).ToList();
-            if (!pairs.Contains(current) && current != CsLimits.GpioUnused) pairs.Add(current);
-            pairs.Sort();
-            combo.Items.Clear();
-            int sel = -1;
-            for (int i = 0; i < pairs.Count; i++)
-            {
-                combo.Items.Add(new ComboBoxItem { Content = $"GPIO {pairs[i]} / {pairs[i] + 1}", Tag = pairs[i] });
-                if (pairs[i] == current) sel = i;
-            }
-            combo.SelectedIndex = sel;
+            byte current = role == 0 ? _drafts[slot].Gpio0 : _drafts[slot].Gpio1;
+            var rows = _vm.PinChoices(_vm.CsPinAvail(slot, CsType.Display), PinPickerMode.Claim,
+                PinFunction.ControlSurface, slot, current == CsLimits.GpioUnused ? null : current, role);
+            PinPicker.Bind(combo, rows, current, _vm.PinMapUnavailableReason);
         }
         Populate();
+        WatchCsSlot(slot);
 
         combo.SelectionChanged += (_, _) =>
         {
-            if (_building) return;
-            if (combo.SelectedItem is ComboBoxItem it && it.Tag is byte sda)
+            if (_building || PinPicker.SelectedPin(combo) is not byte pin) return;
+            var d = _drafts[slot];
+            if ((role == 0 ? d.Gpio0 : d.Gpio1) == pin) return;
+            if (role == 0) d.Gpio0 = pin; else d.Gpio1 = pin;
+            if (_vm.CsPinAvail(slot, CsType.Display) is { } avail && avail.GroupOf(pin, role) is int group)
             {
-                _drafts[slot].Gpio0 = sda;
-                _drafts[slot].Gpio1 = (byte)(sda + 1);
-                ApplyDisplayWiring(slot);
+                byte partner = role == 0 ? d.Gpio1 : d.Gpio0;
+                if (avail.GroupOf(partner, 1 - role) != group && avail.FreePins(1 - role, group) is { Count: > 0 } seats)
+                {
+                    if (role == 0) d.Gpio1 = seats[0]; else d.Gpio0 = seats[0];
+                }
             }
+            ApplyDisplayWiring(slot);
         };
         if (!_pinRefreshers.TryGetValue(slot, out var list))
             _pinRefreshers[slot] = list = new List<Action>();
         list.Add(Populate);
-        // One picker for the pair, so SDA and SCL both resolve to it.
-        _slotPinCombos[(slot, false)] = combo;
-        _slotPinCombos[(slot, true)] = combo;
-
-        ToolTipService.SetToolTip(combo, "Clock and data pins are chosen in fixed pairs.");
-        return Row("SDA/SCL Pins", combo);
+        _slotPinCombos[(slot, role == 1)] = combo;
+        ToolTipService.SetToolTip(combo, role == 0 ? "The display's data pin." : "The display's clock pin, on the same I2C bus as SDA.");
+        return combo;
     }
 
     private FrameworkElement BuildDisplayAddressRow(int slot)
@@ -1153,36 +1158,16 @@ public sealed partial class ControlSurfacesPanel
 
     // ── Wiring helpers ───────────────────────────────────────────────────────
 
-    /// <summary>Legal SDA pins. The RP2040/RP2350 mux pairs GPIOs so that bit 0
-    /// picks SDA (even) or SCL (odd) and bit 1 picks the bus instance, so SDA is
-    /// always an even GPIO whose odd neighbour is its SCL. The instance the
-    /// external I2C control interface holds is dropped: the firmware rejects an
-    /// overlap outright, so offering it could only build a pair that fails.</summary>
-    private IEnumerable<byte> I2cSdaCandidates(int slot)
-    {
-        var owners = HardwarePins.BuildOwnerMap(_vm, excludeCsSlot: slot);
-        var valid = new HashSet<byte>(HardwarePins.ValidPins);
-        int? blockedInstance = _vm.ControlInterfacesSupported && _vm.CtrlIfaceStatus?.I2cLive == true
-            ? (_vm.I2cCtrlConfig.SdaPin >> 1) & 1
-            : null;
-        foreach (byte sda in HardwarePins.ValidPins)
-        {
-            if (sda % 2 != 0 || !valid.Contains((byte)(sda + 1))) continue;
-            if (blockedInstance != null && ((sda >> 1) & 1) == blockedInstance) continue;
-            // Keep whatever this display already holds selectable.
-            if (_drafts[slot].Type == CsType.Display && sda == _drafts[slot].Gpio0) { yield return sda; continue; }
-            if (owners.ContainsKey(sda) || owners.ContainsKey((byte)(sda + 1))) continue;
-            yield return sda;
-        }
-    }
-
-    /// <summary>The first free legal SDA/SCL pair, falling back to the lowest legal
-    /// pair when every one of them is claimed.</summary>
+    /// <summary>The first free SDA/SCL pair on one I2C bus, from the board's
+    /// answer; a fallback pair before it has answered.</summary>
     private (byte Sda, byte Scl) FreeI2cPair(int slot)
     {
-        foreach (byte sda in I2cSdaCandidates(slot)) return (sda, (byte)(sda + 1));
-        byte first = HardwarePins.ValidPins.FirstOrDefault(p => p % 2 == 0);
-        return (first, (byte)(first + 1));
+        if (_vm.CsPinAvail(slot, CsType.Display) is { } a)
+            for (int g = 0; g < a.GroupCount; g++)
+                if (a.FreePins(0, g) is { Count: > 0 } sda && a.FreePins(1, g) is { Count: > 0 } scl)
+                    return (sda[0], scl[0]);
+        byte f = _vm.FallbackPin;
+        return (f, (byte)(f + 1));
     }
 
     /// <summary>The address the panel actually answers on: the model's own when the

@@ -336,6 +336,18 @@ public sealed class PresetIoBlock
     /// bit 1 = input 3, bit 2 = input 4.</summary>
     public byte SpdifEnabledExt { get; set; }
 
+    /// <summary>Additive: the S/PDIF input block switch (firmware 1.1.7). When
+    /// absent the block is on (<see cref="ResolvedSpdifEnabled"/>).</summary>
+    public bool? SpdifInputEnabled { get; set; }
+
+    /// <summary>Additive: the S/PDIF block count, 1..4. When absent, the highest
+    /// input <see cref="SpdifEnabledExt"/> names (<see cref="ResolvedSpdifCount"/>).</summary>
+    public int? SpdifInputCount { get; set; }
+
+    /// <summary>Additive: the I2S input block switch. When absent, on only if
+    /// the document selects I2S as the input source.</summary>
+    public bool? I2sInputEnabled { get; set; }
+
     /// <summary>I2S RX data GPIOs for pairs 0..3.</summary>
     public byte[] I2sRxPins { get; set; } = new byte[4];
     public int I2sInputChannels { get; set; } = 2;
@@ -348,6 +360,33 @@ public sealed class PresetIoBlock
     public byte AdatInputClockMode { get; set; }
 
     public PresetDacHwMuteBlock? DacHwMute { get; set; }
+
+    /// <summary>The S/PDIF block switch, from the additive field or its migration.</summary>
+    [JsonIgnore]
+    public bool ResolvedSpdifEnabled => SpdifInputEnabled ?? true;
+
+    /// <summary>The S/PDIF block count, 1..4, from the additive field or, for an
+    /// older document, the highest input the enable mask names (the firmware's
+    /// own migration). A sparse mask (only input 3) becomes count 3: inputs are
+    /// never renumbered.</summary>
+    [JsonIgnore]
+    public int ResolvedSpdifCount
+    {
+        get
+        {
+            if (SpdifInputCount is int n) return Math.Clamp(n, 1, 4);
+            int mask = SpdifEnabledExt & 0x07;
+            return mask == 0 ? 1 : 1 + (32 - System.Numerics.BitOperations.LeadingZeroCount((uint)mask));
+        }
+    }
+
+    /// <summary>The I2S block switch, from the additive field or its migration.</summary>
+    public bool ResolvedI2sEnabled(byte inputSource) =>
+        I2sInputEnabled ?? inputSource == 2;
+
+    /// <summary>The 1.1.6 per-input mask for a block: inputs 2..count while on.</summary>
+    public static byte SpdifMaskFor(bool enabled, int count) =>
+        enabled ? (byte)((1 << Math.Clamp(count - 1, 0, 3)) - 1) : (byte)0;
 
     /// <summary>Number of S/PDIF input pins the document carries.</summary>
     [JsonIgnore]
