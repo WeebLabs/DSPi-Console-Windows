@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Generates DSPiConsole.Usb/Protocol/VendorCommands.g.cs from the firmware's
+       command registry. Not part of the solution: run it with
+       "dotnet run" on this project (see Program.cs; a check-only option is there too). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

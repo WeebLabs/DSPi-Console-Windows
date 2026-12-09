@@ -61,6 +61,11 @@ public class LinkPolicyTests
         if (!File.Exists(path)) return; // firmware not on this machine
         var source = File.ReadAllText(path, Encoding.UTF8);
         var matches = Regex.Matches(source, @"#define\s+(REQ_[A-Z0-9_]+)\s+(0x[0-9A-Fa-f]+|\d+)\b");
+        // Firmware 1.1.7 removed the REQ_ opcode space for the paged protocol, so a
+        // 1.1.7 checkout has nothing to compare against this 1.1.6 (opcode-keyed) table.
+        // P5 of docs/macos-1.1.7-parity-plan.md replaces this test with an ID-keyed one.
+        var registry = Path.Combine(Path.GetDirectoryName(path)!, "..", "..", "Documentation", "protocol", "dspi_commands.json");
+        if (matches.Count == 0 && File.Exists(registry)) return;
         Assert.True(matches.Count > 200, "failed to parse config.h; the pattern has drifted");
         var missing = new List<string>();
         foreach (Match m in matches)
