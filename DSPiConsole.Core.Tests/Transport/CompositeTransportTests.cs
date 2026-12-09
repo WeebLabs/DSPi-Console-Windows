@@ -227,6 +227,55 @@ public class CompositeTransportTests : IDisposable
         Assert.Equal(LocalBoard.Serial, rig.Composite.SelectedDevice?.Serial);
     }
 
+    /// <summary>Cancelling a hub's PIN goes back to the board in use before,
+    /// and drops the hub's token so auto-select can't ask again in a loop.</summary>
+    [Fact]
+    public async Task CancellingThePinGoesBackToTheBoardBefore()
+    {
+        await using var rig = new Rig(_tokenPath);
+        rig.Local.List(LocalBoard);
+        rig.Local.Connect(LocalBoard);
+        rig.Tokens.SetToken(HubId, "stale");
+        rig.Composite.PairingPrompt = _ => Task.FromResult<string?>(null);
+        rig.Composite.UpdateHubs([Hub(LinkAuthMode.Pin, RemoteSerial)]);
+        await Until(() => rig.Device.IsConnected);
+
+        rig.Device.SelectDevice(rig.Composite.AvailableDevices.Single(d => d.Kind == DeviceLinkKind.Remote));
+        Assert.True(rig.Composite.IsRemoteActive);
+        await rig.Hub.ExpectAsync<LinkHelloClient>();
+        await rig.Hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
+        var token = await rig.Hub.ExpectAsync<LinkAuthToken>();
+        await rig.Hub.SendAsync(new LinkErr(LinkErrorCode.Unauthenticated, token.Id));
+
+        await Until(() => !rig.Composite.IsRemoteActive);
+        Assert.Equal(LocalBoard.Serial, rig.Composite.SelectedDevice?.Serial);
+        await Until(() => rig.Device.IsConnected);
+        Assert.Null(rig.Tokens.Token(HubId));
+    }
+
+    /// <summary>A hub picked automatically never raises a PIN prompt: it gives
+    /// up, the board here stays, and the hub isn't picked automatically again.</summary>
+    [Fact]
+    public async Task AnAutoPickedHubNeverAsksForAPin()
+    {
+        await using var rig = new Rig(_tokenPath);
+        var asked = 0;
+        rig.Composite.PairingPrompt = _ => { Interlocked.Increment(ref asked); return Task.FromResult<string?>("482913"); };
+        rig.Tokens.SetToken(HubId, "stale");
+        rig.Composite.UpdateHubs([Hub(LinkAuthMode.Pin, RemoteSerial)]);   // no board here: auto-picked
+        await Until(() => rig.Composite.IsRemoteActive);
+        await rig.Hub.ExpectAsync<LinkHelloClient>();
+        await rig.Hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
+        var token = await rig.Hub.ExpectAsync<LinkAuthToken>();
+        await rig.Hub.SendAsync(new LinkErr(LinkErrorCode.Unauthenticated, token.Id));
+
+        await Until(() => !rig.Composite.IsRemoteActive);
+        Assert.Equal(0, Volatile.Read(ref asked));
+        Assert.Null(rig.Tokens.Token(HubId));
+        rig.Composite.UpdateHubs([Hub(LinkAuthMode.Pin, RemoteSerial)]);
+        Assert.False(rig.Composite.IsRemoteActive);
+    }
+
     /// <summary>One board on two hubs (a Mac's USB and a bridge's UART) is
     /// listed once; both routes are offered, and the one chosen is the one
     /// listed and driven.</summary>

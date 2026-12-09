@@ -193,6 +193,38 @@ public class NetworkTransportTests : IDisposable
         Assert.Equal(LinkStatus.Ok, await reply);
     }
 
+    /// <summary>Past the hub's limits.max_payload the hub could only answer
+    /// TOO_LARGE: answered here, and nothing is sent.</summary>
+    [Fact]
+    public async Task APayloadPastTheHubLimitNeverLeaves()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        Assert.Equal(LinkStatus.TooLarge, t.ControlIn(0x10, 0, 0x0902, 65537, out _));
+        Assert.Equal(LinkStatus.TooLarge, t.ControlOut(0x60, 0, 0x0502, new byte[65537]));
+        Assert.True(await hub.QuietAsync(300));
+    }
+
+    /// <summary>A write still queued gives way to a newer one to the same
+    /// command and address; only the newest value is sent.</summary>
+    [Fact]
+    public async Task AQueuedWriteGivesWayToANewerOne()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub, Hello(maxInflight: 1));
+        t.ControlOut(0x60, 0, 0x0502, [1]);
+        var first = await hub.ExpectAsync<LinkCmdRequest>();
+        t.ControlOut(0x60, 0, 0x0502, [2]);
+        t.ControlOut(0x60, 0, 0x0502, [3]);
+        t.ControlOut(0x60, 1, 0x0502, [4]);   // another address: kept
+        await hub.SendAsync(new LinkCmdResponse(first.Tag, LinkStatus.Ok));
+        var next = await hub.ExpectAsync<LinkCmdRequest>();
+        Assert.Equal(new byte[] { 3 }, next.Payload);
+        await hub.SendAsync(new LinkCmdResponse(next.Tag, LinkStatus.Ok));
+        var last = await hub.ExpectAsync<LinkCmdRequest>();
+        Assert.Equal(1, last.WValue);
+    }
+
     /// <summary>The Mac's 0adb7f1: a UI-thread GET with no session fails at once.</summary>
     [Fact]
     public async Task AUiThreadGetWithNoSessionFailsAtOnce()
@@ -296,6 +328,23 @@ public class NetworkTransportTests : IDisposable
         await Until(() => Volatile.Read(ref invalidations) == 3);
     }
 
+    /// <summary>A RESYNC for the bound device restarts its firmware seq check:
+    /// the first packet after it is not a gap.</summary>
+    [Fact]
+    public async Task AResyncRestartsTheSeqCheck()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        var invalidations = 0;
+        t.NotificationReceived += (_, n) => { if (n.EventId == 0x03) Interlocked.Increment(ref invalidations); };
+        await hub.SendAsync(new LinkNotifyFrame(10, 3, 0, [2, 2, 0, 50, 0, 0, 0, 0, 0]));
+        await hub.SendAsync(new LinkResyncFrame(3, 1));
+        await Until(() => Volatile.Read(ref invalidations) == 1);
+        await hub.SendAsync(new LinkNotifyFrame(11, 3, 0, [2, 2, 0, 90, 0, 0, 0, 0, 0]));
+        await Task.Delay(150);
+        Assert.Equal(1, Volatile.Read(ref invalidations));
+    }
+
     // ── Failures and reconnects ──
 
     [Fact]
@@ -321,6 +370,24 @@ public class NetworkTransportTests : IDisposable
         using var t = await Connected(hub);
         await hub.CloseAsync(LinkCloseCode.ProtocolError);
         await Until(() => !t.IsConnected);
+        await Task.Delay(1500);
+        Assert.Equal(1, hub.Connections);
+    }
+
+    /// <summary>4001 to a session that needed a PIN nobody could type (no
+    /// prompt here) stops dialling: the same thing would happen again.</summary>
+    [Fact]
+    public async Task AnAuthTimeoutWithNobodyToTypeAPinStops()
+    {
+        await using var hub = new FakeLinkHub();
+        var (t, _) = Make(hub);
+        using var _t = t;
+        t.Bind(Serial);
+        t.Connect(Endpoint);
+        await hub.ExpectAsync<LinkHelloClient>();
+        await hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
+        await Until(() => t.ErrorMessage == "This hub needs pairing.");
+        await hub.CloseAsync(LinkCloseCode.AuthFailed);
         await Task.Delay(1500);
         Assert.Equal(1, hub.Connections);
     }

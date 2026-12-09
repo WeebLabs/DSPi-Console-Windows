@@ -146,6 +146,31 @@ public class LinkClientTests
         Assert.Equal(LinkRole.Viewer, client.Role);
     }
 
+    /// <summary>A token goes only to a hello naming the hub that issued it,
+    /// so a host claiming another hub's (public) id can't collect it.</summary>
+    [Fact]
+    public async Task ATokenIsWithheldFromAnotherHub()
+    {
+        await using var hub = new FakeLinkHub();
+        using var client = Client(hub);
+        await client.ConnectAsync(Endpoint, "PC", "tok", "11111111-2222-3333-4444-555555555555");
+        await hub.ExpectAsync<LinkHelloClient>();
+        await hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
+        await Until(() => client.State.NeedsPairing);
+        Assert.True(await hub.QuietAsync(300), "the token was sent to a hub that didn't issue it");
+    }
+
+    [Fact]
+    public async Task ATokenGoesToTheHubThatIssuedIt()
+    {
+        await using var hub = new FakeLinkHub();
+        using var client = Client(hub);
+        await client.ConnectAsync(Endpoint, "PC", "tok", "6F1A2B3C-4D5E-4F60-8A9B-0C1D2E3F4A5B");
+        await hub.ExpectAsync<LinkHelloClient>();
+        await hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
+        Assert.Equal("tok", (await hub.ExpectAsync<LinkAuthToken>()).Token);
+    }
+
     [Fact]
     public async Task ARefusedTokenMeansPairAgain()
     {

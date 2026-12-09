@@ -5,7 +5,7 @@ namespace DSPiConsole.Core.Link;
 
 /// <summary>What a session is allowed to do (spec 6.3), least to most
 /// privileged. Roles are cumulative. The wire spellings are lower case.</summary>
-[JsonConverter(typeof(LinkStrictEnumConverter<LinkRole>))]
+[JsonConverter(typeof(LinkRoleConverter))]
 public enum LinkRole
 {
     /// <summary>Read-direction commands, poll subscriptions, notifications.</summary>

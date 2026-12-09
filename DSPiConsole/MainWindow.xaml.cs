@@ -3384,6 +3384,11 @@ public sealed partial class MainWindow : Window
 
         if (selected != null)
             DeviceSelectorText.Text = ViewModel.DeviceTitle(selected);
+        // Only remote devices and none in use (a cancelled pairing, say): the
+        // face asks for a pick instead of naming one that isn't in use.
+        else if (ViewModel.AvailableDevices.Count > 0
+                 && ViewModel.AvailableDevices.All(d => d.Kind == DeviceLinkKind.Remote))
+            DeviceSelectorText.Text = "Select Device";
         else
             DeviceSelectorText.Text = ViewModel.ErrorMessage ?? "Disconnected";
     }

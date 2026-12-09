@@ -68,8 +68,10 @@ public class LinkHardeningTests
 
     // ── Enumerations ──
 
-    /// <summary>A role is one of three spellings: never a number, a comma list
-    /// or padded text, so no value outside the enum reaches a permission check.</summary>
+    /// <summary>A role sent to the hub is one of three spellings: never a
+    /// number, a comma list or padded text, so no value outside the enum
+    /// reaches a permission check. In a hub's reply an unknown spelling reads
+    /// as viewer (spec 10.3), the least it can mean; a non-string still fails.</summary>
     [Theory]
     [InlineData("99")]
     [InlineData("\"99\"")]
@@ -83,8 +85,32 @@ public class LinkHardeningTests
     {
         Rejects($$"""{"t":"auth.pair","id":1,"pin":"1","name":"n","role":{{role}}}""");
         Rejects($$"""{"t":"auth.set_role","id":1,"cid":3,"role":{{role}}}""");
-        Assert.ThrowsAny<JsonException>(() =>
-            LinkMessage.Decode($$"""{"t":"ok","id":1,"session":3,"role":{{role}}}""").Should<LinkOk>().DecodeBody<LinkAuthOkBody>());
+        var reply = LinkMessage.Decode($$"""{"t":"ok","id":1,"session":3,"role":{{role}}}""").Should<LinkOk>();
+        if (role.StartsWith('"')) Assert.Equal(LinkRole.Viewer, reply.DecodeBody<LinkAuthOkBody>().Role);
+        else Assert.ThrowsAny<JsonException>(() => reply.DecodeBody<LinkAuthOkBody>());
+    }
+
+    /// <summary>A hello from a newer hub with an auth mode this build doesn't
+    /// know reads as pin, the stricter mode, instead of failing.</summary>
+    [Fact]
+    public void AnUnknownAuthModeInAHelloReadsAsPin()
+    {
+        var hello = Assert.IsType<LinkHelloHub>(LinkMessage.Decode(
+            """{"t":"hello","proto":{"major":1,"minor":3},"hub":{"id":"u","name":"h","kind":"console"},"auth":"oauth","caps":["cmd", 5, "lock"]}"""));
+        Assert.Equal(LinkAuthMode.Pin, hello.Auth);
+        Assert.Equal(new[] { "cmd", "lock" }, hello.Caps);
+    }
+
+    /// <summary>One device entry this build can't read is skipped, not the
+    /// whole list (spec 10.3).</summary>
+    [Fact]
+    public void AnUnreadableDeviceEntryIsSkipped()
+    {
+        var ok = Assert.IsType<LinkOk>(LinkMessage.Decode(
+            """{"t":"ok","id":5,"devices":[null,{"handle":"zero"},{"handle":0,"serial":"S","state":"sleeping"}]}"""));
+        var d = Assert.Single(ok.DecodeBody<LinkDeviceListBody>().Devices);
+        Assert.Equal("S", d.Serial);
+        Assert.Equal(LinkDeviceState.Unknown, d.State);
     }
 
     [Fact]
@@ -171,12 +197,10 @@ public class LinkHardeningTests
 
     [Theory]
     [InlineData("""{"t":"poll.subscribe","id":1,"handle":0,"polls":[null]}""")]
-    [InlineData("""{"t":"hello","proto":{"major":1,"minor":2},"hub":{"id":"u","name":"h","kind":"console"},"auth":"none","caps":[null]}""")]
     [InlineData("""{"t":"poll.unsubscribe","id":1,"handle":0,"slots":null}""")]
     public void ANullInAListIsRefused(string json) => Rejects(json);
 
     [Theory]
-    [InlineData("""{"t":"ok","id":5,"devices":[null]}""", typeof(LinkDeviceListBody))]
     [InlineData("""{"t":"ok","id":2,"clients":[null]}""", typeof(LinkAuthListBody))]
     [InlineData("""{"t":"ok","id":8,"granted":[null]}""", typeof(LinkPollSubscribeBody))]
     [InlineData("""{"t":"ok","id":22,"networks":[null]}""", typeof(LinkWifiScanBody))]

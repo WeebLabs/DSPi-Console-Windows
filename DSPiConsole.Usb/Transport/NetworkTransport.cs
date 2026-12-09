@@ -69,6 +69,10 @@ public sealed class NetworkTransport : IDspTransport
     /// a time. Unset, a hub that wants pairing reports it as an error.</summary>
     public Func<LinkPairingRequest, Task<string?>>? PairingPrompt { get; set; }
 
+    /// <summary>The user cancelled this hub's PIN prompt; the connection is
+    /// given up and the hub's token dropped.</summary>
+    public event EventHandler? PairingCancelled;
+
     /// <summary>The connection failed: the owner may ask discovery whether the
     /// hub has moved.</summary>
     public event EventHandler? ConnectionFailed;
@@ -91,6 +95,9 @@ public sealed class NetworkTransport : IDspTransport
         {
             // "Dropped notifications" is about this session, whichever handle
             // the hub stamps; the others are about one device.
+            // A RESYNC for the bound device also restarts its firmware seq
+            // check: the packets after it start a new run.
+            if (f.Handle == BoundHandle) lock (_lock) _lastFirmwareSeq = null;
             if (f.EffectiveReason == LinkResyncReason.NotificationsDropped || f.Handle == BoundHandle) PublishInvalidate();
         };
     }
@@ -112,8 +119,20 @@ public sealed class NetworkTransport : IDspTransport
         Dial(endpoint);
     }
 
-    private void Dial(LinkEndpoint endpoint) =>
-        _ = _client.ConnectAsync(endpoint, _clientName, _tokens.Token(HubId));
+    private void Dial(LinkEndpoint endpoint)
+    {
+        var token = _tokens.Token(HubId);
+        lock (_lock) _pinUnanswerable = false;
+        _ = _client.ConnectAsync(endpoint, _clientName, token, HubId);
+    }
+
+    /// <summary>This connection asked for a PIN and nobody could type one.</summary>
+    private bool _pinUnanswerable;
+
+    /// <summary>Whether this hub may raise a pairing prompt now. The composite
+    /// says no for a hub it picked on its own: that one gives up instead
+    /// (raising <see cref="PairingCancelled"/>), and isn't picked again.</summary>
+    public Func<bool>? MayPromptForPairing { get; set; }
 
     /// <summary>
     /// Discovery listed the hub at <paramref name="endpoint"/>; <paramref name="reappeared"/>
@@ -204,6 +223,7 @@ public sealed class NetworkTransport : IDspTransport
             case LinkClientPhase.Ready:
                 lock (_lock)
                 {
+                    _pinUnanswerable = false;
                     _reconnectAttempt = 0;
                     _generation++;
                     _lastNotifyTag = null;
@@ -236,10 +256,29 @@ public sealed class NetworkTransport : IDspTransport
                         lock (_lock) _wantConnection = false;
                         break;
                     case LinkCloseCode.TokenRevoked:
-                        // Pair again on the next connection.
+                        // Pair again on the next connection, after the backoff.
                         _tokens.RemoveToken(HubId);
                         LinkLog.Write($"remote {HubName}: token revoked, will pair again");
                         ScheduleReconnect();
+                        break;
+                    case LinkCloseCode.AuthFailed:
+                        // 4001: the hub stopped waiting for authentication.
+                        bool pinTyped, promptUp, unanswerable;
+                        lock (_lock)
+                        {
+                            pinTyped = _pendingPin != null;
+                            promptUp = _pairingPromptShowing;
+                            unanswerable = _pinUnanswerable;
+                        }
+                        if (pinTyped) RedialNow();              // a PIN already typed: send it at once
+                        else if (promptUp) { }                  // redials when the prompt is answered
+                        else if (unanswerable)
+                        {
+                            // Waiting for a PIN with nobody to type one: stop.
+                            lock (_lock) _wantConnection = false;
+                            LinkLog.Write($"remote {HubName}: needs a PIN and none can be typed; giving up");
+                        }
+                        else ScheduleReconnect();               // a token was offered: back off
                         break;
                     default:
                         ScheduleReconnect();
@@ -257,7 +296,15 @@ public sealed class NetworkTransport : IDspTransport
         var prompt = PairingPrompt;
         if (prompt == null)
         {
+            lock (_lock) _pinUnanswerable = true;
             SetError("This hub needs pairing.");
+            return;
+        }
+        if (MayPromptForPairing?.Invoke() == false)
+        {
+            // Picked automatically: never interrupt with a PIN prompt.
+            LinkLog.Write($"remote {HubName}: needs pairing, but was picked automatically; giving up");
+            GiveUpPairing();
             return;
         }
         lock (_lock)
@@ -279,13 +326,7 @@ public sealed class NetworkTransport : IDspTransport
         if (pin == null)
         {
             LinkLog.Write($"remote {HubName}: pairing cancelled");
-            // Cancelled: give the connection up; selecting the device again retries.
-            lock (_lock)
-            {
-                _wantConnection = false;
-                CancelReconnectLocked();
-            }
-            _client.Disconnect();
+            GiveUpPairing();
             return;
         }
         // The hub allows 30 s to authenticate; a slower answer finds the socket
@@ -295,7 +336,10 @@ public sealed class NetworkTransport : IDspTransport
         if (phase == LinkClientPhase.Ready) return;
         if (phase != LinkClientPhase.AwaitingAuth)
         {
+            // The hub closed (4001) while the prompt was up: dial again now
+            // and send the PIN when it asks.
             lock (_lock) _pendingPin = pin;
+            if (phase == LinkClientPhase.Failed) RedialNow();
             return;
         }
         await SendPinAsync(pin).ConfigureAwait(false);
@@ -323,6 +367,35 @@ public sealed class NetworkTransport : IDspTransport
             if (e.Code is not (LinkRequestException.NotConnected or LinkRequestException.Timeout))
                 await PairAsync(retry: true).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Gives the connection up after a cancelled (or forbidden)
+    /// pairing; selecting the device again retries. A hub that asks to pair
+    /// has refused any stored token, so it goes too: kept, auto-select would
+    /// pick this hub again at once and ask for the PIN in a loop.</summary>
+    private void GiveUpPairing()
+    {
+        lock (_lock)
+        {
+            _wantConnection = false;
+            CancelReconnectLocked();
+        }
+        _tokens.RemoveToken(HubId);
+        _client.Disconnect();
+        PairingCancelled?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Dials again without the backoff (a PIN is waiting to go).</summary>
+    private void RedialNow()
+    {
+        LinkEndpoint? endpoint;
+        lock (_lock)
+        {
+            if (!_wantConnection) return;
+            CancelReconnectLocked();
+            endpoint = _endpoint;
+        }
+        if (endpoint != null) Dial(endpoint);
     }
 
     /// <summary>1 s, 2 s, 4 s … capped at 30 s (spec 5).</summary>
@@ -388,7 +461,9 @@ public sealed class NetworkTransport : IDspTransport
             {
                 var info = _boundHandle is { } h ? _client.Devices.FirstOrDefault(d => d.Handle == h) : null;
                 now = _client.State.Phase == LinkClientPhase.Ready && info != null
-                      && info.State is not (LinkDeviceState.Offline or LinkDeviceState.Unknown);
+                      // A state this build doesn't know is not "offline": the
+                      // device is used, as the Mac does (spec 10.3).
+                      && info.State is not LinkDeviceState.Offline;
                 if (now == _connected) return;
                 _connected = now;
                 device = _selected;
@@ -552,6 +627,9 @@ public sealed class NetworkTransport : IDspTransport
         if (protocol != DSPiConsole.Usb.Protocol.VendorProtocolState.Paged) return LinkStatus.Unsupported;
         if ((index >> 8) == 0) return LinkStatus.VcUnknown;
         if (direction == LinkDirection.Get && length <= 0) return LinkStatus.VcLength;
+        // Beyond the hub's limits.max_payload the hub would only answer
+        // TOO_LARGE (spec 7.2, 8.1): answered here without sending.
+        if (_client.Limits?.MaxPayload is int max && max > 0 && length > max) return LinkStatus.TooLarge;
         return null;
     }
 
@@ -667,8 +745,10 @@ public sealed class NetworkTransport : IDspTransport
 
     private sealed record Pending(LinkCmdRequest Request, TaskCompletionSource<LinkCmdResponse> Done, long Seq);
 
-    /// <summary>The newest SET submitted per (bRequest, wValue, wIndex).</summary>
-    private readonly Dictionary<(byte, ushort, ushort), long> _newestSet = new();
+    /// <summary>The newest SET with a payload submitted per (bRequest, wValue,
+    /// wIndex). A payload-less SET is an action (a preset load, a save) and is
+    /// never merged, so it isn't recorded.</summary>
+    private readonly Dictionary<(byte, ushort, ushort), (long Seq, Task<LinkCmdResponse> Done)> _newestSet = new();
     private long _seq;
     /// <summary>Retries waiting to go out again: the pump sends nothing new
     /// meanwhile, so later commands don't overtake them.</summary>
@@ -686,8 +766,8 @@ public sealed class NetworkTransport : IDspTransport
         Interlocked.Increment(ref _unfinished);
         done.Task.ContinueWith(_ => Interlocked.Decrement(ref _unfinished), TaskScheduler.Default);
         long seq = Interlocked.Increment(ref _seq);
-        if (request.Direction == LinkDirection.Set)
-            lock (_pumpLock) _newestSet[(request.BRequest, request.WValue, request.WIndex)] = seq;
+        if (request.Direction == LinkDirection.Set && request.Payload.Length > 0)
+            lock (_pumpLock) _newestSet[(request.BRequest, request.WValue, request.WIndex)] = (seq, done.Task);
         if (!_queue.Writer.TryWrite(new Pending(request, done, seq)))
             done.TrySetResult(new LinkCmdResponse(0, LinkStatus.NoDevice));
         return done.Task;
@@ -700,6 +780,15 @@ public sealed class NetworkTransport : IDspTransport
     {
         await foreach (var pending in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
         {
+            // A queued write gives way to a newer one to the same command and
+            // address, and is answered with the newer one's status.
+            if (NewerWrite(pending) is { } newer)
+            {
+                _ = newer.ContinueWith(t => pending.Done.TrySetResult(
+                        t.IsCompletedSuccessfully ? t.Result with { Tag = pending.Request.Tag } : new LinkCmdResponse(pending.Request.Tag, LinkStatus.NoDevice)),
+                    TaskScheduler.Default);
+                continue;
+            }
             int limit = Math.Max(1, _client.Limits?.MaxInflight ?? 8);
             while (true)
             {
@@ -780,11 +869,16 @@ public sealed class NetworkTransport : IDspTransport
         }
     }
 
-    private bool Superseded(Pending pending)
+    private bool Superseded(Pending pending) => NewerWrite(pending) != null;
+
+    /// <summary>The newer write to the same command and address that replaces
+    /// this one, or null.</summary>
+    private Task<LinkCmdResponse>? NewerWrite(Pending pending)
     {
+        if (pending.Request.Direction != LinkDirection.Set || pending.Request.Payload.Length == 0) return null;
         lock (_pumpLock)
             return _newestSet.TryGetValue((pending.Request.BRequest, pending.Request.WValue, pending.Request.WIndex), out var newest)
-                   && newest != pending.Seq;
+                   && newest.Seq != pending.Seq ? newest.Done : null;
     }
 
     public void Dispose()

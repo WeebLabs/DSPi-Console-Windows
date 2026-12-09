@@ -32,12 +32,13 @@ public static class LinkJson
 }
 
 // ── Small vocabularies ──
-// Closed ones (auth mode, role, command class) accept only their spellings:
-// they gate permissions. Open ones (hub kind, device state, link kind,
+// Permission ones (auth mode, role) read an unknown spelling as the most
+// restrictive member (pin, viewer); the command class accepts only its
+// spellings. Open ones (hub kind, device state, link kind,
 // firmware phase) read an unknown spelling from a newer peer as Unknown, so
 // one new value can't sink a whole hello or device list.
 
-[JsonConverter(typeof(LinkStrictEnumConverter<LinkAuthMode>))]
+[JsonConverter(typeof(LinkAuthModeConverter))]
 public enum LinkAuthMode
 {
     [JsonStringEnumMemberName("none")] None,
@@ -503,7 +504,7 @@ public sealed record LinkHelloClient(
 public sealed record LinkHelloHub(
     [property: JsonPropertyName("hub")] LinkHubInfo Hub,
     [property: JsonPropertyName("auth")] LinkAuthMode Auth,
-    [property: JsonPropertyName("caps")] IReadOnlyList<string> Caps,
+    [property: JsonPropertyName("caps"), JsonConverter(typeof(LinkSkippingListConverter<string>))] IReadOnlyList<string> Caps,
     LinkProtoVersion? Proto = null,
     [property: JsonPropertyName("limits")] LinkLimits? Limits = null,
     /// <summary>"window" or "fixed", present only when auth is pin (1.2).</summary>
@@ -533,7 +534,8 @@ public sealed record LinkAuthPair(
     [property: JsonPropertyName("id")] long Id,
     [property: JsonPropertyName("pin")] string Pin,
     [property: JsonPropertyName("name")] string Name,
-    [property: JsonPropertyName("role")] LinkRole? Role = null) : LinkMessage
+    // A request to the hub: an unknown role is refused, not downgraded.
+    [property: JsonPropertyName("role"), JsonConverter(typeof(LinkStrictEnumConverter<LinkRole>))] LinkRole? Role = null) : LinkMessage
 {
     protected override string TypeNameCore => "auth.pair";
     protected override long? RequestIdCore => Id;
@@ -558,7 +560,7 @@ public sealed record LinkAuthRevoke(
 public sealed record LinkAuthSetRole(
     [property: JsonPropertyName("id")] long Id,
     [property: JsonPropertyName("cid")] int Cid,
-    [property: JsonPropertyName("role")] LinkRole Role) : LinkMessage
+    [property: JsonPropertyName("role"), JsonConverter(typeof(LinkStrictEnumConverter<LinkRole>))] LinkRole Role) : LinkMessage
 {
     protected override string TypeNameCore => "auth.set_role";
     protected override long? RequestIdCore => Id;
@@ -747,7 +749,7 @@ public sealed record LinkHubWifiJoin(
 /// <see cref="LinkHubAuthSetBody"/>, whose token keeps this session paired.</summary>
 public sealed record LinkHubAuthSet(
     [property: JsonPropertyName("id")] long Id,
-    [property: JsonPropertyName("mode")] LinkAuthMode Mode,
+    [property: JsonPropertyName("mode"), JsonConverter(typeof(LinkStrictEnumConverter<LinkAuthMode>))] LinkAuthMode Mode,
     [property: JsonPropertyName("pin")] string? Pin = null) : LinkMessage
 {
     protected override string TypeNameCore => "hub.auth.set";
@@ -895,7 +897,8 @@ public sealed record LinkAuthOkBody(
     public override string ToString() => $"LinkAuthOkBody {{ Session = {Session}, Role = {Role}, Token = {(Token == null ? "none" : "set")} }}";
 }
 
-public sealed record LinkDeviceListBody([property: JsonPropertyName("devices")] IReadOnlyList<LinkDeviceInfo> Devices);
+public sealed record LinkDeviceListBody(
+    [property: JsonPropertyName("devices"), JsonConverter(typeof(LinkSkippingListConverter<LinkDeviceInfo>))] IReadOnlyList<LinkDeviceInfo> Devices);
 
 public sealed record LinkAuthListBody([property: JsonPropertyName("clients")] IReadOnlyList<LinkAuthClient> Clients);
 

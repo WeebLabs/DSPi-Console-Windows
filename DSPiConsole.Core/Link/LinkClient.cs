@@ -103,6 +103,7 @@ public sealed class LinkClient : IDisposable
 
     private string _clientName = "DSPi Console";
     private string? _pendingToken;
+    private string? _pendingTokenHubId;
     private bool _ready;
 
     private LinkHelloHub? _hello;
@@ -156,7 +157,11 @@ public sealed class LinkClient : IDisposable
     /// <paramref name="token"/> when the hub wants a PIN, else the state
     /// settles on AwaitingAuth with NeedsPairing and the caller pairs.
     /// </summary>
-    public async Task ConnectAsync(LinkEndpoint endpoint, string clientName, string? token)
+    /// <param name="tokenHubId">The hub <paramref name="token"/> was issued
+    /// by: it is offered only to a hello naming that id, so a host claiming
+    /// another hub's (public) id can't collect its token. Null offers it to
+    /// any hub.</param>
+    public async Task ConnectAsync(LinkEndpoint endpoint, string clientName, string? token, string? tokenHubId = null)
     {
         int generation;
         CancellationTokenSource cts;
@@ -166,6 +171,7 @@ public sealed class LinkClient : IDisposable
             generation = ++_generation;
             _clientName = clientName;
             _pendingToken = token;
+            _pendingTokenHubId = tokenHubId;
             cts = _cts = new CancellationTokenSource();
         }
         LinkLog.Write($"client: dialling {endpoint.WebSocketUri}{(endpoint.Address is { } a ? $" at {a}" : "")}");
@@ -491,6 +497,13 @@ public sealed class LinkClient : IDisposable
                           + $"{(hello.Auth == LinkAuthMode.Pin ? " " + hello.PinSource : "")}, caps {string.Join(",", hello.Caps)}, max_inflight {hello.Limits?.MaxInflight})");
             token = _pendingToken;
             _pendingToken = null;
+            if (token != null && _pendingTokenHubId is { } owner
+                && !string.Equals(owner, hello.Hub.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                LinkLog.Write($"client: hello names hub {hello.Hub.Id}, not the token's {owner}: token withheld");
+                token = null;
+            }
+            _pendingTokenHubId = null;
             name = _clientName;
         }
 

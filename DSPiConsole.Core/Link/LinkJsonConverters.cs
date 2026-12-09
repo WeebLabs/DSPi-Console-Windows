@@ -56,6 +56,75 @@ public sealed class LinkOpenEnumConverter<T> : JsonConverter<T> where T : struct
             : throw new JsonException($"{typeof(T).Name} {value} can't be sent."));
 }
 
+/// <summary>
+/// A permission vocabulary a newer peer may extend (auth mode, role): an
+/// unknown spelling reads as the most restrictive member (spec 1.3, 10.3), so
+/// one new value can't sink a whole hello or auth reply and can't grant more
+/// than this build understands. Non-strings and integers are still refused.
+/// </summary>
+public abstract class LinkRestrictiveEnumConverter<T> : JsonConverter<T> where T : struct, Enum
+{
+    private static readonly Dictionary<string, T> ByName = LinkEnumNames<T>.ByName;
+    private static readonly Dictionary<T, string> ByValue = LinkEnumNames<T>.ByValue;
+
+    /// <summary>What an unknown spelling reads as.</summary>
+    protected abstract T Restrictive { get; }
+
+    public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"A {typeof(T).Name} is a string.");
+        return ByName.TryGetValue(reader.GetString()!, out var value) ? value : Restrictive;
+    }
+
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(ByValue.TryGetValue(value, out var name) ? name
+            : throw new JsonException($"{typeof(T).Name} {value} has no wire spelling."));
+}
+
+/// <summary>An unknown auth mode reads as <c>pin</c>.</summary>
+public sealed class LinkAuthModeConverter : LinkRestrictiveEnumConverter<LinkAuthMode>
+{
+    protected override LinkAuthMode Restrictive => LinkAuthMode.Pin;
+}
+
+/// <summary>An unknown role reads as <c>viewer</c>.</summary>
+public sealed class LinkRoleConverter : LinkRestrictiveEnumConverter<LinkRole>
+{
+    protected override LinkRole Restrictive => LinkRole.Viewer;
+}
+
+/// <summary>
+/// A list from a newer peer whose entries may not all be readable here (a
+/// device object with a field of a new shape, a non-string cap): an entry
+/// that fails to decode is skipped rather than failing the whole message
+/// (spec 10.3). A null entry is skipped too.
+/// </summary>
+internal sealed class LinkSkippingListConverter<T> : JsonConverter<IReadOnlyList<T>> where T : class
+{
+    public override IReadOnlyList<T> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray) throw new JsonException("Expected an array.");
+        var list = new List<T>();
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            using var element = JsonDocument.ParseValue(ref reader);
+            try
+            {
+                if (element.RootElement.ValueKind != JsonValueKind.Null
+                    && element.RootElement.Deserialize<T>(options) is { } item)
+                    list.Add(item);
+            }
+            catch (JsonException) { /* unreadable here: skipped */ }
+            catch (InvalidOperationException) { /* wrong token kind: skipped */ }
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<T> value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value.ToArray(), options);
+}
+
 /// <summary>Wire spellings from each member's JsonStringEnumMemberName.</summary>
 internal static class LinkEnumNames<T> where T : struct, Enum
 {

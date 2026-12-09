@@ -46,6 +46,16 @@ public sealed class CompositeTransport : IDspTransport
     /// <summary>True while the active remote was chosen automatically (no
     /// board here); a board that appears then takes over.</summary>
     private bool _remoteWasAutoSelected;
+
+    /// <summary>A switch to a remote that has not connected yet, and where it
+    /// came from. The view model is attached to the remote at once, so
+    /// cancelling its PIN prompt would otherwise leave it on a device nothing
+    /// can reach. Cleared once the remote connects or anything else is picked.</summary>
+    private (NetworkTransport To, IDspTransport Previous, bool PreviousAutoSelected)? _pendingSwitch;
+
+    /// <summary>Hubs that gave up pairing while picked automatically: not
+    /// picked automatically again (the user can still choose them).</summary>
+    private readonly HashSet<string> _declinedAutoSelect = new(StringComparer.OrdinalIgnoreCase);
     private bool _autoSelecting;
 
     /// <summary>How long a hub must stay off the browse list with its session
@@ -114,10 +124,14 @@ public sealed class CompositeTransport : IDspTransport
             if (_remotes.TryGetValue(hub.Id, out var existing)) return existing;
             transport = _makeRemote(hub.Id, hub);
             transport.PairingPrompt = PairingPrompt;
+            var made = transport;
+            // A hub picked on its own never interrupts with a PIN prompt.
+            transport.MayPromptForPairing = () => { lock (_lock) return !(_remoteWasAutoSelected && _active == made); };
             _remotes[hub.Id] = transport;
         }
         var id = hub.Id;
         transport.AvailableDevicesChanged += (_, _) => Recompute();
+        transport.PairingCancelled += (_, _) => PairingCancelled(transport);
         transport.ConnectionFailed += (_, _) =>
         {
             HubUnreachable?.Invoke(this, id);
@@ -256,7 +270,8 @@ public sealed class CompositeTransport : IDspTransport
             if (_autoSelecting || _active != _local) return;
             if (_local.AvailableDevices.Count > 0 || _local.SelectedDevice != null) return;
             candidate = merged.FirstOrDefault(d =>
-                d.Kind == DeviceLinkKind.Remote && hubs.FirstOrDefault(h => h.Id == d.HubId) is { } hub
+                d.Kind == DeviceLinkKind.Remote && !_declinedAutoSelect.Contains(d.HubId!)
+                && hubs.FirstOrDefault(h => h.Id == d.HubId) is { } hub
                 && (hub.Auth == LinkAuthMode.None || _tokens.Token(hub.Id) != null));
             if (candidate == null) return;
             _autoSelecting = true;
@@ -305,6 +320,8 @@ public sealed class CompositeTransport : IDspTransport
     private void OnConnected(object? sender, DSPiDeviceInfo device)
     {
         if (!IsActive(sender)) return;
+        lock (_lock)
+            if (_pendingSwitch is { } pending && ReferenceEquals(pending.To, sender)) _pendingSwitch = null;
         SetConnected(true, device);
     }
 
@@ -429,6 +446,7 @@ public sealed class CompositeTransport : IDspTransport
     {
         if (device.Kind != DeviceLinkKind.Remote || device.HubId == null)
         {
+            lock (_lock) _pendingSwitch = null;
             Attach(_local);
             _local.SelectDevice(device);
             return;
@@ -446,7 +464,38 @@ public sealed class CompositeTransport : IDspTransport
             transport = RemoteFor(hub);
         }
         transport.Bind(device.Serial);
+        lock (_lock)
+            _pendingSwitch = transport.IsConnected || _active == transport
+                ? null
+                : (transport, _active, _remoteWasAutoSelected);
         Attach(transport);
+    }
+
+    /// <summary>
+    /// The user cancelled pairing with a hub. If the view model is on it, go
+    /// back to the device it was on before, when that is still reachable, or
+    /// else to the local transport (which may have no device: then nothing is
+    /// selected, as before the remote was picked).
+    /// </summary>
+    private void PairingCancelled(NetworkTransport transport)
+    {
+        IDspTransport back = _local;
+        bool backAuto = false;
+        lock (_lock)
+        {
+            if (_active != transport) return;
+            if (_remoteWasAutoSelected) _declinedAutoSelect.Add(transport.HubId);
+            if (_pendingSwitch is { } pending && pending.To == transport
+                && (pending.Previous == _local || pending.Previous is NetworkTransport p && _remotes.ContainsValue(p)))
+            {
+                back = pending.Previous;
+                backAuto = pending.PreviousAutoSelected;
+            }
+            _pendingSwitch = null;
+            _remoteWasAutoSelected = backAuto;
+        }
+        LinkLog.Write($"devices: pairing with {transport.HubName} cancelled, going back");
+        Attach(back);
     }
 
     /// <summary>

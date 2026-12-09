@@ -307,13 +307,21 @@ Mac bea9981 and the 2026-11-28 batch. Wait for D2 and D4. Releasable only after 
 
 **L-f: Tests.** Port the 1.3 fixtures, plus refusal-reporting tests (4813c58).
 
-**Status (2026-12-09, uncommitted): L-a to L-d and L-f done; L-e and the gates open.**
+**Status (2026-12-09): L-a to L-d and L-f committed in 190f10c. L-e done, uncommitted, except the browse-restart check. Gates open.**
 - **L-a:** dspi-link fb24a67 vendored. `LinkPolicy` is keyed by command ID, `denied_ids` sent (`denied` empty), hello minor 3, web page rebuilt from fb24a67 (`build.ps1` default updated).
 - **L-b, router:** every request is checked by the ID-keyed policy; the `ServesPagedToRemotes` bypass and all 1.1.6 opcode paths (RTA_CONTROL, SET_EQ_PARAM key, write-as-read classing) are gone. Analyser matching and poll keys use the full ID. Attribution skips the SETs the firmware documents as silent: RTA start/stop/reset, OUTPUT.LATENCY, FX.SUBHARM_SOLO, CS.BINDING, CS.SLOT_NAME. `device.rename` writes SYS.DEVICE_NAME 0x0124 (it was still sending 0x56 on page 0).
 - **L-b, device:** the device object carries `protocol` from the USB probe. The identity-read fallback no longer advertises "0.0.0": it omits `fw` and keeps the probe's protocol. Status pass-through, LAST_RESULT and the gate codes were already in place from P1 (`VendorGate`). **Deviation:** a legacy board is still not listed by this hub (spec says "may"), so `fw.install` over Link cannot reach one here; the local updater handles it.
 - **L-c:** replies leave in arrival order (a reply slot per request, as on the Mac), a cold snapshot is read on demand as the asking session, poll `len` 0 is bad_request, a poll for a board without protocol 1 is `unsupported`, `poll.error` maps the status to a 7.1 code with the hex status in msg, `hub.stats` has per-device cmds/errors/avg_rtt_ms, `/info` and the TXT counts list only online protocol-1 devices. D4: any auth-mode switch forgets every client (live sessions close 4002); under open access a stale `auth.token` gets the courtesy admin ok instead of an error. Snapshot epochs were already covered by the cache's read tokens.
 - **L-d:** `NetworkTransport.Protocol` comes from the device object (major 1 paged, none legacy, other unsupported), so a legacy remote board shows "needs a firmware update". The client refuses page-0 requests and zero-length GETs locally. **Fix found on the way:** Connected/Disconnected were raised on the Link receive loop, and the device's command-set read on connect then waited on that loop; they now run on an ordered chain off it.
-- **Tests:** 1128 pass. Router, poll, RTA-sharing, policy and transport tests were ported from 1.1.6 opcodes to command IDs; new tests cover reply order, cold snapshot, poll gates, `hub.stats`, silent SETs, the client gate and a legacy remote board.
+- **L-e (uncommitted):** cancelling a hub PIN returns to the device in use before (or local USB) and drops that hub's token; the picker reads "Select Device" when only remote boards are listed and none is chosen. Audit against 6da1106, d154db9, 171cb04 fixed these gaps:
+  - Lenient decoding: an unknown auth mode in a hub's message reads as pin, an unknown role as viewer (requests *to* the hub stay strict); an unknown device state is not "offline", so the device is used; one unreadable device-list entry or non-string cap is skipped, not the whole message.
+  - A stored token is offered only to a hello naming the hub id that issued it.
+  - 4001: a PIN already typed redials at once; a prompt still up redials when answered; a session that needed a PIN with nobody to type it stops; a token session backs off. (The stand-in-id rule doesn't apply: Windows never lists a hub without its id.)
+  - A hub the composite picked on its own never raises a PIN prompt: it gives up, the previous device stays, and it isn't auto-picked again this run.
+  - A queued SET with a payload gives way to a newer one to the same command and address (answered with the newer one's status); payload-less SETs are never merged. A RESYNC for the bound device restarts its firmware seq check. A GET length or SET payload over `limits.max_payload` is answered TOO_LARGE locally.
+  - Already in place: unknown hub kind and `pin_source`, timeout from send, seq reset on ready, courtesy-pair fallback.
+  - Open: browse restarts (30a006a, 5ec256c), only if Windows' DnsServiceBrowse goes stale; needs a live network watch.
+- **Tests:** 1136 pass (1128 at 190f10c). Router, poll, RTA-sharing, policy and transport tests were ported from 1.1.6 opcodes to command IDs; new tests cover reply order, cold snapshot, poll gates, `hub.stats`, silent SETs, the client gate and a legacy remote board.
 
 **Gates**
 - ⏸ Gate 1': Mac 1.1.7 hub with Windows client, and the reverse.
@@ -594,7 +602,7 @@ Link
 - [x] P5 Writer exclusion widened
 - [x] P5 Cold snapshot, TOO_LARGE order, `poll.error` codes, `hub.stats`, `/info` shared only, snapshot epochs, token revocation (D4)
 - [x] P5 Client gating on `protocol`, the "not connected because..." UI
-- [ ] P5 L-e polish: PIN-cancel return, the verification items
+- [x] P5 L-e polish: PIN-cancel return, the verification items (browse-restart check still open)
 - [ ] P5 Gates 1', B', and the old Gates 2-4
 
 Settings and features
