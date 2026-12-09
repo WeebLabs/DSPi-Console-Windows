@@ -100,6 +100,27 @@ public sealed class HubLocalTransport : IDspTransport
 
     private void ProbeAndAttach(ulong generation, DSPiDeviceInfo device)
     {
+        // A board on 1.1.6 or older, or on a paged protocol this build can't
+        // speak, is never attached or shared: the facade is told of it only so
+        // the firmware banner and the updater can see it.
+        if (_usb.Protocol is VendorProtocolState.Legacy or VendorProtocolState.Unsupported)
+        {
+            lock (_lock)
+            {
+                if (_probeGeneration != generation || !_usb.IsConnected) return;
+                _attachedGeneration = generation;
+                _connected = true;
+            }
+            lock (_raiseLock)
+            {
+                lock (_lock)
+                    if (!_connected || _attachedGeneration != generation || _usb.Generation != generation || !_usb.IsConnected) return;
+                if (_raisedConnected) return;
+                _raisedConnected = true;
+                Connected?.Invoke(this, device);
+            }
+            return;
+        }
         IHubDevice? hubDevice = null;
         foreach (var delay in IdentityRetryDelays)
         {
@@ -204,6 +225,11 @@ public sealed class HubLocalTransport : IDspTransport
 
     /// <summary>One REQ_GET_ALL_PARAMS through the router, which the USB
     /// device serves as a chunked read held for its whole length.</summary>
+    /// <summary>A legacy board is never attached to the hub, so these go
+    /// straight to USB.</summary>
+    public byte[]? LegacyPlatformReply => _usb.LegacyPlatformReply;
+    public LinkStatus EnterLegacyBootloader() => _usb.EnterLegacyBootloader();
+
     public byte[]? ReadBulkParams() =>
         Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.WIndex(2), ushort.MaxValue), out var blob) == LinkStatus.Ok
         && BulkRead.IsComplete(blob)

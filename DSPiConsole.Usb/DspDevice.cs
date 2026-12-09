@@ -530,6 +530,8 @@ public partial class DspDevice : ObservableObject, IDisposable
     // (set quietly), IsConnected, the cleared error, then DeviceConnected.
     private void OnTransportConnected(object? sender, DSPiDeviceInfo device)
     {
+        ClearUnattachedBoard();
+        if (NoteUnattachedBoard(device)) return;
         // What a paged board implements, before anyone asks it anything.
         LoadCommands();
         _selectedDeviceInfo = device;
@@ -553,6 +555,7 @@ public partial class DspDevice : ObservableObject, IDisposable
             _flowDepth = 0;
         }
         if (held) _transport.ReleaseDeviceLock();
+        ClearUnattachedBoard();
         IsConnected = false;
         ErrorMessage = _transport.ErrorMessage;
         DeviceDisconnected?.Invoke(this, EventArgs.Empty);
@@ -1515,18 +1518,6 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     #endregion
 
-    /// <summary>
-    /// Reboot the device into UF2 bootloader mode. Device disconnects immediately.
-    /// </summary>
-    public void EnterBootloaderMode()
-    {
-        // Never over DSPi Link: the installer needs the UF2 drive here (N6).
-        if (IsRemote) return;
-        // The lock ends with the device, which drops off the bus at once, so
-        // it is never released here (spec 7.7); the disconnect clears it.
-        if (!AcquireLock(LinkLockFlow.InstallingFirmware)) return;
-        Set(VC.SYS.ENTER_BOOTLOADER);
-    }
 
     #region Notification Endpoint (Bulk IN, V7+ firmware)
 

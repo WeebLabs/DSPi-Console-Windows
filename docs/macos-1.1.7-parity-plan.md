@@ -203,6 +203,8 @@ Mac a9e9882 and e0e2259. Firmware client guide section 6 and `legacy_map.json`.
 ### P3: Firmware update for both generations (S-M, about 1-2 days)
 Mac 13b3f5b, f82d702, e5c9bbe.
 
+**Status 2026-12-09:** code done, uncommitted. A legacy or unsupported board is noted by `DspDevice` (`IsLegacyBoard`, `LegacyFirmwareVersion`, `IsUnsupportedBoard`) but never connected or attached to the hub. `EnterBootloaderMode` sends the old 0xF0 to a legacy board (`IDspTransport.EnterLegacyBootloader`). The verifier counts a legacy board as present. The update window has the remote card and a disabled start button. The app is 1.1.7-beta3 and bundles beta 3 images built from firmware de9684d (unreleased; the user chose beta 3 on 2026-12-09). Rebuild them if the firmware moves before its beta 3 tag. Still open: the What's New note (at release time) and the ⏸ flash round trip.
+
 **Legacy board (1.1.6)**
 - It is never attached. The mismatch banner shows "This device runs firmware 1.1.6; DSPi Console expects 1.1.7-..." with **Update...** and **Hide**.
 - For a newer board: "...newer than DSPi Console X. Some of its features may not be shown." with **Details...**.
@@ -220,7 +222,8 @@ Mac 13b3f5b, f82d702, e5c9bbe.
 
 **Bundled images and checks**
 - Bundle the firmware 1.1.7 UF2 pair, and set the csproj `Version` to 1.1.7-beta1 in the same change (moved from P0; D9).
-- ⏸ Flash 1.1.6 to 1.1.7 to 1.1.6 to 1.1.7 on the user's board, only with the user's go-ahead.
+- ⏸ Flash 1.1.6 to 1.1.7 to 1.1.6 to 1.1.7 on the user's board, only with the user's go-ahead. **Done 2026-12-09** on the user's Pico 2 (1.1.7 beta 3 to 1.1.6 to beta 3 to 1.1.6 to beta 3), driven through DspDevice, SystemBootloaderLocator, FirmwareImage.Bundled and FirmwareInstaller: all four legs Verified. Paged entry and the old 0xF0 entry each worked twice, a 1.1.6 board was noted as legacy ("This DSPi needs a firmware update") and never connected, and a beta 3 board reconnected paged.
+  - **Downgrade wipes the preset directory (firmware behaviour).** 1.1.6 cannot read 1.1.7's directory (version 28), so `preset_boot_load` takes its first-boot path and writes a fresh empty directory (`dir_ensure(); dir_flush();`). Back on 1.1.7 the board had no occupied slots and factory live state (it had been on S/PDIF with 8 I2S outputs). The flash layout is unchanged, so only the directory sector was rewritten and the slot sectors are intact but unreferenced. Raise with the firmware: a downgrade should leave an unknown newer directory alone. Never run this round trip on a board without warning that its settings will be lost.
 - What's New note: update the Console before the firmware. A 1.1.6 Console can't see a 1.1.7 board, and would downgrade it through BOOTSEL.
 
 ### P4: Refusals, band writer, locks and retries (M, about 2-3 days)

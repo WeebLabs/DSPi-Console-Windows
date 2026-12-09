@@ -90,6 +90,19 @@ public interface IDspTransport : IDisposable
     /// <summary>The last <see cref="AcquireDeviceLock"/> failed because another
     /// console holds the device, rather than a dropped link or a role.</summary>
     bool LastLockRefused => false;
+
+    /// <summary>The old GET_PLATFORM reply of a board on firmware 1.1.6 or older
+    /// (<see cref="VendorProtocolState.Legacy"/>), which carries its version.
+    /// Null for any other board, and on a transport that can't reach one.</summary>
+    byte[]? LegacyPlatformReply => null;
+
+    /// <summary>
+    /// Send the old ENTER_BOOTLOADER to the legacy board on this connection, the
+    /// only way to update it from here. Ok means sent: 1.1.6 may STALL it and
+    /// still reboot about 10 s later. Refused (UNSUPPORTED) for any other board
+    /// and on any transport that is not this computer's USB.
+    /// </summary>
+    LinkStatus EnterLegacyBootloader() => LinkStatus.Unsupported;
 }
 
 public static class DspTransportExtensions

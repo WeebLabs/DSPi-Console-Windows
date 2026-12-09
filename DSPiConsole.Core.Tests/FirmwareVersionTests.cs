@@ -60,6 +60,20 @@ public class FirmwareVersionTests
     /// tag, and ordinal 0 on the wire (firmware fd7e501). The app's "1.1.6" must
     /// then match a v1.1.6 board, the bundled image's name must read as the
     /// same version, and a board still on a 1.1.6 beta must read as older.</summary>
+    /// <summary>The 1.1.7 beta 3 build: the app's version, a board's SYS.PLATFORM
+    /// reply (the same 7-byte layout as the old GET_PLATFORM) and the bundled
+    /// images' names must all read as one version, or the installer refuses.</summary>
+    [Fact]
+    public void BetaThreeMatchesAcrossAppWireAndImageName()
+    {
+        var app = FirmwareVersion.Parse("1.1.7-beta3");
+        Assert.Equal(app, FirmwareVersion.FromPlatformReply(new byte[] { 1, 1, 0x17, 8, 1, 7, 3 })?.Version);
+        Assert.Equal(app, DSPiConsole.Core.Firmware.FirmwareImage.VersionFromAssetName("DSPi-RP2350-v1.1.7-beta3.uf2"));
+        Assert.Equal(app, DSPiConsole.Core.Firmware.FirmwareImage.VersionFromAssetName("DSPi-RP2040-v1.1.7-beta3.uf2"));
+        Assert.True(FirmwareVersion.Parse("1.1.7-beta2") < app!.Value);
+        Assert.Equal("1.1.7-beta3", app.Value.TagSuffix);
+    }
+
     [Fact]
     public void FinalReleaseMatchesAcrossAppWireAndImageName()
     {

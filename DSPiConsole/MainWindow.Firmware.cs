@@ -17,6 +17,16 @@ public sealed partial class MainWindow
 
     private void UpdateFirmwareMismatchBar()
     {
+        if (ViewModel.HasUnsupportedBoard && !_firmwareBarHiddenThisSession)
+        {
+            // A paged board at a protocol major this build can't speak: its
+            // version is unread, and a newer Console is the only fix.
+            FirmwareMismatchBar.Title = "Newer firmware";
+            FirmwareMismatchBar.Message = $"This device runs firmware newer than DSPi Console {AppInfo.ExpectedFirmware?.ToString() ?? "unknown"} can use. Update DSPi Console to use it.";
+            FirmwareMismatchButton.Content = "Details...";
+            FirmwareMismatchBar.IsOpen = true;
+            return;
+        }
         var match = ViewModel.FirmwareMatch;
         if (match is null or FirmwareMatch.Match || _firmwareBarHiddenThisSession)
         {

@@ -605,6 +605,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // Subscribe to device events
         _device.PropertyChanged += (s, e) =>
         {
+            if (e.PropertyName is nameof(DspDevice.IsLegacyBoard) or nameof(DspDevice.IsUnsupportedBoard)
+                or nameof(DspDevice.LegacyFirmwareVersion) or nameof(DspDevice.CanEnterBootloader))
+            {
+                _dispatcher.TryEnqueue(RefreshUnattachedBoard);
+                return;
+            }
             if (e.PropertyName == nameof(DspDevice.IsConnected))
             {
                 // The value at the change, not when the dispatcher gets to it:

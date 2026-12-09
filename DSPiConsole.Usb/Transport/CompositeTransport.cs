@@ -475,6 +475,9 @@ public sealed class CompositeTransport : IDspTransport
     public T Exclusive<T>(Func<T> body) => Active.Exclusive(body);
 
     public byte[]? ReadBulkParams() => Active.ReadBulkParams();
+    public byte[]? LegacyPlatformReply => Active.LegacyPlatformReply;
+    /// <summary>Only to this PC's own board: a remote one is never sent to its bootloader (N6).</summary>
+    public LinkStatus EnterLegacyBootloader() => IsRemoteActive ? LinkStatus.Unsupported : Active.EnterLegacyBootloader();
 
     /// <summary>The lock is released where it was granted, even if the device
     /// was switched mid-flow.</summary>

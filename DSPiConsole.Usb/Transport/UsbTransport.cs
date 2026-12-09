@@ -90,6 +90,19 @@ public sealed class UsbTransport : IDspTransport
     /// <summary>A legacy board's 7-byte GET_PLATFORM reply, its version.</summary>
     public byte[]? LegacyPlatformReply => _legacyPlatformReply;
 
+    /// <summary>The old ENTER_BOOTLOADER (C1 F0, wIndex 2, one byte), only to a
+    /// board this connection classified legacy. A STALL counts as sent.</summary>
+    public LinkStatus EnterLegacyBootloader()
+    {
+        lock (_lock)
+        {
+            if (_device == null || _protocol != VendorProtocolState.Legacy) return LinkStatus.Unsupported;
+            Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
+            var err = RawIn(_device, VendorGate.LegacyEnterBootloader, 0, VendorInterfaceNumber, 1, out _);
+            return err is Error.Success or Error.Pipe ? LinkStatus.Ok : LinkStatus.Error;
+        }
+    }
+
     public event EventHandler<DSPiDeviceInfo>? Connected;
     public event EventHandler? Disconnected;
     public event EventHandler? AvailableDevicesChanged;

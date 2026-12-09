@@ -119,6 +119,15 @@ public class DspDeviceTransportTests
 
         public void Notify(byte[] packet, ushort origin) =>
             NotificationReceived?.Invoke(this, new LinkNotification(packet, origin, DateTime.Now));
+
+        public byte[]? LegacyPlatformReply { get; set; }
+        public int LegacyBootloaderRequests;
+        public LinkStatus EnterLegacyBootloader()
+        {
+            if (Protocol != VendorProtocolState.Legacy) return LinkStatus.Unsupported;
+            LegacyBootloaderRequests++;
+            return LinkStatus.Ok;
+        }
     }
 
     private static readonly DSPiDeviceInfo Board = new("E46058388B1A2E2C", "vid_2E8B&pid_FEAA#E46058388B1A2E2C");
