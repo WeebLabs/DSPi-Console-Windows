@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
@@ -14,7 +15,7 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Hardware › Output Assignment — per-output Type (S/PDIF / I²S)
+/// Hardware › Output Assignment — per-output Type (S/PDIF / I²S / PWM)
 /// and GPIO pin, plus a "Reset to defaults" button.
 ///
 /// <para>
@@ -37,6 +38,8 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     // Attach so reconnecting to a different platform doesn't leak rows.
     private readonly List<(HardwarePins.PinOutput output, ComboBox typePicker, ComboBox gpioPicker, Border badge)> _rows = new();
     private bool _suppress;
+    // A PWM slot's quality picker, beside its type picker; by slot.
+    private readonly Dictionary<int, ComboBox> _quality = new();
 
     public HardwareOutputAssignmentPage()
     {
@@ -128,6 +131,10 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // event from the same connect flow will populate values.
         if (e.PropertyName == nameof(MainViewModel.Platform))
             DispatcherQueue.TryEnqueue(Refresh);
+        // The device moved a slot itself (a left-pin SET moved the PWM partner,
+        // a PWM type it reverted, another host).
+        else if (e.PropertyName is MainViewModel.OutputSlotsProperty or nameof(MainViewModel.AnySlotIsPwm))
+            DispatcherQueue.TryEnqueue(PopulateAfterFetch);
     }
 
     /// <summary>Where a pin the Overview linked here is set. The rows are rebuilt
@@ -154,6 +161,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // VM-driven bulk refetch).
         OutputRowsHost.Children.Clear();
         _rows.Clear();
+        _quality.Clear();
 
         var outputs = HardwarePins.AllPinOutputs(Vm.Platform);
 
@@ -167,7 +175,14 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
                 fetchVm.FetchOutputPin(o.Id);
             int slotCount = fetchVm.NumOutputSlots;
             for (int s = 0; s < slotCount; s++)
+            {
                 fetchVm.FetchOutputSlotType(s);
+                if (fetchVm.PwmSupported)
+                {
+                    fetchVm.FetchOutputPinR(s);
+                    fetchVm.FetchPwmLevel(s);
+                }
+            }
         }).ContinueWith(_ =>
         {
             DispatcherQueue.TryEnqueue(() =>
@@ -217,12 +232,12 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
                 byte currentPin = Vm.GetOutputPinValue(output.Id);
                 UpdateBadgeVisibility(badge, currentPin, output.DefaultPin);
 
-                // Type (S/PDIF / I²S)
-                var t = Vm.GetOutputSlotType(output.SlotIndex);
-                typePicker.SelectedIndex = t == OutputSlotType.I2S ? 1 : 0;
+                SelectType(typePicker, Vm.GetOutputSlotType(output.SlotIndex));
+                SyncQuality(output.SlotIndex);
             }
         }
         finally { _suppress = false; }
+        PwmNote.Visibility = Vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
         RefreshAllConflicts();
     }
 
@@ -297,9 +312,10 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         Grid.SetRow(header, 0);
         content.Children.Add(header);
 
-        // ── Controls row: type combo + GPIO combo, equal width ──
+        // ── Controls row: type combo (+ a PWM slot's quality) + GPIO combo ──
         var controls = new Grid { ColumnSpacing = 8 };
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var typePicker = new ComboBox
@@ -309,11 +325,29 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         };
         typePicker.Items.Add(new ComboBoxItem { Content = "S/PDIF", Tag = OutputSlotType.Spdif });
         typePicker.Items.Add(new ComboBoxItem { Content = "I²S",    Tag = OutputSlotType.I2S });
+        if (Vm?.PwmSupported == true)
+            typePicker.Items.Add(new ComboBoxItem { Content = "PWM", Tag = OutputSlotType.Pwm });
         typePicker.SelectedIndex = 0;
         typePicker.Tag = output;
         typePicker.SelectionChanged += OnOutputTypeChanged;
         Grid.SetColumn(typePicker, 0);
         controls.Children.Add(typePicker);
+
+        // PWM quality is an attribute of the type, so it sits beside it; shown
+        // only while the slot is PWM.
+        var quality = new ComboBox
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Tag = output,
+        };
+        foreach (var level in new[] { MainViewModel.PwmLevelLow, MainViewModel.PwmLevelMedium, MainViewModel.PwmLevelHigh })
+            quality.Items.Add(new ComboBoxItem { Content = MainViewModel.PwmLevelName(level), Tag = level });
+        ToolTipService.SetToolTip(quality, "PWM quality. Higher levels lower in-band noise and distortion at more CPU cost.");
+        quality.SelectionChanged += OnPwmLevelChanged;
+        Grid.SetColumn(quality, 1);
+        controls.Children.Add(quality);
+        _quality[output.SlotIndex] = quality;
 
         // Rows come from the board's OUTPUT_PIN_AVAIL (RefreshGpioCombo).
         var gpioPicker = new ComboBox
@@ -323,7 +357,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             Tag = output,
         };
         gpioPicker.SelectionChanged += OnGpioChanged;
-        Grid.SetColumn(gpioPicker, 1);
+        Grid.SetColumn(gpioPicker, 2);
         controls.Children.Add(gpioPicker);
 
         Grid.SetRow(controls, 1);
@@ -344,38 +378,81 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (_suppress || Vm == null) return;
         if (sender is not ComboBox combo || combo.Tag is not HardwarePins.PinOutput output) return;
         if (combo.SelectedItem is not ComboBoxItem item || item.Tag is not OutputSlotType newType) return;
+        if (newType == Vm.GetOutputSlotType(output.SlotIndex)) return;
 
         ClearStatus();
+        var vm = Vm;
+        int slot = output.SlotIndex;
+        var status = await Task.Run(() =>
+        {
+            var st = vm.SetOutputSlotType(slot, newType);
+            // Switching to PWM may move the right pin onto the partner. The
+            // type is re-read only on failure: the device applies a new type
+            // later (after the DAC mute hold), so a GET now returns the old one.
+            if (st != PinConfigResult.Success) vm.FetchOutputSlotType(slot);
+            if (newType == OutputSlotType.Pwm || st != PinConfigResult.Success) vm.FetchOutputPinR(slot);
+            return st;
+        });
 
-        var status = await Task.Run(() => Vm.SetOutputSlotType(output.SlotIndex, newType));
+        _suppress = true;
+        SelectType(combo, vm.GetOutputSlotType(slot));
+        SyncQuality(slot);
+        _suppress = false;
+        PwmNote.Visibility = vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
 
         if (status == PinConfigResult.Success)
         {
             HardwarePins.RaisePinAssignmentsChanged();
             RefreshAllConflicts();
-            // Slot-type changes are slot-scoped (one slot drives one
-            // S/PDIF stereo pair or one I²S link), so the status message
-            // names the slot, not the output. Pin changes below still
-            // talk about the output (which GPIO it lives on).
-            ShowStatus($"Slot {output.SlotIndex + 1} → {(newType == OutputSlotType.I2S ? "I²S" : "S/PDIF")}", isError: false);
+            ShowStatus($"{output.Name} set to {MainViewModel.OutputTypeName(newType)}", isError: false);
             return;
         }
 
-        // Revert UI to whatever the device actually reports.
-        _suppress = true;
-        combo.SelectedIndex = Vm.GetOutputSlotType(output.SlotIndex) == OutputSlotType.I2S ? 1 : 0;
-        _suppress = false;
+        bool pwm = newType == OutputSlotType.Pwm;
+        if (status == PinConfigResult.PinInUse && pwm)
+        {
+            // The pair it would start on is held: name who holds it.
+            byte left = vm.GetOutputPinValue(output.Id), right = vm.GetOutputPinR(slot);
+            ShowPinConflict(StatusText, StatusPinButton,
+                HardwarePins.BuildAssignmentMap(vm, PinFunction.PwmOut, slot),
+                $"Can't switch {output.Name} to PWM: its pin pair is in use or on a PWM slice the device reserves. Move its pin to a free pair first.",
+                $"Can't switch {output.Name} to PWM:", left, right);
+            return;
+        }
         if (status == PinConfigResult.PinInUse)
         {
             // Going to I2S brings the shared clock pair in alongside the slot's
             // own data pin, so any of the three may be what is already held.
             ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, PinFunction.Output, output.SlotIndex),
-                I2SError(status, output.Name),
-                Vm.I2SBckPin, (byte)(Vm.I2SBckPin + 1), Vm.GetOutputPinValue(output.Id));
+                HardwarePins.BuildAssignmentMap(vm, PinFunction.Output, slot),
+                $"Can't switch {output.Name} to I2S: its clock pins are in use",
+                $"Can't switch {output.Name} to I2S:",
+                vm.I2SBckPin, (byte)(vm.I2SBckPin + 1), vm.GetOutputPinValue(output.Id));
             return;
         }
-        ShowStatus(I2SError(status, output.Name), isError: true);
+        ShowStatus(status switch
+        {
+            PinConfigResult.InvalidPin when pwm => $"Can't switch {output.Name} to PWM: its two pins are not one PWM slice",
+            PinConfigResult.OutputActive when pwm => $"Can't switch {output.Name} to PWM: set the output latency to 3 ms or more in Settings first, at a sample rate PWM supports",
+            _ => I2SError(status, output.Name),
+        }, isError: true);
+    }
+
+    private async void OnPwmLevelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        if (sender is not ComboBox { Tag: HardwarePins.PinOutput output } combo) return;
+        if (combo.SelectedItem is not ComboBoxItem { Tag: byte level } || level == Vm.GetPwmLevel(output.SlotIndex)) return;
+        ClearStatus();
+        var vm = Vm;
+        var status = await Task.Run(() => vm.SetPwmLevel(output.SlotIndex, level));
+        if (status == PinConfigResult.Success)
+            ShowStatus($"{output.Name} PWM Quality set to {MainViewModel.PwmLevelName(level)}", isError: false);
+        else
+        {
+            SyncQuality(output.SlotIndex);
+            ShowStatus($"{output.Name} PWM Quality not changed: the device did not answer", isError: true);
+        }
     }
 
     private async void OnGpioChanged(object sender, SelectionChangedEventArgs e)
@@ -385,28 +462,96 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (PinPicker.SelectedPin(combo) is not byte newPin || newPin == Vm.GetOutputPinValue(output.Id)) return;
 
         ClearStatus();
-
-        var status = await Task.Run(() => Vm.SetOutputPinValue(output.Id, newPin));
-
-        if (status == PinConfigResult.Success)
+        var vm = Vm;
+        if (vm.GetOutputSlotType(output.SlotIndex) == OutputSlotType.Pwm)
         {
-            UpdateRowBadge(output, newPin);
-            HardwarePins.RaisePinAssignmentsChanged();
-            RefreshAllConflicts();
-            ShowStatus($"{output.Name} → GPIO {newPin}", isError: false);
+            await SetPwmLeftPin(output, newPin);
             return;
         }
 
-
-        RevertGpioCombo(output);
-        if (status == PinConfigResult.PinInUse && Vm != null)
+        // Through the ordered apply, like the Mac: a move onto another
+        // output's pin swaps the two through a free pin.
+        var target = new PinIOConfig { OutputPins = Enumerable.Range(0, vm.NumOutputSlots).Select(vm.GetOutputPinValue).ToArray() };
+        if (output.Id < target.OutputPins.Length) target.OutputPins[output.Id] = newPin;
+        var (problems, notes) = await Task.Run(() =>
         {
-            ShowPinConflict(StatusText, StatusPinButton,
-                HardwarePins.BuildAssignmentMap(Vm, PinFunction.Output, output.SlotIndex),
-                GpioError(status, output.Name), newPin);
-            return;
+            var r = vm.ApplyPinIO(target);
+            for (int s = 0; s < vm.NumOutputSlots; s++) vm.FetchOutputPin(s);
+            return r;
+        });
+
+        foreach (var (o, _, _, badge) in _rows)
+            UpdateBadgeVisibility(badge, vm.GetOutputPinValue(o.Id), o.DefaultPin);
+        HardwarePins.RaisePinAssignmentsChanged();
+        RefreshAllConflicts();
+        if (problems.Count == 0)
+            ShowStatus(notes.Count > 0 ? notes[0] : $"{output.Name} → GPIO {newPin}", isError: false);
+        else
+            ShowStatus(string.Join(". ", problems), isError: true);
+    }
+
+    /// <summary>Set a PWM slot's left pin in one SET: the device checks the
+    /// pair as a unit and moves the right pin to the new pin's partner.</summary>
+    private async Task SetPwmLeftPin(HardwarePins.PinOutput output, byte pin)
+    {
+        var vm = Vm!;
+        int slot = output.SlotIndex;
+        var status = await Task.Run(() =>
+        {
+            var st = vm.SetOutputPinValue(output.Id, pin);
+            vm.FetchOutputPin(output.Id);
+            vm.FetchOutputPinR(slot);
+            return st;
+        });
+        UpdateRowBadge(output, vm.GetOutputPinValue(output.Id));
+        HardwarePins.RaisePinAssignmentsChanged();
+        RefreshAllConflicts();
+        switch (status)
+        {
+            case PinConfigResult.Success:
+                ShowStatus($"{output.Name} PWM pins set to GPIO {pin}/{vm.GetOutputPinR(slot)}", isError: false);
+                break;
+            case PinConfigResult.PinInUse:
+                ShowPinConflict(StatusText, StatusPinButton,
+                    HardwarePins.BuildAssignmentMap(vm, PinFunction.PwmOut, slot),
+                    $"Can't move {output.Name} to GPIO {pin}: its PWM pair is in use",
+                    $"Can't move {output.Name} to GPIO {pin}:", pin, (byte)(pin ^ 1));
+                break;
+            case PinConfigResult.InvalidPin:
+                ShowStatus($"GPIO {pin} has no free PWM partner for {output.Name}", isError: true);
+                break;
+            case 0xFF:
+                ShowStatus($"{output.Name} pins not changed: the device did not answer", isError: true);
+                break;
+            default:
+                ShowStatus($"Failed to set {output.Name} pin", isError: true);
+                break;
         }
-        ShowStatus(GpioError(status, output.Name), isError: true);
+    }
+
+    private static void SelectType(ComboBox combo, OutputSlotType type)
+    {
+        var item = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is OutputSlotType t && t == type);
+        // A PWM slot on a board this app lists without PWM: show it anyway.
+        if (item == null && type == OutputSlotType.Pwm)
+        {
+            item = new ComboBoxItem { Content = "PWM", Tag = OutputSlotType.Pwm };
+            combo.Items.Add(item);
+        }
+        combo.SelectedItem = item;
+    }
+
+    /// <summary>Show a slot's quality picker while it is PWM, at its level.</summary>
+    private void SyncQuality(int slot)
+    {
+        if (Vm == null || !_quality.TryGetValue(slot, out var combo)) return;
+        bool pwm = Vm.GetOutputSlotType(slot) == OutputSlotType.Pwm;
+        combo.Visibility = pwm ? Visibility.Visible : Visibility.Collapsed;
+        bool was = _suppress;
+        _suppress = true;
+        byte level = Vm.GetPwmLevel(slot);
+        combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is byte b && b == level);
+        _suppress = was;
     }
 
     private void UpdateRowBadge(HardwarePins.PinOutput output, byte newPin)
@@ -444,12 +589,25 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     private void RefreshGpioCombo(HardwarePins.PinOutput targetOutput, ComboBox picker)
     {
         if (Vm == null) return;
+        int slot = targetOutput.SlotIndex;
         byte currentPin = Vm.GetOutputPinValue(targetOutput.Id);
-        var key = PinAvailKey.Output(targetOutput.SlotIndex);
+        // A PWM slot picks its left pin from the pair query, and the menu
+        // lists pairs: the left pin's slice partner is the only legal right
+        // pin, and a left-pin SET moves it there. The selected row shows the
+        // device's actual right pin.
+        bool pwm = Vm.GetOutputSlotType(slot) == OutputSlotType.Pwm;
+        var key = pwm ? PinAvailKey.Pwm(slot) : PinAvailKey.Output(slot);
         string? locked = Vm.PinMapUnavailableReason
             ?? (Vm.PinAvail(key)?.Status == PinAvailability.StatusState ? "This output's pin can't change while it is in use" : null);
+        byte right = Vm.GetOutputPinR(slot);
+        Func<byte, string>? title = pwm ? p => p == currentPin ? $"GPIO {p}/{right}" : $"GPIO {p}/{p ^ 1}" : null;
         _suppress = true;
-        try { PinPicker.Bind(picker, Vm.PinChoices(key, currentPin), currentPin, locked); }
+        try
+        {
+            PinPicker.Bind(picker, Vm.PinChoices(key, currentPin), currentPin, locked, rowTitle: title);
+            if (locked == null)
+                ToolTipService.SetToolTip(picker, pwm ? "Left channel pin / right channel pin." : null);
+        }
         finally { _suppress = false; }
     }
 
@@ -470,6 +628,10 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             OutputPins = Enumerable.Range(0, vm.NumOutputSlots)
                 .Select(id => _rows.FirstOrDefault(r => r.output.Id == id).output?.DefaultPin ?? vm.GetOutputPinValue(id))
                 .ToArray(),
+            OutputPinsR = vm.PwmSupported
+                ? Enumerable.Range(0, vm.NumOutputSlots)
+                    .Select(i => i < MainViewModel.OutputPinRDefaults.Length ? MainViewModel.OutputPinRDefaults[i] : vm.GetOutputPinR(i)).ToArray()
+                : null,
             BckPins = new[] { (byte)14, vm.I2sBckPinSlave },
             MckEnabled = false,
             MckPin = 13,
@@ -480,10 +642,12 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         _suppress = true;
         foreach (var (output, typePicker, gpioPicker, badge) in _rows)
         {
-            typePicker.SelectedIndex = vm.GetOutputSlotType(output.SlotIndex) == OutputSlotType.I2S ? 1 : 0;
+            SelectType(typePicker, vm.GetOutputSlotType(output.SlotIndex));
+            SyncQuality(output.SlotIndex);
             UpdateBadgeVisibility(badge, vm.GetOutputPinValue(output.Id), output.DefaultPin);
         }
         _suppress = false;
+        PwmNote.Visibility = vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
 
         HardwarePins.RaisePinAssignmentsChanged();
         RefreshAllConflicts();

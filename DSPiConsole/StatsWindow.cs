@@ -143,6 +143,10 @@ public sealed class StatsWindow : Window
                 "Background tasks that ran past their time slice in the device's main loop",
                 h.OverBudgetSteps > 0 ? Orange : null),
         };
+        if (h.PwmLateWrites > 0 || _main.AnySlotIsPwm)
+            rows.Add(Info("PWM Late Writes", h.PwmLateWrites.ToString(),
+                "Times audio reached a PWM output after it had already played that point, over all slots since boot. Reset Watermarks does not clear it.",
+                h.PwmLateWrites > 0 ? Orange : null));
         if (h.SpdifInputRateMilliHz != 0)
             rows.Add(Info("S/PDIF Input Rate",
                 (h.SpdifInputRateMilliHz / 1000.0).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " Hz",
@@ -352,6 +356,22 @@ public sealed class StatsWindow : Window
                 }));
                 rows.Add(Info("Copy", (cs[0] & 0x04) != 0 ? "Permitted" : "Prohibited"));
             }
+            // IEC 61937 bitstream (AC-3 / DTS), once a burst has been seen.
+            if (_vm.SpdifBitstream is { } bs && (bs.IsBitstream || bs.BurstCount > 0))
+            {
+                rows.Add(Rule());
+                rows.Add(SectionLabel("BITSTREAM"));
+                rows.Add(Info("Format", bs.Badge));
+                rows.Add(Info("Data Type", bs.DataType == 0xFF ? "-" : bs.DataType.ToString()));
+                rows.Add(Info("Burst Period", bs.BurstPeriod == 0 ? "-" : $"{bs.BurstPeriod} frames"));
+                rows.Add(Info("Bursts", bs.BurstCount.ToString()));
+                rows.Add(Info("Pc Error", (bs.Flags & Core.Models.BitstreamDecode.FlagPcError) != 0 ? "Yes" : "No"));
+                if (bs.IsDecoding)
+                {
+                    rows.Add(Info("Decode Load", $"{bs.DecodeCpuPct}%"));
+                    rows.Add(Info("Late Blocks", bs.LateBlocks == 255 ? "255+" : bs.LateBlocks.ToString()));
+                }
+            }
             if (rx.State != SpdifInputState.Inactive)
             {
                 rows.Add(Rule());
@@ -460,7 +480,7 @@ public sealed class StatsWindow : Window
             for (int i = 0; i < Math.Min((int)b.NumSpdif, 4); i++)
             {
                 int slot = i;
-                string kind = _main.GetOutputSlotType(i) == OutputSlotType.I2S ? "I2S" : "SPDIF";
+                string kind = _main.GetOutputSlotType(i) switch { OutputSlotType.I2S => "I2S", OutputSlotType.Pwm => "PWM", _ => "SPDIF" };
                 AddRow($"Out {i * 2 + 1}/{i * 2 + 2} ({kind})", OutputColor(i * 2), false, slot,
                     p => (p.Spdif[slot].PreciseFillPct, p.Spdif[slot].ConsumerMinFillPct, p.Spdif[slot].ConsumerMaxFillPct), SpdifThreshold);
             }

@@ -99,5 +99,6 @@ public static class Onboarding
         public bool SubharmSupported => vm.SubharmSupported;
         public bool TubeSupported => vm.TubeSupported;
         public bool LimiterSupported => vm.LimiterSupported;
+        public bool SpatialSupported => vm.SpatialSupported;
     }
 }

@@ -20,8 +20,7 @@ namespace DSPiConsole.ViewModels;
 public partial class MainViewModel
 {
     /// <summary>The board's IO configuration as this view model holds it. Null
-    /// fields are features this board lacks. PWM right pins and levels are not
-    /// modelled yet, so they stay null and the routine leaves them alone.</summary>
+    /// fields are features this board lacks.</summary>
     public PinIOConfig CurrentPinIOConfig()
     {
         int slots = NumOutputSlots;
@@ -29,6 +28,8 @@ public partial class MainViewModel
         {
             SlotTypes = Enumerable.Range(0, slots).Select(s => (byte)GetOutputSlotType(s)).ToArray(),
             OutputPins = Enumerable.Range(0, slots).Select(GetOutputPinValue).ToArray(),
+            OutputPinsR = PwmSupported ? Enumerable.Range(0, slots).Select(GetOutputPinR).ToArray() : null,
+            PwmLevels = PwmSupported ? Enumerable.Range(0, slots).Select(GetPwmLevel).ToArray() : null,
             BckPins = I2sClockPinModeSupported ? new[] { I2SBckPin, I2sBckPinSlave } : new[] { I2SBckPin, I2SBckPin },
             ClockPinMode = I2sClockPinModeSupported ? I2sClockPinMode : null,
             ClockMode = I2sClockModeSupported ? I2sClockMode : null,
@@ -113,8 +114,8 @@ public partial class MainViewModel
             PinIOOp.AdatInPin o => vm.SetAdatInputPin(o.Pin),
             PinIOOp.AdatInClockMode o => vm.SetAdatInputClockMode(o.Mode),
             PinIOOp.AdatInEnable o => vm.SetAdatInputEnable(o.On),
-            // PWM right pins and levels have no setters yet (P7); the current
-            // config leaves them null, so the routine never asks.
+            PinIOOp.OutputPinR o => vm.SetOutputPinR(o.Index, o.Pin),
+            PinIOOp.PwmLevel o => vm.SetPwmLevel(o.Index, o.Level),
             _ => PinIO.PinConfigInvalidOutput,
         };
 
@@ -166,7 +167,10 @@ public partial class MainViewModel
         {
             var (function, index) = op switch
             {
+                PinIOOp.OutputPin o when vm.GetOutputSlotType(o.Index) == OutputSlotType.Pwm => ((PinFunction?)PinFunction.PwmOut, o.Index),
                 PinIOOp.OutputPin o => ((PinFunction?)PinFunction.Output, o.Index),
+                PinIOOp.OutputPinR o => (PinFunction.PwmOut, o.Index),
+                PinIOOp.SlotType { Type: PinIO.OutputTypePwm } o => (PinFunction.PwmOut, o.Slot),
                 PinIOOp.SlotType o => (PinFunction.Output, o.Slot),
                 PinIOOp.BckPin o => (PinFunction.I2sClock, o.Role),
                 PinIOOp.MckEnable or PinIOOp.MckPin => (PinFunction.Mck, 0),

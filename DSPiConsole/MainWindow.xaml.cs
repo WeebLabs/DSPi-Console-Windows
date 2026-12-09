@@ -61,6 +61,7 @@ public sealed partial class MainWindow : Window
     private SpectrumAnalyserWindow? _spectrumWindow;
     private readonly Controls.Rta.SpectrumBarStrip _barStrip;
     private UpmixerWindow? _upmixerWindow;
+    private SpatializerWindow? _spatializerWindow;
     private VolumeLevellerWindow? _levellerWindow;
     private MatrixMixerWindow? _matrixMixerWindow;
     private TestSignalsWindow? _testSignalsWindow;
@@ -5590,6 +5591,17 @@ public sealed partial class MainWindow : Window
         _upmixerWindow.Activate();
     }
 
+    private void OnSpatializerClick(object sender, RoutedEventArgs e)
+    {
+        // The window reads the section itself when it opens.
+        if (_spatializerWindow == null)
+        {
+            _spatializerWindow = new SpatializerWindow(ViewModel);
+            _spatializerWindow.Closed += (s, e) => _spatializerWindow = null;
+        }
+        _spatializerWindow.Activate();
+    }
+
     private async void OnMatrixMixerClick(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.IsDeviceConnected)
@@ -6528,7 +6540,7 @@ public sealed partial class MainWindow : Window
     private async Task<PresetApplyOptions?> AskPresetImportOptions(PresetDocument doc)
     {
         var volumeCheck = new CheckBox { Content = "Volume levels (master / listening volume)" };
-        var ioCheck = new CheckBox { Content = "Hardware I/O configuration (GPIO pins, clocks, ADAT, inputs)" };
+        var ioCheck = new CheckBox { Content = "Hardware I/O configuration (GPIO pins, clocks, ADAT, inputs, AC-3/DTS decoding)" };
 
         var panel = new StackPanel { Spacing = 8 };
 

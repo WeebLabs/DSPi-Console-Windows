@@ -629,10 +629,21 @@ Settings and features
 - [x] P6 PinMap, owner pickers, Pin Overview, holder-naming refusals, PinIOApply, "Pins changed on load", DAC mute 5 ms default; local rules deleted
 - [x] P6 Input blocks: switches, count, picker filtering, messages, preset fields and migration
 - [ ] P6 Pin regression on the user's board (read-only first, then moves only with consent)
-- [ ] P7a Upmixer v2 model, window redesign, matrix badge, presets and migration, onboarding
-- [ ] P7b Stereo Spatializer window, Ctrl+Shift+R, presets, onboarding
-- [ ] P7c AC-3/DTS section, Stats BITSTREAM, presets, the "Lightpipe, no pin assigned" fix
-- [ ] P7d PWM type, pair picker, quality, note and errors, latency rules, PWM stats
+- [x] P7a Upmixer v2 model, window redesign, matrix badge, presets and migration, onboarding
+- [x] P7b Stereo Spatializer window, Ctrl+Shift+R, presets, onboarding
+- [x] P7c AC-3/DTS section, Stats BITSTREAM, presets, the "Lightpipe, no pin assigned" fix
+- [x] P7d PWM type, pair picker, quality, note and errors, latency rules, PWM stats
+- [ ] P7 in-app check by the user (all four untested in the app; board writes need consent)
+
+**P7 status (2026-12-09, committed after an audit):** 7a-7d code done, app builds, 1201 tests pass.
+- Audit fixes: spatial bulk seed set synchronously (a deferred seed missed the saved baseline and showed false unsaved changes); v1 upmix migration skips disabled outputs (firmware `upmix.c`; the Mac has the same bug); Upmixer window ignores callbacks queued after close; a slot-type PARAM_CHANGED applies its payload instead of a GET that still returns the old type until the DAC mute hold ends, and our own type switch re-reads only on failure; a left-pin SET re-reads the right pin; decode writes run on one ordered chain, off the UI thread for Discard, re-reading on failure; decode keys put the pending dot on the S/PDIF input page.
+- Firmware bug found (not ours to fix): `vc_page_fx.c` `fx_upmix_ext_set` notifies `addr >> 8`, so a profile 1 CONFIG_EXT SET notifies profile 0 and other hosts miss profile 1's sources, counts and routes until a full re-read. Should pass the profile.
+- 7a: `UpmixV2Models.cs` (profiles, routes, migration, 32 B status, `UpmixRules`); VM rewritten around `UpmixProfiles` and per-profile setters; old v1 matrix row sharing removed; UPMIX claim badge; presets carry both profiles and migrate v1 blocks from the document matrix; window rewritten (layouts, Win2D room, route flyout, Centre/Ambience tabs).
+- 7b: `SpatialModels.cs`, `MainViewModel.Spatial.cs` (writes on one ordered chain), presets and snapshot diff, `SpatializerWindow.cs` (Win2D stage), Tools > Effects "Stereo Spatializer..." Ctrl+Shift+R.
+- 7c: `BitstreamDecode.cs`, `MainViewModel.Decode.cs`, Inputs page section, Stats BITSTREAM, presets, ADAT "no pin assigned".
+- 7d: PWM slot type, `PIN_R`/`PWM_LEVEL`, pair picker and quality menu, latency options, PWM late writes.
+- Onboarding: upmixer card reworded and spatializer card added, both introduced 1.1.7-beta1.
+- Known gaps: the decoded-input relabelling (L, R, C, LFE, Ls, Rs) lives only in `UpmixerWindow.InputName`, not the view model; the upmixer's Centre/Ambience tab choice is not persisted across launches.
 - [ ] P8 Bluetooth section, source 7, presence gate, Stats ADAT name fix
 - [ ] P8 CS caps v23/v24, Text Scroll Speed, the noun rename
 - [ ] P9 UDP transport, discovery, adoption, failover, single controller, telemetry, wired-only gating, Wireless page, reset; hub sharing later

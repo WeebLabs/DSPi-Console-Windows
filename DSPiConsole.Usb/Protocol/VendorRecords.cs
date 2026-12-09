@@ -142,13 +142,15 @@ public readonly record struct UsbAudioStatusRecord(uint Packets, uint RingOverru
 }
 
 /// <summary>SYS.PIPELINE_STATS, 24 bytes (commands.md 6.5). LowestPrewriteFill
-/// is 0xFFFFFFFF until the first sample.</summary>
-public readonly record struct PipelineStatsRecord(uint UnderrunEpisodes, uint RefusedBlocks, uint LowestPrewriteFill, uint WorstInputGapUs, uint OverBudgetSteps)
+/// is 0xFFFFFFFF until the first sample. PwmLateWrites (offset 20) counts audio
+/// that reached a PWM output after its point had played, since boot.</summary>
+public readonly record struct PipelineStatsRecord(uint UnderrunEpisodes, uint RefusedBlocks, uint LowestPrewriteFill, uint WorstInputGapUs, uint OverBudgetSteps, uint PwmLateWrites = 0)
 {
     public const int Length = 24;
     public static PipelineStatsRecord? TryParse(ReadOnlySpan<byte> d) => d.Length < 20 ? null : new(
         BitConverter.ToUInt32(d[0..4]), BitConverter.ToUInt32(d[4..8]), BitConverter.ToUInt32(d[8..12]),
-        BitConverter.ToUInt32(d[12..16]), BitConverter.ToUInt32(d[16..20]));
+        BitConverter.ToUInt32(d[12..16]), BitConverter.ToUInt32(d[16..20]),
+        d.Length >= 24 ? BitConverter.ToUInt32(d[20..24]) : 0);
 }
 
 /// <summary>SYS.SPDIF_TX_STATS, 24 bytes (commands.md 6.5): USB packet gaps

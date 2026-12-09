@@ -31,7 +31,7 @@ internal static class PinPicker
     {
         public string Signature = "";
         public bool Rebuilding;
-        public (IReadOnlyList<PinChoice> Rows, int? Current, string? Disabled, string? None)? Pending;
+        public (IReadOnlyList<PinChoice> Rows, int? Current, string? Disabled, string? None, Func<byte, string>? Title)? Pending;
         public bool Hooked;
     }
 
@@ -48,7 +48,7 @@ internal static class PinPicker
     /// on: read the choice with <see cref="SelectedPin"/>.
     /// </summary>
     public static void Bind(ComboBox combo, IReadOnlyList<PinChoice> rows, int? current, string? disabledReason = null,
-        string? noneLabel = null)
+        string? noneLabel = null, Func<byte, string>? rowTitle = null)
     {
         var state = StateOf(combo);
         if (!state.Hooked)
@@ -59,18 +59,18 @@ internal static class PinPicker
                 if (state.Pending is not { } p) return;
                 state.Pending = null;
                 // The chosen item's SelectionChanged runs first; rebuild after it.
-                combo.DispatcherQueue.TryEnqueue(() => Bind(combo, p.Rows, p.Current, p.Disabled, p.None));
+                combo.DispatcherQueue.TryEnqueue(() => Bind(combo, p.Rows, p.Current, p.Disabled, p.None, p.Title));
             };
         }
 
         combo.IsEnabled = disabledReason == null;
         ToolTipService.SetToolTip(combo, disabledReason);
 
-        var signature = noneLabel + "|" + string.Join("|", rows.Select(r => $"{r.Pin}:{r.Enabled}:{r.Note}")) + $"#{current}";
+        var signature = noneLabel + "|" + string.Join("|", rows.Select(r => $"{r.Pin}:{r.Enabled}:{r.Note}:{rowTitle?.Invoke(r.Pin)}")) + $"#{current}";
         if (signature == state.Signature) return;
         if (combo.IsDropDownOpen)
         {
-            state.Pending = (rows, current, disabledReason, noneLabel);
+            state.Pending = (rows, current, disabledReason, noneLabel, rowTitle);
             return;
         }
         state.Signature = signature;
@@ -82,7 +82,7 @@ internal static class PinPicker
             combo.Items.Clear();
             if (noneLabel != null) combo.Items.Add(new ComboBoxItem { Tag = NoPin, Content = noneLabel });
             foreach (var row in rows)
-                combo.Items.Add(new ComboBoxItem { Tag = row.Pin, IsEnabled = row.Enabled, Content = RowContent(row) });
+                combo.Items.Add(new ComboBoxItem { Tag = row.Pin, IsEnabled = row.Enabled, Content = RowContent(row, rowTitle) });
             Select(combo, current);
         }
         finally { state.Rebuilding = false; }
@@ -117,10 +117,10 @@ internal static class PinPicker
     /// re-attached to another board).</summary>
     public static void Reset(ComboBox combo) => StateOf(combo).Signature = "";
 
-    private static UIElement RowContent(PinChoice row)
+    private static UIElement RowContent(PinChoice row, Func<byte, string>? rowTitle)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        panel.Children.Add(new TextBlock { Text = $"GPIO {row.Pin}", MinWidth = 64 });
+        panel.Children.Add(new TextBlock { Text = rowTitle?.Invoke(row.Pin) ?? $"GPIO {row.Pin}", MinWidth = 64 });
         if (row.Note is { } note)
         {
             var text = new TextBlock { Text = note, Opacity = row.Enabled ? 0.65 : 1 };

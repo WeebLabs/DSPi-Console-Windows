@@ -40,6 +40,9 @@ public enum SpdifInputState : byte
 /// echoes (e.g., ignore a host-set master volume notification because the UI
 /// already moved the slider).
 /// </summary>
+/// <summary>Event 0x0E's four state bytes.</summary>
+public readonly record struct SpdifFormatNotification(byte Format, byte DataType, bool Muted, byte Flags);
+
 public enum ParamSource : byte
 {
     Unknown  = 0,
@@ -216,7 +219,9 @@ public sealed record SpdifRxConfig(int Limit, bool Enabled, int Count, byte[] Pi
 public enum OutputSlotType : byte
 {
     Spdif = 0,
-    I2S = 1
+    I2S = 1,
+    /// <summary>Two pins, the A and B outputs of one hardware PWM slice (firmware 1.1.7).</summary>
+    Pwm = 2,
 }
 
 /// <summary>
@@ -418,6 +423,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>Fired when the device tells the host to re-read full state
     /// (preset load, factory reset, bulk SET).</summary>
     public event EventHandler<ParamSource>? BulkInvalidated;
+
+    /// <summary>The S/PDIF input's format, mute or decode state changed
+    /// (event 0x0E, firmware 1.1.7).</summary>
+    public event EventHandler<SpdifFormatNotification>? SpdifFormatNotified;
 
     /// <summary>Fired when a preset slot was loaded on the device. Always
     /// followed shortly by <see cref="BulkInvalidated"/>.</summary>
@@ -624,7 +633,8 @@ public partial class DspDevice : ObservableObject, IDisposable
             Peaks = peaks,
             Cpu0Load = cpu0,
             Cpu1Load = cpu1,
-            ClipFlags = clipFlags
+            ClipFlags = clipFlags,
+            ActiveInputChannels = clipOffset + 4 < buffer.Length ? buffer[clipOffset + 4] : 0,
         };
     }
 
@@ -1277,6 +1287,56 @@ public partial class DspDevice : ObservableObject, IDisposable
     public byte SetOutputPin(int output, byte pin) =>
         Action(VC.OUTPUT.PIN, (ushort)output, pin, LegacyStatusFamily.Pin, 0xFF);
 
+    /// <summary>FX.SPATIAL_CONFIG, the whole 32-byte Stereo Spatializer section (wire V36).</summary>
+    public SpatialConfig? GetSpatialConfig() =>
+        ControlTransferIn(VC.FX.SPATIAL_CONFIG, 0, SpatialLimits.ConfigSize) is { } r ? SpatialConfig.FromBytes(r) : null;
+
+    public bool SetSpatialConfig(SpatialConfig config) =>
+        ControlTransferOut(VC.FX.SPATIAL_CONFIG, 0, config.ToBytes());
+
+    /// <summary>One spatializer field: SPATIAL_ENABLE / MODE / PAIRS take a
+    /// byte, the rest a float32.</summary>
+    public bool SetSpatialByte(VendorCommand command, byte value) =>
+        ControlTransferOut(command, 0, new[] { value });
+
+    public bool SetSpatialFloat(VendorCommand command, float value) =>
+        ControlTransferOut(command, 0, BitConverter.GetBytes(value));
+
+    /// <summary>INPUT.DECODE_CONFIG (AC-3 / DTS decoding, wire V37).</summary>
+    public DecodeConfig? GetDecodeConfig() =>
+        ControlTransferIn(VC.INPUT.DECODE_CONFIG, 0, BitstreamDecode.ConfigSize) is { } r ? DecodeConfig.FromBytes(r) : null;
+
+    public bool SetDecodeConfig(DecodeConfig config) =>
+        ControlTransferOut(VC.INPUT.DECODE_CONFIG, 0, config.ToBytes());
+
+    /// <summary>INPUT.SPDIF_RX_BITSTREAM_STATUS: what the S/PDIF receiver sees.</summary>
+    public SpdifBitstreamStatus? GetBitstreamStatus() =>
+        ControlTransferIn(VC.INPUT.SPDIF_RX_BITSTREAM_STATUS, 0, BitstreamDecode.StatusSize) is { } r
+            ? SpdifBitstreamStatus.FromBytes(r) : null;
+
+    /// <summary>A slot's PWM right pin (OUTPUT.PIN_R); stored for every slot
+    /// type and must pair with the left pin. 0xFF resets it to the partner.
+    /// Legacy status: 1 invalid pair, 2 pin in use.</summary>
+    public byte SetOutputPinR(int slot, byte pin) =>
+        Action(VC.OUTPUT.PIN_R, (ushort)slot, pin, LegacyStatusFamily.Pin, 0xFF);
+
+    public byte? GetOutputPinR(int slot)
+    {
+        var response = ControlTransferIn(VC.OUTPUT.PIN_R, (ushort)slot, 1);
+        return response is { Length: >= 1 } ? response[0] : null;
+    }
+
+    /// <summary>A slot's PWM quality (OUTPUT.PWM_LEVEL): 0 Low, 1 Medium, 2 High.
+    /// Stored for every slot type.</summary>
+    public bool SetPwmLevel(int slot, byte level) =>
+        ControlTransferOut(VC.OUTPUT.PWM_LEVEL, (ushort)slot, new[] { level });
+
+    public byte? GetPwmLevel(int slot)
+    {
+        var response = ControlTransferIn(VC.OUTPUT.PWM_LEVEL, (ushort)slot, 1);
+        return response is { Length: >= 1 } ? Math.Min(response[0], (byte)2) : null;
+    }
+
     /// <summary>
     /// Get current GPIO pin for an output. wValue = outputIndex.
     /// Returns pin number, or null on failure.
@@ -1758,10 +1818,14 @@ public partial class DspDevice : ObservableObject, IDisposable
                 StatusEventNotified?.Invoke(this, eventId);
                 break;
 
-            // Firmware 1.1.7 events with no view yet, passed over: 0x0E
-            // SPDIF_FORMAT (AC-3 / DTS decode), and on radio builds 0x12
-            // RADIO, 0x13 BT_STATE and 0x14 BT_NOW_PLAYING. Any other unknown
-            // event is ignored too.
+            case 0x0E: // SPDIF_FORMAT: format, data_type, muted, bs_flags
+                if (len >= 8)
+                    SpdifFormatNotified?.Invoke(this, new SpdifFormatNotification(buf[4], buf[5], buf[6] != 0, buf[7]));
+                break;
+
+            // Firmware 1.1.7 events with no view yet, passed over: on radio
+            // builds 0x12 RADIO, 0x13 BT_STATE and 0x14 BT_NOW_PLAYING. Any
+            // other unknown event is ignored too.
         }
     }
 
@@ -2353,20 +2417,33 @@ public partial class DspDevice : ObservableObject, IDisposable
         return r == null ? null : UpmixConfig.FromBytes(r);
     }
 
-    /// <summary>Set one upmix param (0x4C). Everything travels as a float,
-    /// including enable and the mode params. Preferred for live sliders (no
-    /// read-modify-write race against other controllers).</summary>
-    public bool SetUpmixParam(ushort paramId, float value) =>
-        UpmixParamCommand(paramId) is { } c && ControlTransferOut(c, 0, BitConverter.GetBytes(value));
+    /// <summary>Set one upmix param of <paramref name="profile"/> (wValue).
+    /// Everything travels as a float, including enable and the mode params.</summary>
+    public bool SetUpmixParam(int profile, ushort paramId, float value) =>
+        UpmixParamCommand(paramId) is { } c && ControlTransferOut(c, (ushort)profile, BitConverter.GetBytes(value));
 
-    /// <summary>Read one upmix param as a float (0x4D).</summary>
-    public float? GetUpmixParam(ushort paramId)
+    /// <summary>Both halves of one upmixer v2 profile (CONFIG 44 B + CONFIG_EXT
+    /// 36 B). Null on a failed read.</summary>
+    public UpmixProfile? GetUpmixProfile(int profile)
     {
-        var r = UpmixParamCommand(paramId) is { } c ? ControlTransferIn(c, 0, 4) : null;
-        return r != null && r.Length >= 4 ? BitConverter.ToSingle(r, 0) : (float?)null;
+        var b = ControlTransferIn(VC.FX.UPMIX_CONFIG, (ushort)profile, Upmix.BaseSize);
+        var e = ControlTransferIn(VC.FX.UPMIX_CONFIG_EXT, (ushort)profile, Upmix.ExtSize);
+        if (b == null || e == null) return null;
+        return UpmixProfile.Defaults.WithBase(b)?.WithExt(e);
     }
 
-    /// <summary>Read live upmixer telemetry (0x4E, 16 bytes). Poll at 5-20 Hz.</summary>
+    /// <summary>Write a whole profile. The extension goes first so a profile
+    /// being switched on already has its sources and routes when the base
+    /// packet's enable lands.</summary>
+    public bool SetUpmixProfile(int profile, UpmixProfile p) =>
+        ControlTransferOut(VC.FX.UPMIX_CONFIG_EXT, (ushort)profile, p.ExtBytes())
+        & ControlTransferOut(VC.FX.UPMIX_CONFIG, (ushort)profile, p.BaseBytes());
+
+    /// <summary>FX.UPMIX_ROUTE, wValue = profile &lt;&lt; 8 | generated channel.</summary>
+    public bool SetUpmixRoute(int profile, int gen, UpmixRoute route) =>
+        ControlTransferOut(VC.FX.UPMIX_ROUTE, (ushort)(profile << 8 | gen), route.ToBytes());
+
+    /// <summary>Live upmixer telemetry (32 bytes). Poll while the window is open.</summary>
     public UpmixStatus? GetUpmixStatus()
     {
         var r = ControlTransferIn(VC.FX.UPMIX_STATUS, 0, UpmixStatus.WireSize);

@@ -81,6 +81,14 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             case nameof(MainViewModel.AdatInputSelectable):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
+            // A PWM slot bars the options below 3 ms: re-read the table, whose
+            // effective values change with it.
+            case nameof(MainViewModel.AnySlotIsPwm):
+            // So does a decoding bitstream, which floors the options at 4 ms.
+            case nameof(MainViewModel.SpdifDecodeActive):
+                if (Vm is { } vm) _ = Task.Run(vm.RefreshOutputLatency);
+                DispatcherQueue.TryEnqueue(Refresh);
+                break;
         }
     }
 
@@ -321,17 +329,22 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
 
         // Each fetch delivers a fresh table; rebuild only when what it lists changed.
         bool listed = options.Any(o => o.Id == selected);
-        string layout = string.Join(",", options.Select(o => $"{o.Id}:{o.LatencyUs}")) + (listed ? "" : $"|-{selected}");
+        bool pwm = Vm.AnySlotIsPwm;
+        string layout = string.Join(",", options.Select(o => $"{o.Id}:{o.LatencyUs}:{o.NotPwm && pwm}")) + (listed ? "" : $"|-{selected}");
         if (layout != _latencyLayout)
         {
             _latencyLayout = layout;
             LatencyCombo.Items.Clear();
             foreach (var o in options)
             {
+                // The device refuses these while a slot runs PWM.
+                bool barred = o.NotPwm && pwm;
                 LatencyCombo.Items.Add(new ComboBoxItem
                 {
-                    Content = o.Id == OutputLatency.DefaultId ? $"{o.Label} (default)" : o.Label,
+                    Content = barred ? $"{o.Label} (unavailable with PWM)"
+                        : o.Id == OutputLatency.DefaultId ? $"{o.Label} (default)" : o.Label,
                     Tag = o.Id,
+                    IsEnabled = !barred || o.Id == selected,
                 });
             }
             // A stored option the table doesn't list still shows, as a dash.
@@ -352,7 +365,17 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
         {
             text += $" At the current sample rate the output buffer is smaller than this, so it runs as {OutputLatency.FormatMs(option.EffectiveUs)}.";
         }
-        return text + " Values less than 2ms have no effect upon USB Audio.";
+        text += " Values less than 2ms have no effect upon USB Audio.";
+        if (Vm.AnySlotIsPwm)
+        {
+            text += " Values below 3 ms are unavailable while any output slot is set to PWM.";
+            // A stored request from before the switch runs as the first allowed option.
+            if (Vm.OutputLatencyOptions.FirstOrDefault(o => o.Id == selected) is { NotPwm: true })
+                text += $" The selected value is kept but runs as {OutputLatency.FormatMs(Vm.OutputLatencyStatus.EffectiveUs)} until no slot is PWM.";
+        }
+        if (Vm.SpdifDecodeActive)
+            text += " While an AC-3 or DTS stream decodes, values below 4 ms run as 4 ms.";
+        return text;
     }
 
     private void OnLatencyChanged(object sender, SelectionChangedEventArgs e)

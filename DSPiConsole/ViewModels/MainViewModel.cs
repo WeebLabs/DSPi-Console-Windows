@@ -650,6 +650,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             FetchAll(newPlatform);
                             // Boot validates the stored pins and may have replaced some.
                             ReportPinSubstitutions();
+                            FetchBitstreamStatus();
                             FetchPresetInfo();
                             FetchInputSource();
                             FetchBandBypassCapability();
@@ -824,6 +825,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         //                          from the saved preset, baseline stays).
         //   • Unknown           → conservative default: keep baseline,
         //                          re-check dirty.
+        _device.SpdifFormatNotified += (_, n) => OnSpdifFormatNotified(n);
         _device.BulkInvalidated += (_, src) =>
         {
             if (!IsDeviceConnected) return;
@@ -1249,6 +1251,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (status == Usb.PinConfigResult.Success)
         {
             _outputPins[pinOutputId] = pin;
+            // A left pin that breaks the pair moves the right pin to its
+            // partner, whatever the slot type.
+            if (PwmSupported && pinOutputId < NumOutputSlots) FetchOutputPinR(pinOutputId);
             if (before != pin) RecordIoUndo(() => SetOutputPinValue(pinOutputId, before), c => { if (c.OutputPins is { } a && pinOutputId < a.Length) a[pinOutputId] = before; });
             CheckDirty();
         }
@@ -1612,7 +1617,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // AnySlotIsI2S is a computed property that depends on the
             // slot-type array; settings UI subscribers (Hardware pages)
             // watch it to decide whether BCK/MCK combos are editable.
-            _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AnySlotIsI2S)));
+            _dispatcher.TryEnqueue(() =>
+            {
+                OnPropertyChanged(nameof(AnySlotIsI2S));
+                OnPropertyChanged(nameof(AnySlotIsPwm));
+            });
             CheckDirty();
         }
         return status;
@@ -1684,7 +1693,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         for (int slot = 0; slot < slotCount; slot++)
         {
             var type = _outputSlotTypes[slot];
-            string prefix = type == OutputSlotType.I2S ? "I2S" : "SPDIF";
+            string prefix = type switch { OutputSlotType.I2S => "I2S", OutputSlotType.Pwm => "PWM", _ => "SPDIF" };
             int num = slot + 1;
 
             int leftId = 2 + slot * 2;   // ChannelId: Spdif1L=2, Spdif2L=4, etc.
@@ -1977,6 +1986,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             SeedLimiterFromBulk(bp);
             SeedAdatInputFromBulk(bp);
             SeedI2sClockFromBulk(bp);
+            SeedPwmFromBulk(bp);
+            SeedDecodeFromBulk(bp);
+            SeedSpatialFromBulk(bp);
             // The pin map: claims now, availability while a pin view watches.
             // Every bulk re-read lands here, so the shape follows the board.
             RefreshPinMap();
@@ -2143,6 +2155,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 status.ClipTimestamp = _clipTimestamp;
 
                 _dispatcher.TryEnqueue(() => Status = status);
+                CheckDecodeAgainstMeters(status);
             }
         }
         catch { }
@@ -3792,7 +3805,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             bool prev = _suppressDirtyCheck;
             _suppressDirtyCheck = true;
-            try { RevertLimiterTo(baseline.Limiter); }
+            try { RevertLimiterTo(baseline.Limiter); RevertDecodeTo(baseline.DecodeConfig); }
             finally { _suppressDirtyCheck = prev; }
         }
 
@@ -3927,6 +3940,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MckEnabled));
         OnPropertyChanged(nameof(MckMultiplier));
         OnPropertyChanged(nameof(AnySlotIsI2S));
+        OnPropertyChanged(nameof(AnySlotIsPwm));
         OnPropertyChanged(nameof(SpdifRxPin));
         OnPropertyChanged(nameof(SpdifRxEnabled));
         OnPropertyChanged(nameof(I2sInputEnabled));

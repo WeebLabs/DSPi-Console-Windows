@@ -28,6 +28,11 @@ public static class UpmixParam
     public const ushort SurroundLpf = 11;
     public const ushort Decorr = 12;
     public const ushort Presence = 13;
+    // v2 (wire V35): per profile, wValue = profile.
+    public const ushort SourceA = 14;
+    public const ushort SourceB = 15;
+    public const ushort ActiveCounts = 16;
+    public const ushort BackOffset = 17;
 }
 
 /// <summary>Stereo upmixer parameter ranges and defaults (spec section 4).
@@ -45,6 +50,8 @@ public static class UpmixLimits
     public const float SurLpfMinHz = 1000f, SurLpfMaxHz = 20000f, SurLpfDefaultHz = 7000f;
     public const float DecorrMinPct = 0f, DecorrMaxPct = 100f, DecorrDefaultPct = 90f;
     public const float PresenceMinDb = -12f, PresenceMaxDb = 12f, PresenceDefaultDb = 0f;
+    public const float BackOffsetMinMs = 0f, BackOffsetMaxMs = 10f, BackOffsetDefaultMs = 2f;
+    public const int TrimMinQ1 = -80, TrimMaxQ1 = 12;
 }
 
 /// <summary>
@@ -112,36 +119,6 @@ public sealed class UpmixConfig
             SurroundHpfHz = BitConverter.ToSingle(d, offset + 32),
             SurroundLpfHz = BitConverter.ToSingle(d, offset + 36),
             DecorrPct = BitConverter.ToSingle(d, offset + 40),
-        };
-    }
-}
-
-/// <summary>The 16-byte UpmixStatus telemetry packet (REQ_UPMIX_GET_STATUS 0x4E).
-/// Fixed-point wire fields are decoded to floats.</summary>
-public sealed class UpmixStatus
-{
-    public const int WireSize = 16;
-
-    public bool Active;
-    public byte ParkedReason;    // 0=active, 1=disabled, 2=input not stereo, 3=rate > 48 kHz
-    public float Correlation;    // [-1, +1]; zero in passive centre mode
-    public float Balance;        // 0 = centred, 1 = fully one-sided
-    public float CenterGain;     // [0, 1] live extraction gain
-    public float LsGain;         // [0, 1]
-    public float RsGain;         // [0, 1]
-
-    public static UpmixStatus? FromBytes(byte[] d)
-    {
-        if (d == null || d.Length < WireSize) return null;
-        return new UpmixStatus
-        {
-            Active = d[0] != 0,
-            ParkedReason = d[1],
-            Correlation = BitConverter.ToInt16(d, 2) / 16384f,
-            Balance = BitConverter.ToInt16(d, 4) / 16384f,
-            CenterGain = BitConverter.ToUInt16(d, 6) / 32767f,
-            LsGain = BitConverter.ToUInt16(d, 8) / 32767f,
-            RsGain = BitConverter.ToUInt16(d, 10) / 32767f,
         };
     }
 }

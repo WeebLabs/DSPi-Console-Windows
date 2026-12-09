@@ -31,6 +31,7 @@ public class OnboardingCoordinatorTests
         public bool SubharmSupported { get; set; } = true;
         public bool TubeSupported { get; set; } = true;
         public bool LimiterSupported { get; set; } = true;
+        public bool SpatialSupported { get; set; } = true;
     }
 
     private static readonly FirmwareVersion App = new(1, 1, 6, 4);

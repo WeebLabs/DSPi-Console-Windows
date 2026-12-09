@@ -459,7 +459,7 @@ public sealed partial class SettingsShell : UserControl
         // prefix below claims it.
         key is "io.i2s-rate" ? "hardware.master-clock"
         : key.StartsWith("io.mck") ? "hardware.master-clock"
-        : key.StartsWith("io.spdif") ? "hardware.spdif-input"
+        : key.StartsWith("io.spdif") || key.StartsWith("io.decode") ? "hardware.spdif-input"
         : key.StartsWith("io.adat") ? "hardware.adat"        // both directions share one page
         // Clock mode, clock pins, BCK, slave BCK, RX pins and channel count are
         // all one page now.

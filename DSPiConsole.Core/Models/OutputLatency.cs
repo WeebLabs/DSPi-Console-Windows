@@ -30,6 +30,10 @@ public static class OutputLatency
     /// active source.</summary>
     public const byte FlagAvailable = 0x80;
 
+    /// <summary>Refused by the device while any output slot is PWM (the options
+    /// below 3 ms).</summary>
+    public const byte FlagNotPwm = 0x02;
+
     /// <summary>Labels for the Control Surfaces OUTPUT_LATENCY enum (value =
     /// option ID − 1) when the device's table has not been read.</summary>
     public static readonly string[] FallbackLabels = { "0.67 ms", "1 ms", "2 ms", "3 ms", "4 ms", "6 ms", "8 ms" };
@@ -97,6 +101,9 @@ public readonly record struct OutputLatencyOption(
     ushort EffectiveUs)
 {
     public bool StreamOnly => (Flags & OutputLatency.FlagStreamOnly) != 0;
+
+    /// <summary>Refused by the device while any output slot is PWM.</summary>
+    public bool NotPwm => (Flags & OutputLatency.FlagNotPwm) != 0;
 
     /// <summary>False when the active source runs this option as a different one.</summary>
     public bool Available => (Flags & OutputLatency.FlagAvailable) != 0;

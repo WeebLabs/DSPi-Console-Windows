@@ -43,6 +43,7 @@ public interface IOnboardingDevice
     bool SubharmSupported { get; }
     bool TubeSupported { get; }
     bool LimiterSupported { get; }
+    bool SpatialSupported { get; }
 }
 
 /// <summary>
@@ -84,6 +85,7 @@ public static class OnboardingCatalogue
 
     private static readonly FirmwareVersion V3 = new(1, 1, 6, 3);
     private static readonly FirmwareVersion V4 = new(1, 1, 6, 4);
+    private static readonly FirmwareVersion V7 = new(1, 1, 7, 1);
 
     private static bool Always(IOnboardingDevice _) => true;
 
@@ -153,8 +155,13 @@ public static class OnboardingCatalogue
             "I2S brings audio in directly from an ADC or another digital source over a few wires, instead of over USB. The important choice is which side generates the clock; everything else follows from it.",
             d => d.I2sInputSupported),
         Jit("upmixer", "Stereo Upmixer",
-            "Derives centre and surround channels from an ordinary stereo recording, so a two-channel source can drive more speakers. Nothing is invented: the extra channels are pulled out of what the stereo pair already contains.",
-            d => d.Platform == "RP2350"),
+            "Splits a pair of channels into fronts, a centre and side and back ambience, so a two-channel source can drive more speakers. Nothing is invented: the extra channels are pulled out of what the pair already contains. Pick a layout to start, then click any speaker in the room to choose its outputs; the matrix is not involved.",
+            // Rewritten for upmixer v2 (layouts and the room replace templates
+            // and matrix rows), so people who saw the old card see this once.
+            d => d.Platform == "RP2350", V7),
+        Jit("spatializer", "Stereo Spatializer",
+            "Changes how wide the stereo image sounds. Width spreads or narrows it on speakers or headphones without touching the centre. Crosstalk cancellation is for a pair of speakers in front of you: it cancels each speaker's leak to the far ear so sound appears beyond them, in a narrow sweet spot.",
+            d => d.SpatialSupported, V7),
         Jit("crossfeed", "Headphone Crossfeed",
             "On headphones each ear hears only its own channel, which is not how speakers in a room work and is why some recordings feel oddly wide. Crossfeed blends a little of each channel into the other, with a short delay, to relax that effect."),
         Jit("loudness", "Loudness Compensation",

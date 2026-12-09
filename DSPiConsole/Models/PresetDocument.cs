@@ -40,6 +40,13 @@ public sealed class PresetDocument
     /// <summary>Null when the source device had no tube modeller (pre-V31).</summary>
     public PresetTubeBlock? Tube { get; set; }
 
+    /// <summary>Null when the source device had no spatializer (pre-V36).</summary>
+    public PresetSpatialBlock? Spatial { get; set; }
+
+    /// <summary>AC-3 / DTS decode settings; null before V37. They follow
+    /// output_config_mode on the device, so they apply with the hardware IO.</summary>
+    public PresetDecodeBlock? Decode { get; set; }
+
     public List<PresetChannelBlock> Channels { get; set; } = new();
     public List<PresetCrosspointBlock> Matrix { get; set; } = new();
 
@@ -171,22 +178,80 @@ public sealed class PresetTubeBlock
     public float TrimDb { get; set; } = TubeLimits.DefaultTrimDb;
 }
 
+/// <summary>One upmixer profile (the macOS Console's UpmixBlock). The block
+/// is profile 0; <see cref="AdditionalProfiles"/> holds the rest. The v2
+/// fields are additive: a file from a v1 device has no <see cref="Routes"/>
+/// and is migrated from its matrix on import.</summary>
 public sealed class PresetUpmixBlock
 {
     public bool Enabled { get; set; }
-    public int CenterMode { get; set; }
-    public int SurroundMode { get; set; }
-    public float StrengthPct { get; set; }
-    public float CenterWidthPct { get; set; }
-    public float ThresholdPct { get; set; }
-    public float AttackMs { get; set; }
-    public float ReleaseMs { get; set; }
-    public float DetectorHpfHz { get; set; }
-    public float SurroundDelayMs { get; set; }
-    public float SurroundHpfHz { get; set; }
-    public float SurroundLpfHz { get; set; }
-    public float DecorrPct { get; set; }
-    public float PresenceDb { get; set; }
+    public int CenterMode { get; set; } = (int)UpmixCenterMode.Adaptive;
+    public int SurroundMode { get; set; } = (int)UpmixSurroundMode.Adaptive;
+    public float StrengthPct { get; set; } = UpmixLimits.StrengthDefaultPct;
+    public float CenterWidthPct { get; set; } = UpmixLimits.WidthDefaultPct;
+    public float ThresholdPct { get; set; } = UpmixLimits.ThresholdDefaultPct;
+    public float AttackMs { get; set; } = UpmixLimits.AttackDefaultMs;
+    public float ReleaseMs { get; set; } = UpmixLimits.ReleaseDefaultMs;
+    public float DetectorHpfHz { get; set; } = UpmixLimits.DetHpfDefaultHz;
+    public float SurroundDelayMs { get; set; } = UpmixLimits.SurDelayDefaultMs;
+    public float SurroundHpfHz { get; set; } = UpmixLimits.SurHpfDefaultHz;
+    public float SurroundLpfHz { get; set; } = UpmixLimits.SurLpfDefaultHz;
+    public float DecorrPct { get; set; } = UpmixLimits.DecorrDefaultPct;
+    public float PresenceDb { get; set; } = UpmixLimits.PresenceDefaultDb;
+    public int? SourceA { get; set; }
+    public int? SourceB { get; set; }
+    public int? ActiveCounts { get; set; }
+    public float? BackOffsetMs { get; set; }
+    public List<PresetUpmixRouteBlock>? Routes { get; set; }
+    public List<PresetUpmixBlock>? AdditionalProfiles { get; set; }
+
+    public static PresetUpmixBlock From(UpmixProfile p) => new()
+    {
+        Enabled = p.Enabled, CenterMode = p.CenterMode, SurroundMode = p.SurroundMode,
+        StrengthPct = p.StrengthPct, CenterWidthPct = p.CenterWidthPct, ThresholdPct = p.ThresholdPct,
+        AttackMs = p.AttackMs, ReleaseMs = p.ReleaseMs, DetectorHpfHz = p.DetectorHpfHz,
+        SurroundDelayMs = p.SurroundDelayMs, SurroundHpfHz = p.SurroundHpfHz, SurroundLpfHz = p.SurroundLpfHz,
+        DecorrPct = p.DecorrPct, PresenceDb = p.PresenceDb,
+        SourceA = p.SrcA, SourceB = p.SrcB, ActiveCounts = p.ActiveCounts, BackOffsetMs = p.BackOffsetMs,
+        Routes = p.Routes.Select(PresetUpmixRouteBlock.From).ToList(),
+    };
+
+    /// <summary>Written by a v1 device, which routed through the matrix.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsV1 => Routes == null;
+
+    /// <summary>The profile this block describes. v1 fields left out keep
+    /// their defaults; routes left out come back empty (see <see cref="IsV1"/>).</summary>
+    public UpmixProfile ToProfile()
+    {
+        var routes = new UpmixRoute[Upmix.NumGen];
+        if (Routes != null)
+            for (int g = 0; g < Math.Min(Routes.Count, Upmix.NumGen); g++) routes[g] = Routes[g].ToRoute();
+        var d = UpmixProfile.Defaults;
+        return d with
+        {
+            Enabled = Enabled, CenterMode = CenterMode, SurroundMode = SurroundMode,
+            StrengthPct = StrengthPct, CenterWidthPct = CenterWidthPct, ThresholdPct = ThresholdPct,
+            AttackMs = AttackMs, ReleaseMs = ReleaseMs, DetectorHpfHz = DetectorHpfHz,
+            SurroundDelayMs = SurroundDelayMs, SurroundHpfHz = SurroundHpfHz, SurroundLpfHz = SurroundLpfHz,
+            DecorrPct = DecorrPct, PresenceDb = PresenceDb,
+            SrcA = SourceA is { } a ? Math.Clamp(a, 0, 7) : d.SrcA,
+            SrcB = SourceB is { } b ? Math.Clamp(b, 0, 7) : d.SrcB,
+            ActiveCounts = ActiveCounts is { } m ? (byte)(m & Upmix.CountsMask) : d.ActiveCounts,
+            BackOffsetMs = BackOffsetMs ?? d.BackOffsetMs,
+            Routes = routes,
+        };
+    }
+}
+
+public sealed class PresetUpmixRouteBlock
+{
+    public int OutputMask { get; set; }
+    public float TrimDb { get; set; }
+    public bool Invert { get; set; }
+
+    public static PresetUpmixRouteBlock From(UpmixRoute r) => new() { OutputMask = r.OutMask, TrimDb = r.TrimDb, Invert = r.Invert };
+    public UpmixRoute ToRoute() => new((ushort)OutputMask, UpmixRoute.Q1FromDb(TrimDb), Invert);
 }
 
 /// <summary>
@@ -304,6 +369,69 @@ public sealed class PresetCrosspointBlock
     public float GainDb { get; set; }
 }
 
+/// <summary>Stereo Spatializer (the macOS Console's SpatialBlock).</summary>
+public sealed class PresetSpatialBlock
+{
+    public bool Enabled { get; set; }
+    public int Mode { get; set; } = SpatialLimits.ModeWidth;
+    public int PairMask { get; set; } = SpatialLimits.DefaultPairs;
+    public float WidthPct { get; set; } = SpatialLimits.DefaultWidth;
+    public float BassWidthPct { get; set; } = SpatialLimits.DefaultBassWidth;
+    public float ShelfHz { get; set; } = SpatialLimits.DefaultShelf;
+    public float SpanDeg { get; set; } = SpatialLimits.DefaultSpan;
+    public float AttenDb { get; set; } = SpatialLimits.DefaultAtten;
+    public float MidPct { get; set; } = SpatialLimits.DefaultMid;
+    public float TrimDb { get; set; } = SpatialLimits.DefaultTrim;
+
+    public static PresetSpatialBlock From(SpatialConfig c) => new()
+    {
+        Enabled = c.Enabled, Mode = c.Mode, PairMask = c.PairMask,
+        WidthPct = c.WidthPct, BassWidthPct = c.BassWidthPct, ShelfHz = c.ShelfHz,
+        SpanDeg = c.SpanDeg, AttenDb = c.AttenDb, MidPct = c.MidPct, TrimDb = c.TrimDb,
+    };
+
+    /// <summary>Values out of range are clamped as the firmware clamps them;
+    /// an unknown mode loads as Width with the stage off.</summary>
+    public SpatialConfig ToConfig()
+    {
+        bool known = Mode is SpatialLimits.ModeWidth or SpatialLimits.ModeXtc;
+        return new SpatialConfig
+        {
+            Enabled = Enabled && known,
+            Mode = known ? Mode : SpatialLimits.ModeWidth,
+            PairMask = (byte)PairMask,
+            WidthPct = Math.Clamp(WidthPct, SpatialLimits.WidthMin, SpatialLimits.WidthMax),
+            BassWidthPct = Math.Clamp(BassWidthPct, SpatialLimits.WidthMin, SpatialLimits.WidthMax),
+            ShelfHz = Math.Clamp(ShelfHz, SpatialLimits.ShelfMin, SpatialLimits.ShelfMax),
+            SpanDeg = Math.Clamp(SpanDeg, SpatialLimits.SpanMin, SpatialLimits.SpanMax),
+            AttenDb = Math.Clamp(AttenDb, SpatialLimits.AttenMin, SpatialLimits.AttenMax),
+            MidPct = Math.Clamp(MidPct, SpatialLimits.MidMin, SpatialLimits.MidMax),
+            TrimDb = Math.Clamp(TrimDb, SpatialLimits.TrimMin, SpatialLimits.TrimMax),
+        };
+    }
+}
+
+/// <summary>AC-3 / DTS decode settings (the macOS Console's DecodeBlock).</summary>
+public sealed class PresetDecodeBlock
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>0 off, 1 full, 2 half (AC-3 only).</summary>
+    public int DrcMode { get; set; } = BitstreamDecode.DrcFull;
+    /// <summary>0 ignore, 1 apply.</summary>
+    public int DialnormMode { get; set; } = BitstreamDecode.DialnormApply;
+
+    public static PresetDecodeBlock From(DecodeConfig c) =>
+        new() { Enabled = c.Enabled, DrcMode = c.DrcMode, DialnormMode = c.DialnormMode };
+
+    /// <summary>Out-of-range values take the defaults, as the firmware does.</summary>
+    public DecodeConfig ToConfig() => DecodeConfig.Defaults with
+    {
+        Enabled = Enabled,
+        DrcMode = DrcMode is >= 0 and <= BitstreamDecode.DrcHalf ? (byte)DrcMode : BitstreamDecode.DrcFull,
+        DialnormMode = DialnormMode is >= 0 and <= BitstreamDecode.DialnormApply ? (byte)DialnormMode : BitstreamDecode.DialnormApply,
+    };
+}
+
 /// <summary>
 /// Physical IO: GPIO assignments, clocking, and the optical/serial input wiring.
 /// Kept in its own block because it describes a board, not a listening setup —
@@ -312,7 +440,13 @@ public sealed class PresetCrosspointBlock
 public sealed class PresetIoBlock
 {
     public byte[] OutputPins { get; set; } = new byte[5];
-    public byte[] OutputSlotTypes { get; set; } = new byte[4];  // 0=S/PDIF, 1=I2S
+    public byte[] OutputSlotTypes { get; set; } = new byte[4];  // 0=S/PDIF, 1=I2S, 2=PWM
+
+    /// <summary>PWM right pins and quality levels by slot (firmware 1.1.7);
+    /// stored for every slot type. Absent in older files: the import leaves
+    /// the board's alone.</summary>
+    public byte[]? OutputPinsR { get; set; }
+    public byte[]? PwmLevels { get; set; }
 
     public byte I2sBckPin { get; set; }
     public bool MckEnabled { get; set; }

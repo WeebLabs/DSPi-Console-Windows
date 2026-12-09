@@ -28,6 +28,10 @@ public class SystemStatus
     /// </summary>
     public uint ClipFlags { get; set; }
 
+    /// <summary>The input channels the device is processing (0 when the
+    /// reply is too short to carry it).</summary>
+    public int ActiveInputChannels { get; set; }
+
     /// <summary>
     /// App-side latched clip flags (OR'd from firmware flags over time)
     /// </summary>

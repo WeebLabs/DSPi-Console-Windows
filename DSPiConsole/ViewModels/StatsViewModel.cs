@@ -71,6 +71,8 @@ public sealed class StatsViewModel : IDisposable
     // ── Optional inputs and interfaces ──
     public bool InputSourceSupported { get; private set; }
     public SpdifRxStatus SpdifRx { get; private set; }
+    /// <summary>IEC 61937 bitstream view (AC-3 / DTS); null on firmware without it.</summary>
+    public Core.Models.SpdifBitstreamStatus? SpdifBitstream { get; private set; }
     public byte[]? SpdifChannelStatus { get; private set; }
     public byte SpdifActivePin { get; private set; }
     public (bool Enabled, bool Present, byte Volume, bool Muted)? LgSoundSync { get; private set; }
@@ -171,6 +173,8 @@ public sealed class StatsViewModel : IDisposable
                 int index = ext is >= 1 and <= 3 ? ext : 0;
                 if (_device.GetSpdifRxPin(index) is { } pin && pin != 0) activePin = pin;
             }
+            var bitstream = InputSourceSupported && _device.Implements(Usb.Protocol.VC.INPUT.SPDIF_RX_BITSTREAM_STATUS)
+                ? _device.GetBitstreamStatus() : null;
             var ring = ReadRingHealth();
             var lg = _device.GetLgSoundSyncStatus();
             var adat = _device.GetAdatStatus();
@@ -191,6 +195,7 @@ public sealed class StatsViewModel : IDisposable
                 }
                 RingHealth = ring;
                 SpdifRx = rx;
+                SpdifBitstream = bitstream;
                 SpdifChannelStatus = channelStatus;
                 SpdifActivePin = activePin;
                 LgSoundSync = lg;
@@ -232,7 +237,8 @@ public sealed class StatsViewModel : IDisposable
             WorstUsbPacketGapUs: usb?.WorstPacketGapUs ?? 0,
             OverBudgetSteps: pipeline?.OverBudgetSteps ?? 0,
             SpdifInputRateMilliHz: input?.SpdifRateMilliHz ?? 0,
-            VcxoTrimCentiPpm: input?.VcxoTrimCentiPpm ?? 0);
+            VcxoTrimCentiPpm: input?.VcxoTrimCentiPpm ?? 0,
+            PwmLateWrites: pipeline?.PwmLateWrites ?? 0);
     }
 
     private void PollBuffers()

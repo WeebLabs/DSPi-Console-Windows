@@ -146,7 +146,8 @@ public sealed record RingHealth(
     uint WorstUsbPacketGapUs,
     uint OverBudgetSteps,
     uint SpdifInputRateMilliHz,
-    int VcxoTrimCentiPpm)
+    int VcxoTrimCentiPpm,
+    uint PwmLateWrites = 0)
 {
     /// <summary>Index 28's "no write yet" value.</summary>
     public const uint NoFill = uint.MaxValue;

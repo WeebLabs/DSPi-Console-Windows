@@ -35,6 +35,9 @@ public partial class MainViewModel
     /// support: a refresh while the outputs restart (after a SET, or a source
     /// switch) can fail without the firmware lacking the setting, and must not
     /// hide it.</summary>
+    /// <summary>Re-read the latency table (a PWM slot changes what it allows).</summary>
+    public void RefreshOutputLatency() => FetchOutputLatency();
+
     private void FetchOutputLatency(bool probe = false)
     {
         var serial = _device.SelectedDeviceInfo?.Serial;
@@ -176,7 +179,7 @@ public partial class MainViewModel
     {
         InputSource.Usb => "Audio from the computer",
         InputSource.I2s => "External I2S device",
-        InputSource.Adat => $"Lightpipe on GPIO {AdatInputPin}",
+        InputSource.Adat => AdatInputPin == 0xFF ? "Lightpipe, no pin assigned" : $"Lightpipe on GPIO {AdatInputPin}",
         InputSource.Spdif => SpdifDetail(0),
         InputSource.Spdif2 => SpdifDetail(1),
         InputSource.Spdif3 => SpdifDetail(2),
@@ -336,6 +339,8 @@ public partial class MainViewModel
     /// run. The picker's per-serial names are kept. UI thread.</summary>
     private void ResetDeviceGlobals()
     {
+        _bitstreamStatus = SpdifBitstreamStatus.Idle;
+        _decodeConfig = DecodeConfig.Defaults;
         OutputLatencySupported = false;
         OutputLatencyOptions = Array.Empty<OutputLatencyOption>();
         InputSourceNamesSupported = false;

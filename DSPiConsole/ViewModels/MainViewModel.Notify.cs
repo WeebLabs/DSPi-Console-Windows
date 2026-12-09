@@ -67,10 +67,14 @@ public partial class MainViewModel
         { Task.Run(FetchCrossfeed); return; }
         // The tail sections are matched from the last one down: each range is
         // open-ended, so an earlier one would swallow every later section.
-        // The spatializer and AC-3 / DTS decode have no view yet (P7 of the
-        // 1.1.7 port); profile 0's upmixer extension lives in upmix2.
-        if (off >= BulkParamsParser.OffsetSpatial)
+        // Profile 0's upmixer extension lives in upmix2.
+        if (off >= BulkParamsParser.OffsetDecode)
+        {
+            if (n.Payload is [var raw, ..]) ApplyNotifiedDecodeParam(off, raw);
             return;
+        }
+        if (off >= BulkParamsParser.OffsetSpatial)
+        { Task.Run(FetchSpatial); return; }
         if (off >= BulkParamsParser.OffsetUpmix2)
         { Task.Run(FetchUpmix); return; }
         if (off >= BulkParamsParser.OffsetLimiter)
@@ -93,6 +97,17 @@ public partial class MainViewModel
         // I2S output-config block (BCK/MCK/clock-pin/slave-BCK).
         if (off >= BulkParamsParser.OffsetI2S && off < BulkParamsParser.OffsetLeveller)
         {
+            // The slot types lead the block; the device reverts a PWM type it
+            // can no longer run.
+            // The payload is the type the slot will run: a GET straight after
+            // returns the live type until the main loop applies it (after the
+            // DAC mute hold), so take the payload rather than re-reading.
+            if (off < BulkParamsParser.OffsetI2S + 4)
+            {
+                ApplyNotifiedSlotTypes(off - BulkParamsParser.OffsetI2S, n.Payload);
+                RefetchOutputSlots(readTypes: false);
+                return;
+            }
             Task.Run(() =>
             {
                 FetchI2SBckPin(); FetchMckEnable(); FetchMckPin(); FetchMckMultiplier();
@@ -101,12 +116,12 @@ public partial class MainViewModel
             return;
         }
 
-        // Output GPIO pins (pins section): re-read the changed pin. The PWM
-        // right pins and levels after them have no view yet (P7).
+        // Output slot pins: data (left) pins, PWM right pins, PWM levels. A
+        // left-pin SET may move the right pin to its partner, so any of them
+        // re-reads every slot.
         if (off > BulkParamsParser.OffsetPinConfig && off < BulkParamsParser.OffsetEq)
         {
-            int idx = off - (BulkParamsParser.OffsetPinConfig + 1);
-            if (idx is >= 0 and < BulkParamsParser.WireMaxPinOutputs) { int i = idx; Task.Run(() => FetchOutputPin(i)); }
+            RefetchOutputSlots();
             return;
         }
 

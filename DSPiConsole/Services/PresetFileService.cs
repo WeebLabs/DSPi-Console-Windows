@@ -143,23 +143,9 @@ public static class PresetFileService
 
         if (vm.UpmixSupported)
         {
-            doc.Upmix = new PresetUpmixBlock
-            {
-                Enabled = vm.UpmixEnabled,
-                CenterMode = vm.UpmixCenterMode,
-                SurroundMode = vm.UpmixSurroundMode,
-                StrengthPct = vm.UpmixStrengthPct,
-                CenterWidthPct = vm.UpmixCenterWidthPct,
-                ThresholdPct = vm.UpmixThresholdPct,
-                AttackMs = vm.UpmixAttackMs,
-                ReleaseMs = vm.UpmixReleaseMs,
-                DetectorHpfHz = vm.UpmixDetectorHpfHz,
-                SurroundDelayMs = vm.UpmixSurroundDelayMs,
-                SurroundHpfHz = vm.UpmixSurroundHpfHz,
-                SurroundLpfHz = vm.UpmixSurroundLpfHz,
-                DecorrPct = vm.UpmixDecorrPct,
-                PresenceDb = vm.UpmixPresenceDb,
-            };
+            var block = PresetUpmixBlock.From(vm.UpmixProfiles[0]);
+            block.AdditionalProfiles = vm.UpmixProfiles.Skip(1).Select(PresetUpmixBlock.From).ToList();
+            doc.Upmix = block;
         }
 
         if (vm.SubharmSupported)
@@ -179,6 +165,11 @@ public static class PresetFileService
                 LinkPairs = vm.SubharmLinkPairs,
             };
         }
+
+        if (vm.DecodeConfigSupported)
+            doc.Decode = PresetDecodeBlock.From(vm.DecodeConfig);
+        if (vm.SpatialSupported)
+            doc.Spatial = PresetSpatialBlock.From(vm.Spatial);
 
         if (vm.TubeSupported)
         {
@@ -282,6 +273,11 @@ public static class PresetFileService
                 io.OutputPins[pinOutput.Id] = vm.GetOutputPinValue(pinOutput.Id);
         for (int s = 0; s < io.OutputSlotTypes.Length; s++)
             io.OutputSlotTypes[s] = (byte)vm.GetOutputSlotType(s);
+        if (vm.PwmSupported)
+        {
+            io.OutputPinsR = Enumerable.Range(0, vm.NumOutputSlots).Select(vm.GetOutputPinR).ToArray();
+            io.PwmLevels = Enumerable.Range(0, vm.NumOutputSlots).Select(vm.GetPwmLevel).ToArray();
+        }
 
         io.I2sBckPin = vm.I2SBckPin;
         io.MckEnabled = vm.MckEnabled;
@@ -450,6 +446,7 @@ public static class PresetFileService
         {
             await ApplyIoAsync(vm, doc, report);
             ApplyLimiters(vm, byId, report);
+            await ApplyDecodeAsync(vm, doc, report);
             Tick();
         }
 
@@ -846,25 +843,37 @@ public static class PresetFileService
             }
         }
 
+        // Stereo Spatializer
+        if (doc.Spatial is { } sp)
+        {
+            if (vm.SpatialSupported) vm.ApplySpatialConfig(sp.ToConfig());
+            else report.Skipped.Add("Stereo spatializer (not supported by this firmware)");
+        }
+
         // Stereo upmixer
         if (doc.Upmix is { } um)
         {
             if (vm.UpmixSupported)
             {
-                vm.UpmixCenterMode = um.CenterMode;
-                vm.UpmixSurroundMode = um.SurroundMode;
-                vm.UpmixStrengthPct = um.StrengthPct;
-                vm.UpmixCenterWidthPct = um.CenterWidthPct;
-                vm.UpmixThresholdPct = um.ThresholdPct;
-                vm.UpmixAttackMs = um.AttackMs;
-                vm.UpmixReleaseMs = um.ReleaseMs;
-                vm.UpmixDetectorHpfHz = um.DetectorHpfHz;
-                vm.UpmixSurroundDelayMs = um.SurroundDelayMs;
-                vm.UpmixSurroundHpfHz = um.SurroundHpfHz;
-                vm.UpmixSurroundLpfHz = um.SurroundLpfHz;
-                vm.UpmixDecorrPct = um.DecorrPct;
-                vm.UpmixPresenceDb = um.PresenceDb;
-                vm.UpmixEnabled = um.Enabled;
+                var p0 = um.ToProfile();
+                if (um.IsV1)
+                {
+                    // A v1 device routed through matrix rows 0-4; derive the
+                    // routes from the document's matrix as the firmware does
+                    // for an old preset slot (v2 spec 8.1). Outputs the
+                    // document has switched off take no route.
+                    var disabledOutputs = doc.Channels
+                        .Where(c => c.IsOutput && !c.Enabled && c.OutputIndex is not null)
+                        .Select(c => c.OutputIndex!.Value).ToHashSet();
+                    p0 = p0 with
+                    {
+                        Routes = UpmixProfile.MigratedRoutes(doc.Matrix.Select(c =>
+                            new UpmixProfile.MigrationCrosspoint(c.Input, c.Output, c.Enabled, c.GainDb, c.Invert)),
+                            vm.NumOutputChannels, o => !disabledOutputs.Contains(o)),
+                    };
+                }
+                vm.ApplyUpmixProfile(p0, 0);
+                vm.ApplyUpmixProfile(um.AdditionalProfiles?.FirstOrDefault()?.ToProfile() ?? UpmixProfile.Defaults, 1);
             }
             else
             {
@@ -884,6 +893,23 @@ public static class PresetFileService
             report.Skipped.Add("Master volume (device is in independent master-volume mode)");
 
         vm.UserVolumeDb = doc.Global.UserVolumeDb;
+    }
+
+    /// <summary>AC-3 / DTS decode settings. Like the limiters they follow
+    /// output_config_mode, so they apply with the hardware IO.</summary>
+    private static async Task ApplyDecodeAsync(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
+    {
+        if (doc.Decode is not { } block) return;
+        if (!vm.DecodeConfigSupported)
+        {
+            report.Skipped.Add("AC-3 / DTS decode settings (not supported by this firmware)");
+            return;
+        }
+        var config = block.ToConfig();
+        if (config == vm.DecodeConfig) return;
+        // The import runs on the UI thread (it awaits each step), which the
+        // setter's property notifications need.
+        await vm.SetDecodeConfigAsync(config);
     }
 
     private static async Task ApplyIoAsync(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
@@ -950,6 +976,14 @@ public static class PresetFileService
         // Only the pin outputs this board actually has.
         target.OutputPins = Enumerable.Range(0, slots)
             .Select(s => s < io.OutputPins.Length ? io.OutputPins[s] : current.OutputPins![s]).ToArray();
+
+        if (current.OutputPinsR is { } curR && io.OutputPinsR is { } pinsR)
+            target.OutputPinsR = Enumerable.Range(0, slots).Select(s => s < pinsR.Length ? pinsR[s] : curR[s]).ToArray();
+        if (current.PwmLevels is { } curLevels && io.PwmLevels is { } levels)
+            target.PwmLevels = Enumerable.Range(0, slots)
+                .Select(s => s < levels.Length ? Math.Min(levels[s], MainViewModel.PwmLevelHigh) : curLevels[s]).ToArray();
+        if (current.OutputPinsR == null && io.OutputSlotTypes.Take(slots).Any(t => t == (byte)OutputSlotType.Pwm))
+            rejections.Add("PWM outputs (not supported by this firmware)");
 
         target.BckPins = vm.I2sClockPinModeSupported
             ? new[] { io.I2sBckPin, io.I2sBckPinSlave }

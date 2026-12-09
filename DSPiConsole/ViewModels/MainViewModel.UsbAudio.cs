@@ -63,7 +63,8 @@ public partial class MainViewModel
                 InputSource.Usb => UsbInputChannelCount,
                 InputSource.I2s => I2sInputChannels,
                 InputSource.Adat => 8,
-                _ => 2   // SPDIF / SPDIF2 / SPDIF3 are stereo
+                // S/PDIF is stereo, or six while an AC-3 / DTS stream decodes.
+                _ => _bitstreamStatus.IsDecoding ? BitstreamDecode.DecodedInputChannels : 2
             };
             return Math.Clamp(n, 2, max);
         }

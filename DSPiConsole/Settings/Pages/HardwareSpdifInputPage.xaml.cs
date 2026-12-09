@@ -65,6 +65,8 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
             Vm.PropertyChanged += OnVmPropertyChanged;
             if (!_watchingPins) { _watchingPins = true; Vm.WatchPins(); }
             Refresh();
+            var vm = Vm;
+            if (vm.DecodeConfigSupported) _ = Task.Run(vm.FetchBitstreamStatus);
         }
     }
 
@@ -94,6 +96,11 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         {
             DispatcherQueue.TryEnqueue(Refresh);
         }
+        else if (e.PropertyName is nameof(MainViewModel.DecodeConfig) or nameof(MainViewModel.BitstreamStatus)
+                 or nameof(MainViewModel.ActiveInputSource))
+        {
+            DispatcherQueue.TryEnqueue(RefreshDecode);
+        }
     }
 
     /// <summary>Where a pin the Overview linked here is set — the picker for the
@@ -112,9 +119,82 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         return false;
     }
 
+    // ── AC-3 / DTS decoding ──────────────────────────────────────────
+
+    private void RefreshDecode()
+    {
+        if (Vm == null) return;
+        bool supported = Vm.DecodeConfigSupported;
+        DecodeSection.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        if (!supported) return;
+
+        bool capable = Vm.BitstreamDecodeCapable;
+        var status = Vm.BitstreamStatus;
+        var config = Vm.DecodeConfig;
+
+        StreamBadge.Text = status.Badge;
+        StreamDot.Fill = new SolidColorBrush(status.IsDecoding ? Color.FromArgb(255, 52, 199, 89)
+            : status.Muted ? Color.FromArgb(255, 255, 149, 0) : Color.FromArgb(255, 142, 142, 147));
+        StreamCard.Description = StreamDetail(status, config, capable);
+
+        DecodeEnableCard.Visibility = DrcCard.Visibility = DialnormCard.Visibility =
+            capable ? Visibility.Visible : Visibility.Collapsed;
+        _suppress = true;
+        try
+        {
+            DecodeToggle.IsOn = config.Enabled;
+            SelectByTag(DrcCombo, config.DrcMode);
+            SelectByTag(DialnormCombo, config.DialnormMode);
+        }
+        finally { _suppress = false; }
+        DrcCard.IsEnabled = DialnormCard.IsEnabled = config.Enabled;
+
+        DecodeFooter.Text = capable
+            ? "Decoding adds a delay inherent to each format: 32 ms for AC-3 and 16 ms for DTS. Output latency below 4 ms runs as 4 ms while decoding."
+            : "This device detects AC-3 and DTS on the S/PDIF input and mutes them so they never play as noise. Decoding needs an RP2350 device.";
+    }
+
+    /// <summary>What is decoding, or why it is silent.</summary>
+    private string StreamDetail(SpdifBitstreamStatus status, DecodeConfig config, bool capable)
+    {
+        if (status.IsDecoding)
+        {
+            var text = $"Decoding {status.CodecName}";
+            if (status.Layout is { } layout) text += $" {layout}";
+            text += " into inputs 1-6.";
+            if (config.DialnormMode == BitstreamDecode.DialnormApply && status.DialnormDb > 0)
+                text += $" Dialogue normalisation: -{status.DialnormDb} dB.";
+            return text;
+        }
+        if (status.MuteReason(config.Enabled, capable) is { } reason) return reason;
+        if (Vm is { SpdifRxEnabled: false }) return "The S/PDIF input is switched off.";
+        return "No encoded stream on the S/PDIF input.";
+    }
+
+    private static void SelectByTag(ComboBox combo, byte value) =>
+        combo.SelectedItem = combo.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(i => i.Tag is string t && byte.TryParse(t, out var b) && b == value);
+
+    private async void OnDecodeToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        await Vm.SetDecodeConfigAsync(Vm.DecodeConfig with { Enabled = DecodeToggle.IsOn });
+        RefreshDecode();
+    }
+
+    private async void OnDecodeOptionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || Vm == null) return;
+        if (sender is not ComboBox { SelectedItem: ComboBoxItem { Tag: string tag } } combo || !byte.TryParse(tag, out var v)) return;
+        var c = Vm.DecodeConfig;
+        c = combo == DrcCombo ? c with { DrcMode = v } : c with { DialnormMode = v };
+        await Vm.SetDecodeConfigAsync(c);
+    }
+
     protected override void Refresh()
     {
         if (Vm == null) return;
+        RefreshDecode();
 
         bool multi = Vm.MultiSpdifSupported;
         int count = multi ? Vm.SpdifEnabledCount : 1;

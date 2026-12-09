@@ -69,6 +69,41 @@
                           Toggled="OnLgSoundSyncToggled"/>
         </controls:SettingsCard>
 
+        <!-- AC-3 / DTS decoding (firmware 1.1.7). The settings follow
+             output_config_mode like the output limiter. RP2040 only detects
+             and mutes, so it shows the stream row alone. -->
+        <StackPanel x:Name="DecodeSection" Spacing="4" Visibility="Collapsed">
+            <TextBlock Text="AC-3 / DTS Decoding" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,16,0,4"/>
+            <controls:SettingsCard x:Name="StreamCard" Header="Stream">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Ellipse x:Name="StreamDot" Width="8" Height="8" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="StreamBadge" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="DecodeEnableCard" Header="Decode AC-3 and DTS"
+                                   Description="Decodes AC-3 and DTS to six channels: L, R, C, LFE, Ls, Rs. When off, these streams are muted.">
+                <ToggleSwitch x:Name="DecodeToggle" Toggled="OnDecodeToggled"/>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="DrcCard" Header="Dynamic Range Control"
+                                   Description="AC-3 only. Applies the stream's built-in compression. Off keeps full dynamic range.">
+                <ComboBox x:Name="DrcCombo" MinWidth="100" SelectionChanged="OnDecodeOptionChanged">
+                    <ComboBoxItem Content="Off" Tag="0"/>
+                    <ComboBoxItem Content="Half" Tag="2"/>
+                    <ComboBoxItem Content="Full" Tag="1"/>
+                </ComboBox>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="DialnormCard" Header="Dialogue Normalisation"
+                                   Description="Apply levels dialogue across programmes, like an AV receiver. Ignore plays the stream as coded.">
+                <ComboBox x:Name="DialnormCombo" MinWidth="100" SelectionChanged="OnDecodeOptionChanged">
+                    <ComboBoxItem Content="Ignore" Tag="0"/>
+                    <ComboBoxItem Content="Apply" Tag="1"/>
+                </ComboBox>
+            </controls:SettingsCard>
+            <TextBlock x:Name="DecodeFooter" FontSize="12" TextWrapping="Wrap" Margin="1,2,0,0"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
+
         <StackPanel Orientation="Horizontal" Spacing="6">
             <TextBlock x:Name="StatusText"
                        FontSize="11"

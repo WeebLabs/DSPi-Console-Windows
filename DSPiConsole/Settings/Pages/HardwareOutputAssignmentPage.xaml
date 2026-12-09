@@ -51,6 +51,14 @@
             </Grid.ColumnDefinitions>
         </Grid>
 
+        <!-- Shown only while a slot is PWM. After the macOS Console. -->
+        <TextBlock x:Name="PwmNote"
+                   Visibility="Collapsed"
+                   FontSize="12"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   TextWrapping="Wrap"
+                   Text="A PWM output uses two GPIO pins that sit next to each other, one for each channel. The pin menu lists them as left / right, so &quot;GPIO 8/9&quot; puts the left channel on GPIO 8 and the right channel on GPIO 9. PWM needs an output latency of 3 ms or more. Low quality suits subwoofers. Medium and High give lower noise and distortion and use more CPU."/>
+
         <!-- Inline status text. Visible only while a status is current. -->
         <StackPanel Orientation="Horizontal" Spacing="6">
             <TextBlock x:Name="StatusText"
