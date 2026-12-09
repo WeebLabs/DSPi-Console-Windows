@@ -17,10 +17,10 @@ public static class DeviceNameText
     public const int FieldLength = 32;
     public const int MaxLength = FieldLength - 1;
 
-    /// <summary>Source IDs that can carry a name today (InputSource 0..6). The
+    /// <summary>Source IDs that can carry a name today (InputSource 0..7). The
     /// firmware's table has 8 slots so a future source fits.</summary>
     public const int SourceSlots = 8;
-    public const int MaxSourceId = 6;
+    public const int MaxSourceId = 7;   // 7 is Bluetooth, radio builds only
 
     /// <summary>What a name field keeps as you type: printable ASCII, at most
     /// 31 characters, nothing else changed.</summary>

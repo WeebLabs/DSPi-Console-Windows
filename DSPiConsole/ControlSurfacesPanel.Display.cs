@@ -210,6 +210,7 @@ public sealed partial class ControlSurfacesPanel
                     "Value Alignment", "Horizontal placement of the current page's value.",
                     cfg.ValueAlign, (c, a) => c.ValueAlign = a));
             }
+            if (_vm.CsDisplayScrollSupported) appearance.Children.Add(BuildDisplayScrollRow(cfg));
 
             // Side by side rather than stacked: each section is a handful of
             // narrow rows, and one atop the other left the card tall and empty
@@ -628,6 +629,30 @@ public sealed partial class ControlSurfacesPanel
         return DisplayRow(label, combo);
     }
 
+    /// <summary>Text Scroll Speed (caps v24, config byte 10): how long each column
+    /// of a too-long track name holds. A value another host set off the list
+    /// still shows as itself.</summary>
+    private FrameworkElement BuildDisplayScrollRow(CsDisplayCfg cfg)
+    {
+        var combo = new ComboBox { MinWidth = 220 };
+        var choices = CsDisplayCfg.ScrollStepChoices.ToList();
+        if (!choices.Contains(cfg.ScrollStep)) { choices.Add(cfg.ScrollStep); choices.Sort(); }
+        foreach (byte step in choices)
+            combo.Items.Add(new ComboBoxItem { Content = CsDisplayCfg.ScrollStepLabel(step), Tag = step });
+        combo.SelectedIndex = choices.IndexOf(cfg.ScrollStep);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (_building) return;
+            if (combo.SelectedItem is not ComboBoxItem it || it.Tag is not byte step) return;
+            var next = _vm.CsDisplayCfg.Clone();
+            next.ScrollStep = step;
+            _ = ApplyDisplayCfgAsync(next);
+        };
+        ToolTipService.SetToolTip(combo,
+            "How long each character holds when a track name is too long for its line.");
+        return DisplayRow("Text Scroll Speed", combo);
+    }
+
     // ── Dashboard pages ──────────────────────────────────────────────────────
 
     private IEnumerable<int> ActiveDisplayPages()
@@ -643,20 +668,10 @@ public sealed partial class ControlSurfacesPanel
         return -1;
     }
 
-    /// <summary>Nouns a page can show: anything the platform has, minus the three
-    /// display nouns themselves, which the firmware rejects as page nouns (a page
-    /// showing which page is shown says nothing). The macro noun stays — its live
-    /// read is the running macro, worth a page on a panel that fires them.</summary>
-    private IEnumerable<(int noun, CsNounDesc nd)> DisplayPageNouns()
-    {
-        for (int n = 0; n < _vm.CsNounDescs.Count; n++)
-        {
-            if (n is (int)CsNoun.DisplayPage or (int)CsNoun.DisplayEdit or (int)CsNoun.PageValue) continue;
-            var nd = _vm.CsNounDescs[n];
-            if (nd == null || !nd.IsAvailable) continue;
-            yield return (n, nd);
-        }
-    }
+    /// <summary>Nouns a page can show: display-only text included (caps v24),
+    /// trigger-only nouns and the three display nouns excluded. See
+    /// <see cref="CsNounInfo.DisplayPageNouns"/>.</summary>
+    private List<int> DisplayPageNouns() => CsNounInfo.DisplayPageNouns(_vm.CsNounDescs);
 
     private string DisplayPageMenuLabel(int index)
     {
@@ -765,9 +780,13 @@ public sealed partial class ControlSurfacesPanel
     /// "Frequency" to "Freq" to share the line with the channel and band.</summary>
     private FrameworkElement BuildDisplayPageNounMenu(int index, CsDisplayPage page)
     {
-        var button = NounMenuButton(DisplayPageNouns().Select(n => n.noun), CsType.None, page.Noun,
+        var button = NounMenuButton(DisplayPageNouns(), CsType.None, page.Noun,
             noun => SetDisplayPageNoun(index, noun), minWidth: 170,
-            label: noun => CsNounInfo.Name(noun).Replace("Frequency", "Freq"));
+            label: CsNounInfo.DisplayPageNounLabel);
+        // A stored page may hold a noun the list no longer offers (a trigger-only
+        // one, refused since caps v24): it still reads by name, so it can be seen
+        // and replaced.
+        button.Content = CsNounInfo.DisplayPageNounLabel(page.Noun);
         button.FontSize = 12;
         button.IsEnabled = !DisplayApplying && _vm.IsDeviceConnected;
         ToolTipService.SetToolTip(button, "What this page shows.");
@@ -918,7 +937,7 @@ public sealed partial class ControlSurfacesPanel
             if (slot < 0) return;
             var page = new CsDisplayPage
             {
-                Noun = (byte)(DisplayPageNouns().Select(p => p.noun).FirstOrDefault()),
+                Noun = (byte)DisplayPageNouns().FirstOrDefault(),
                 Flags = CsDisplayPageFlags.Active,
             };
             _ = ApplyDisplayPageAsync(slot, page);
@@ -944,15 +963,12 @@ public sealed partial class ControlSurfacesPanel
         return panel;
     }
 
-    /// <summary>Whether a page may carry a level bar (caps v13). The bar plots the
-    /// value inside the noun's own range, so it needs one: the firmware refuses the
-    /// flag on every switch and mode, and on any continuous noun with no span.</summary>
-    private bool DisplayPageBarAllowed(byte noun)
-    {
-        if (!_vm.CsDisplayBarSupported) return false;
-        var nd = _vm.CsNounDescFor(noun);
-        return nd != null && nd.Kind == CsKind.Continuous && nd.Max > nd.Min;
-    }
+    /// <summary>Whether a page may carry a level bar (caps v13). The bar plots a
+    /// value inside its noun's own range, so it needs one: the firmware refuses the
+    /// flag on every switch, mode and text page but Now Playing (which plots the
+    /// track progress), and on any continuous noun with no span.</summary>
+    private bool DisplayPageBarAllowed(byte noun) =>
+        CsNounInfo.BarAllowed(noun, _vm.CsNounDescs, _vm.CsDisplayBarSupported);
 
     /// <summary>Where the bar ends up, which is worth saying: on a two-row
     /// character panel it costs the value its own row, and the name shortens to

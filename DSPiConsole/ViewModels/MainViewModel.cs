@@ -2038,7 +2038,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (bulkInputSource is { } src &&
                 src is InputSource.Usb or InputSource.Spdif or InputSource.I2s
                     or InputSource.Adat or InputSource.Spdif2 or InputSource.Spdif3
-                    or InputSource.Spdif4)
+                    or InputSource.Spdif4 or InputSource.Bluetooth)
             {
                 // A source notification since the read started is newer than
                 // the read's value (a preset load's switch can land mid-read):
@@ -3456,7 +3456,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _requestedInputSource = source;
         return Task.Run(() =>
         {
-            _device.SetInputSource(source);
+            if (source == InputSource.Bluetooth) SetBluetoothSource();
+            else _device.SetInputSource(source);
             // Do NOT preemptively assign ActiveInputSource here — let the
             // firmware's InputSourceNotified callback drive that update once
             // the apply lands. The notify path refetches user_volume so the

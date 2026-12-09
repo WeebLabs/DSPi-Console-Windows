@@ -13,7 +13,10 @@ namespace DSPiConsole.Core.Models;
 // alignment, v12 a per-LED brightness ceiling, v13 display level bars; v14-v16
 // the subharmonic synthesizer nouns, v17/v18 aux outputs (named here, configured
 // in a later release), v19 the tube nouns and v20 the output limiter nouns with
-// the MS_LOG unit. All wire structs are packed, little-endian.
+// the MS_LOG unit; v21/v22 Save Preset and Target Latency, v23 the Bluetooth
+// transport triggers and v24 the Bluetooth now-playing items (text nouns shown
+// by display pages only) and the display's text scroll speed. All wire structs
+// are packed, little-endian.
 //
 // The whole editor is CAPS-DRIVEN: the firmware serves a capabilities header, a
 // per-type action/pin table, and a per-noun descriptor table over 0x86; the host
@@ -53,7 +56,7 @@ public enum CsAuxExtras : byte
     Linear = 0x04,
 }
 
-/// <summary>DSP parameter a control drives or reflects (firmware CsNoun, 0..80).
+/// <summary>DSP parameter a control drives or reflects (firmware CsNoun, 0..93).
 /// The picker reads which nouns are available (and their ranges/units/targets)
 /// live from caps — this enum is for the few places that special-case a noun.</summary>
 public enum CsNoun : byte
@@ -108,7 +111,19 @@ public enum CsNoun : byte
     // caps v22: the output latency option, an enum whose value is the option
     // ID minus 1. Reads back the requested option, not the effective one, and
     // applies on the main loop (CS_NDF_DEFERRED).
-    OutputLatency = 80
+    OutputLatency = 80,
+    // caps v23: Bluetooth transport triggers through RADIO.BT_REMOTE. Radio
+    // builds only; elsewhere their action masks read 0.
+    BtPlay = 81, BtPause = 82, BtStop = 83, BtNext = 84, BtPrev = 85, BtPlayPause = 86,
+    // caps v24: what the phone is playing. The text nouns (CsKind.Text) have no
+    // value and are display pages only (CsLimits.NdfDisplay); radio builds only.
+    BtTitle = 87,       // text
+    BtArtist = 88,      // text
+    BtAlbum = 89,       // text
+    BtPlaying = 90,     // bool, read-only
+    BtProgress = 91,    // continuous percent 0..100, read-only
+    BtNowPlaying = 92,  // text, two lines; its bar plots BtProgress
+    BtTrack = 93        // text, two lines
 }
 
 /// <summary>Verb a control performs (firmware CsAction). Value = bit position;
@@ -150,7 +165,12 @@ public enum CsFlags : byte
 }
 
 /// <summary>Noun value shape (firmware CS_KIND_*).</summary>
-public enum CsKind : byte { Continuous = 0, Bool = 1, Enum = 2 }
+public enum CsKind : byte
+{
+    Continuous = 0, Bool = 1, Enum = 2,
+    /// <summary>caps v24: text with no value, display pages only.</summary>
+    Text = 3
+}
 
 /// <summary>Noun unit; fixes the wire encoding of value/range/step and the
 /// stepping law (firmware CS_UNIT_*). <c>Ms</c> is a caps-v4 addition (8.8
@@ -277,6 +297,12 @@ public static class CsLimits
     public const byte MacroIdle = 0xFF;     // CsExtStatusPacket.MacroRunning when nothing runs
     public const ushort MacroFireCancel = 0xFFFF; // 0x25 wValue cancelling the running macro
     public const byte NdfDeferred = 0x01;   // CsNounDesc.dflags
+    /// <summary>caps v24: a display page may show the noun although its action
+    /// mask is 0 (the Bluetooth now-playing text).</summary>
+    public const byte NdfDisplay = 0x02;
+    /// <summary>Scroll time per column of a text page while
+    /// <see cref="CsDisplayCfg.ScrollStep"/> is 0 (caps v24).</summary>
+    public const int DisplayScrollDefaultMs = 350;
     /// <summary>Highest per-LED brightness ceiling (caps v12). The field is a
     /// percentage of full duty; 0 means unset, which is also full.</summary>
     public const byte LedBrightMax = 100;
@@ -371,7 +397,7 @@ public static class CsWire
     };
 }
 
-/// <summary>Client-side display metadata for the 81 nouns (the wire format
+/// <summary>Client-side display metadata for the 94 nouns (the wire format
 /// carries no strings). Kept minimal — the picker still reads availability,
 /// ranges, units and targets from caps.</summary>
 public static class CsNounInfo
@@ -415,7 +441,12 @@ public static class CsNounInfo
         "Output Limiter", "Limiter Threshold", "Limiter Release", "Limiter Link Group",
         "Limiter Gain Reduction",
         // caps v21 / v22 (the macOS Console's names)
-        "Save Preset", "Target Latency"
+        "Save Preset", "Target Latency",
+        // caps v23 / v24 (the macOS Console's names)
+        "Bluetooth Play", "Bluetooth Pause", "Bluetooth Stop", "Bluetooth Next Track",
+        "Bluetooth Previous Track", "Bluetooth Play/Pause",
+        "Bluetooth Title", "Bluetooth Artist", "Bluetooth Album", "Bluetooth Playing State",
+        "Bluetooth Track Progress", "Bluetooth Now Playing", "Bluetooth Track"
     };
 
     private static readonly string[] SubharmSelectNames = { "All", "Percussive", "Sustained" };
@@ -428,7 +459,7 @@ public static class CsNounInfo
           "Preset 6", "Preset 7", "Preset 8", "Preset 9", "Preset 10" };
 
     private static readonly string[] InputSourceNames =
-        { "USB", "S/PDIF", "I2S", "ADAT", "S/PDIF 2", "S/PDIF 3", "S/PDIF 4" };
+        { "USB", "S/PDIF", "I2S", "ADAT", "S/PDIF 2", "S/PDIF 3", "S/PDIF 4", "Bluetooth" };
 
     private static readonly string[] CrossfeedPresetNames =
         { "Default", "Chu Moy", "Jan Meier", "Custom" };
@@ -527,6 +558,9 @@ public static class CsNounInfo
             CsNoun.UpmixStrength, CsNoun.UpmixWidth, CsNoun.UpmixPresence }),
         new("Device", null, new[] { CsNoun.Preset, CsNoun.PresetReload, CsNoun.PresetSave, CsNoun.InputSource,
             CsNoun.LgSync, CsNoun.OutputLatency }),
+        new("Bluetooth", null, new[] { CsNoun.BtPlayPause, CsNoun.BtPlay, CsNoun.BtPause, CsNoun.BtStop,
+            CsNoun.BtNext, CsNoun.BtPrev, CsNoun.BtPlaying, CsNoun.BtProgress, CsNoun.BtNowPlaying,
+            CsNoun.BtTrack, CsNoun.BtTitle, CsNoun.BtArtist, CsNoun.BtAlbum }),
         new("Channels", null, new[] { CsNoun.Preamp, CsNoun.OutputGain, CsNoun.OutputMute, CsNoun.OutputEnable, CsNoun.OutputDelay }),
         new("Filters", null, new[] { CsNoun.EqBypass, CsNoun.FilterFreq, CsNoun.FilterGain, CsNoun.FilterQ,
             CsNoun.FilterType, CsNoun.FilterBypass }),
@@ -586,8 +620,82 @@ public static class CsNounInfo
             CsNoun.FilterType => "Type",
             CsNoun.FilterBypass => "Bypass",
             CsNoun.AuxLevel => "Level",
+            // The Bluetooth submenu already says it ("Bluetooth > Next Track").
+            >= CsNoun.BtPlay and <= CsNoun.BtTrack when category?.Title == "Bluetooth"
+                                                    && Name(noun).StartsWith("Bluetooth ", StringComparison.Ordinal)
+                => Name(noun)["Bluetooth ".Length..],
             _ => Name(noun, type),
         };
+    }
+
+    /// <summary>What a Bluetooth transport trigger sends, for the binding
+    /// summary ("Press to send Next Track to the Bluetooth device."), or null
+    /// for any other noun.</summary>
+    public static string? BtTransportCommand(int noun) => (CsNoun)noun switch
+    {
+        CsNoun.BtPlay => "Play",
+        CsNoun.BtPause => "Pause",
+        CsNoun.BtStop => "Stop",
+        CsNoun.BtNext => "Next Track",
+        CsNoun.BtPrev => "Previous Track",
+        CsNoun.BtPlayPause => "Play/Pause",
+        _ => null,
+    };
+
+    // ── Which picker offers a noun (caps v24 rules; after the macOS CsCatalog) ──
+
+    private static readonly ushort TriggerOnly = (ushort)(1 << (int)CsAction.Trigger);
+
+    /// <summary>Nouns a control, IR command or macro step whose action mask is
+    /// <paramref name="actions"/> can drive. Text never qualifies.</summary>
+    public static List<int> BindableNouns(IReadOnlyList<CsNounDesc?> descs, ushort actions)
+    {
+        var list = new List<int>();
+        for (int n = 0; n < descs.Count; n++)
+            if (descs[n] is { IsBindable: true } nd && (nd.Actions & actions) != 0) list.Add(n);
+        return list;
+    }
+
+    /// <summary>Nouns a display page can show: every displayable noun but the
+    /// three display nouns and the trigger-only ones, which have no value to show
+    /// (caps v24 refuses them; hidden on every version). The macro noun stays: its
+    /// live read is the running macro.</summary>
+    public static List<int> DisplayPageNouns(IReadOnlyList<CsNounDesc?> descs)
+    {
+        var list = new List<int>();
+        for (int n = 0; n < descs.Count; n++)
+        {
+            if (n is (int)CsNoun.DisplayPage or (int)CsNoun.DisplayEdit or (int)CsNoun.PageValue) continue;
+            if (descs[n] is { IsDisplayable: true } nd && nd.Actions != TriggerOnly) list.Add(n);
+        }
+        return list;
+    }
+
+    /// <summary>Whether the table serves any text page (the radio build's now
+    /// playing items, caps v24): the only thing the scroll speed applies to.</summary>
+    public static bool HasTextPages(IReadOnlyList<CsNounDesc?> descs) =>
+        descs.Any(nd => nd is { Kind: CsKind.Text, IsDisplayable: true });
+
+    /// <summary>The page picker's button caption. A stored page may hold a noun
+    /// the list no longer offers; it still reads by name so it can be replaced.</summary>
+    public static string DisplayPageNounLabel(int noun) => Name(noun).Replace("Frequency", "Freq");
+
+    /// <summary>The noun whose range a page's bar plots. Now Playing borrows the
+    /// track progress (firmware <c>disp_bar_noun()</c>); its descriptor cannot say so.</summary>
+    public static int BarNoun(int noun, IReadOnlyList<CsNounDesc?> descs) =>
+        noun == (int)CsNoun.BtNowPlaying && noun < descs.Count
+            && descs[noun] is { Kind: CsKind.Text, IsDisplayable: true }
+            ? (int)CsNoun.BtProgress
+            : noun;
+
+    /// <summary>Whether a page may carry a level bar (caps v13): the firmware
+    /// accepts it only when the bar noun is continuous with a non-empty range.</summary>
+    public static bool BarAllowed(int noun, IReadOnlyList<CsNounDesc?> descs, bool barSupported)
+    {
+        if (!barSupported) return false;
+        int bar = BarNoun(noun, descs);
+        if (bar < 0 || bar >= descs.Count || descs[bar] is not { } nd) return false;
+        return nd.Kind == CsKind.Continuous && nd.Max > nd.Min;
     }
 
     /// <summary>The family a noun is listed under, or null for Other.</summary>
@@ -1154,7 +1262,27 @@ public sealed class CsDisplayCfg
     public byte Brightness;             // @6  OLED contrast; 0 = the driver default
     public CsDisplayCfgFlags Flags;     // @7
     public ushort EditTimeout = 100;    // @8  edit auto-disarm, 0.1 s units; 0 = manual
-    // @10..11 reserved
+    /// <summary>@10 (caps v24): text page scroll time per column, 10 ms units; 0 =
+    /// the 350 ms default, else 10..250. Kept as read so a rewrite never wipes
+    /// another host's value; zeroed on the way out to a pre-v24 device, where the
+    /// byte was reserved.</summary>
+    public byte ScrollStep;
+    // @11 reserved
+
+    /// <summary>Choices for <see cref="ScrollStep"/>, in 10 ms units. The firmware
+    /// takes 0 or 10..250.</summary>
+    public static readonly byte[] ScrollStepChoices = { 0, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 250 };
+
+    /// <summary>"Default (350 ms)", "150 ms", "1.5 s": how long each column of
+    /// scrolling text holds.</summary>
+    public static string ScrollStepLabel(byte step)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (step == 0) return $"Default ({CsLimits.DisplayScrollDefaultMs} ms)";
+        int ms = step * 10;
+        if (ms < 1000) return ms.ToString(inv) + " ms";
+        return (ms / 1000.0).ToString("0.##", inv) + " s";
+    }
 
     /// <summary>Horizontal placement of the label line (caps v11), one of the two
     /// 2-bit fields packed into <see cref="Flags"/>.</summary>
@@ -1192,6 +1320,7 @@ public sealed class CsDisplayCfg
         b[6] = Brightness;
         b[7] = (byte)Flags;
         BitConverter.GetBytes(EditTimeout).CopyTo(b, 8);
+        b[10] = ScrollStep;
         return b;
     }
 
@@ -1209,10 +1338,23 @@ public sealed class CsDisplayCfg
             Brightness = d[offset + 6],
             Flags = (CsDisplayCfgFlags)d[offset + 7],
             EditTimeout = BitConverter.ToUInt16(d, offset + 8),
+            ScrollStep = d[offset + 10],
         };
     }
 
     public CsDisplayCfg Clone() => (CsDisplayCfg)MemberwiseClone();
+
+    /// <summary>The config as it may be sent to a device at
+    /// <paramref name="capsVersion"/>: byte 10 was reserved before caps v24, which
+    /// refuses a config carrying it, so it goes out as 0 there. Everything else
+    /// goes back as read. Returns this instance when nothing needs changing.</summary>
+    public CsDisplayCfg ForCapsVersion(int capsVersion)
+    {
+        if (capsVersion >= 24 || ScrollStep == 0) return this;
+        var c = Clone();
+        c.ScrollStep = 0;
+        return c;
+    }
 
     public bool WireEquals(CsDisplayCfg other)
     {
@@ -1421,7 +1563,17 @@ public sealed class CsNounDesc
     public byte TargetCount;   // valid targets 0..count-1; 0 = untargeted
     public byte DFlags;
 
+    /// <summary>Some action applies on this platform. A noun with none is
+    /// unavailable (ADAT on RP2040), unless <see cref="IsDisplayable"/> says a
+    /// display page may still show it.</summary>
     public bool IsAvailable => Actions != 0;
+    /// <summary>A control, indicator, IR command or macro step may drive it. Text
+    /// never qualifies, so a kind-3 noun cannot reach the value editors, which
+    /// assume a number.</summary>
+    public bool IsBindable => Actions != 0 && Kind != CsKind.Text;
+    /// <summary>A display page may show it (caps v24: also when only
+    /// <see cref="CsLimits.NdfDisplay"/> says so).</summary>
+    public bool IsDisplayable => Actions != 0 || (DFlags & CsLimits.NdfDisplay) != 0;
     public bool IsTargeted => TargetKind != CsTarget.None && TargetCount > 0;
     public bool HasBand => TargetKind == CsTarget.DspBand;
     public bool SupportsAction(CsAction a) => (Actions & (1u << (int)a)) != 0;

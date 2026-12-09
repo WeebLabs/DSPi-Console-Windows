@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Services;
@@ -46,7 +47,16 @@ public partial class MainViewModel
     }
 
     partial void OnUsbInputChannelCountChanged(int value) => RaiseActiveInputsChanged();
-    partial void OnActiveInputSourceChanged(Usb.InputSource value) => RaiseActiveInputsChanged();
+    partial void OnActiveInputSourceChanged(Usb.InputSource oldValue, Usb.InputSource newValue)
+    {
+        RaiseActiveInputsChanged();
+        // The Bluetooth status reads differently once it is or stops being the source.
+        if (oldValue == Usb.InputSource.Bluetooth || newValue == Usb.InputSource.Bluetooth)
+        {
+            OnPropertyChanged(BluetoothProperty);
+            Task.Run(FetchBluetoothLive);
+        }
+    }
 
     /// <summary>Number of input channels the UI currently shows. Driven by the
     /// active input source: USB uses the Windows format count; I2S uses its
@@ -63,6 +73,7 @@ public partial class MainViewModel
                 InputSource.Usb => UsbInputChannelCount,
                 InputSource.I2s => I2sInputChannels,
                 InputSource.Adat => 8,
+                InputSource.Bluetooth => 2,   // A2DP is stereo
                 // S/PDIF is stereo, or six while an AC-3 / DTS stream decodes.
                 _ => _bitstreamStatus.IsDecoding ? BitstreamDecode.DecodedInputChannels : 2
             };

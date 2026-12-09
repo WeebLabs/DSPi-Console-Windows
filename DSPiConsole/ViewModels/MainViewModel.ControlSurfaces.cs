@@ -139,6 +139,13 @@ public partial class MainViewModel
     /// same reasoning as the alignment fields.</summary>
     public bool CsDisplayBarSupported => CsDisplaySupported && _csCaps?.CapsVersion >= 13;
 
+    /// <summary>Whether the text scroll speed (config byte 10) means anything:
+    /// caps v24 honours the byte, and only a build serving text pages (the radio)
+    /// ever scrolls.</summary>
+    public bool CsDisplayScrollSupported =>
+        CsDisplaySupported && _csCaps?.CapsVersion >= 24
+        && CsNounInfo.HasTextPages(_csNounDescs);
+
     /// <summary>Page slots to show — the device's own count, clamped to what the
     /// app allocates.</summary>
     public int CsDisplayPageCount =>
@@ -445,6 +452,9 @@ public partial class MainViewModel
     /// byte and only one display write may be in flight at a time.</summary>
     public byte SetCsDisplayCfg(CsDisplayCfg cfg)
     {
+        // Byte 10 (scroll step) was reserved before caps v24, which refuses a
+        // config carrying it; every other byte goes back as read.
+        cfg = cfg.ForCapsVersion(_csCaps?.CapsVersion ?? 0);
         lock (_csWriteLock)
         {
             byte result = _device.SetCsDisplayCfg(cfg);

@@ -79,6 +79,8 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             // ADAT selectability change which source rows exist and their details.
             case nameof(MainViewModel.SpdifRxPin):
             case nameof(MainViewModel.AdatInputSelectable):
+            case nameof(MainViewModel.BluetoothInputSupported):
+            case nameof(MainViewModel.BluetoothInputEnabled):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
             // A PWM slot bars the options below 3 ms: re-read the table, whose

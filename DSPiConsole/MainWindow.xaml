@@ -440,6 +440,8 @@
                             <ComboBoxItem x:Name="SourceI2sItem" Content="I2S" Tag="2" />
                             <ComboBoxItem x:Name="SourceAdatItem" Content="ADAT" Tag="3"
                                           Visibility="Collapsed" />
+                            <ComboBoxItem x:Name="SourceBluetoothItem" Content="Bluetooth" Tag="7"
+                                          Visibility="Collapsed" />
                         </ComboBox>
                     </Grid>
 

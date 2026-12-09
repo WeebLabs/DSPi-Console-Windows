@@ -1334,7 +1334,7 @@ public sealed partial class ControlSurfacesPanel
         {
             if (n is (int)CsNoun.Macro or (int)CsNoun.PageValue) continue;
             var nd = _vm.CsNounDescs[n];
-            if (nd == null || !nd.IsAvailable) continue;
+            if (nd == null || !nd.IsBindable) continue;
             if (MacroStepActions(nd).Count == 0) continue;
             yield return (n, nd);
         }

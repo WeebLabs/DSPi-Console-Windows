@@ -313,7 +313,8 @@ public sealed partial class SettingsShell : UserControl
             DispatcherQueue.TryEnqueue(ProbeControlSurfaces);
         }
         else if (e.PropertyName == nameof(MainViewModel.ControlInterfacesSupported)
-                 || e.PropertyName == nameof(MainViewModel.ControlSurfacesSupported))
+                 || e.PropertyName == nameof(MainViewModel.ControlSurfacesSupported)
+                 || e.PropertyName == nameof(MainViewModel.BluetoothInputSupported))
         {
             DispatcherQueue.TryEnqueue(RebuildNavMenu);
         }

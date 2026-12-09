@@ -55,6 +55,7 @@ internal static class SettingsRegistry
         TryAdd<HardwareOutputAssignmentPage>(pages);
         TryAdd<HardwareMasterClockPage>(pages);
         TryAdd<HardwareAdatPage>(pages);
+        TryAdd<HardwareBluetoothPage>(pages);
         TryAdd<HardwareI2SPage>(pages);
         TryAdd<HardwareSpdifInputPage>(pages);
 

@@ -644,8 +644,15 @@ Settings and features
 - 7d: PWM slot type, `PIN_R`/`PWM_LEVEL`, pair picker and quality menu, latency options, PWM late writes.
 - Onboarding: upmixer card reworded and spatializer card added, both introduced 1.1.7-beta1.
 - Known gaps: the decoded-input relabelling (L, R, C, LFE, Ls, Rs) lives only in `UpmixerWindow.InputName`, not the view model; the upmixer's Centre/Ambience tab choice is not persisted across launches.
-- [ ] P8 Bluetooth section, source 7, presence gate, Stats ADAT name fix
-- [ ] P8 CS caps v23/v24, Text Scroll Speed, the noun rename
+- [x] P8 Bluetooth section, source 7, presence gate, Stats ADAT name fix
+- [x] P8 CS caps v23/v24, Text Scroll Speed, the noun rename
+- [ ] P8 in-app check (needs a Pico W or Pico 2 W and a phone)
+
+**P8 status (2026-12-09, uncommitted):** app builds, 1218 tests pass.
+- Bluetooth: `Core/Models/BluetoothModels.cs` (BT_CONFIG with unknown bits kept and the queued byte preferred, BT_AUDIO_STATUS flags, bonds and playout from 168, pill, copy), `MainViewModel.Bluetooth.cs` (gate: BT_CONFIG implemented and RADIO.PRESENCE not "no radio"; staged edits that survive a refresh; Apply with the VC_ERR_STATE wording; Forget Pairings via WIFI_FORGET scope 2, busy retries, then waits on WIFI_STATUS's write-pending bit; event 0x13 re-reads the live state). `InputSource.Bluetooth = 7` in the picker, titles, details, Source Names (read only on radio builds), stereo channel count, bulk source, Stats (ADAT and Bluetooth now named) and preset skip reasons. Selecting it words a VC_ERR_STATE refusal as "Bluetooth input is off...".
+- Windows has one page per input, so the Mac's Inputs-page section is a **Settings > Bluetooth** page (`HardwareBluetoothPage.cs`, beside ADAT), shown only when the gate passes; read-only off local USB.
+- Control Surfaces (subagent): nouns 81-93, `CsKind.Text`, `NdfDisplay`, bindable/displayable rules, Now Playing bar borrows progress, Text Scroll Speed (byte 10 kept as read, zeroed below caps 24), "Bluetooth Playing State", INPUT_SOURCE value 7; `ControlSurfaceCatalogTests` on the Mac's v24 fixture.
+- Not done (optional, beyond the Mac): now-playing and transport UI (BT_NOW_PLAYING, BT_REMOTE, event 0x14).
 - [ ] P9 UDP transport, discovery, adoption, failover, single controller, telemetry, wired-only gating, Wireless page, reset; hub sharing later
 
 Release

@@ -2230,7 +2230,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         for (int n = 0; n < _vm.CsNounDescs.Count; n++)
         {
             var nd = _vm.CsNounDescs[n];
-            if (nd == null || !nd.IsAvailable) continue;
+            // Text (caps v24) is display-only: no control can drive it.
+            if (nd == null || !nd.IsBindable) continue;
             // Only nouns whose action set intersects this component's actions.
             if (typeDesc != null && (typeDesc.Value.Actions & nd.Actions) == 0) continue;
             yield return (n, nd);
@@ -2245,7 +2246,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         for (int n = 0; n < _vm.CsNounDescs.Count; n++)
         {
             var nd = _vm.CsNounDescs[n];
-            if (nd == null || !nd.IsAvailable) continue;
+            if (nd == null || !nd.IsBindable) continue;
             if (btn != null && (btn.Value.Actions & nd.Actions) == 0) continue;
             yield return (n, nd);
         }
@@ -2533,7 +2534,9 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             CsAction.Set => $"{press} to set {noun}.",
             CsAction.Momentary => $"Hold to engage {noun}; releases when let go.",
             CsAction.Follow => $"{noun} follows the switch position.",
-            CsAction.Trigger => $"{press} to {noun.ToLowerInvariant()}.",
+            CsAction.Trigger => CsNounInfo.BtTransportCommand(d.Noun) is { } cmd
+                ? $"{press} to send {cmd} to the Bluetooth device."
+                : $"{press} to {noun.ToLowerInvariant()}.",
             CsAction.IndEquals => $"Lights to indicate {noun}.",
             CsAction.IndAbove => $"Lights when {noun} is above a level.",
             CsAction.IndLevel => $"Brightness follows {noun}.",

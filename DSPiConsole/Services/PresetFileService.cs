@@ -727,6 +727,9 @@ public static class PresetFileService
             var source = (InputSource)g.InputSource;
             if (vm.ActiveInputSource != source && vm.InputSourceSelectable(source))
                 await vm.SetInputSourceAsync(source);
+            else if (vm.ActiveInputSource != source
+                     && Bluetooth.SourceSkip((int)source, false, vm.BluetoothInputSupported) is { } btReason)
+                report.Skipped.Add(btReason);   // Bluetooth has no block in the hardware IO step
             else if (vm.ActiveInputSource != source)
                 report.Skipped.Add($"Input source {vm.InputSourceTitle((byte)source)} (its input is switched off on this device; "
                                    + "apply Hardware IO too, or turn it on in Settings)");

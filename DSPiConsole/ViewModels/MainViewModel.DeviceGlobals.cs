@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.ViewModels;
 
@@ -131,11 +132,12 @@ public partial class MainViewModel
         InputSource.Spdif4 => "S/PDIF 4",
         InputSource.I2s => "I2S",
         InputSource.Adat => "ADAT",
+        InputSource.Bluetooth => "Bluetooth",
         _ => $"Source {source}",
     };
 
     /// <summary>The sources offered for selection, in menu order: USB, the
-    /// S/PDIF inputs in the block, I2S, then ADAT. The device refuses a source
+    /// S/PDIF inputs in the block, I2S, ADAT, then Bluetooth. The device refuses a source
     /// whose input block is off (VC_ERR_STATE), so those are never offered; the
     /// live source stays listed whatever its block says, so the picker always
     /// shows what is playing. After the macOS Console's inputSourceOptions.</summary>
@@ -154,6 +156,7 @@ public partial class MainViewModel
                     list.Add((InputSource)((int)InputSource.Spdif2 + i - 1));
             if (InputI2sSupported) list.Add(InputSource.I2s);
             if (AdatInputSupported) list.Add(InputSource.Adat);
+            if (BluetoothInputSupported) list.Add(InputSource.Bluetooth);
             return list;
         }
     }
@@ -166,6 +169,7 @@ public partial class MainViewModel
         InputSource.Usb => true,
         InputSource.I2s => InputI2sSupported && I2sInputEnabled,
         InputSource.Adat => AdatInputSelectable,
+        InputSource.Bluetooth => BluetoothInputSupported && BluetoothInputEnabled,
         InputSource.Spdif => SpdifInputEnabled(0),
         InputSource.Spdif2 => MultiSpdifSupported && SpdifInputEnabled(1),
         InputSource.Spdif3 => MultiSpdifSupported && SpdifInputEnabled(2),
@@ -179,6 +183,7 @@ public partial class MainViewModel
     {
         InputSource.Usb => "Audio from the computer",
         InputSource.I2s => "External I2S device",
+        InputSource.Bluetooth => "From paired devices",
         InputSource.Adat => AdatInputPin == 0xFF ? "Lightpipe, no pin assigned" : $"Lightpipe on GPIO {AdatInputPin}",
         InputSource.Spdif => SpdifDetail(0),
         InputSource.Spdif2 => SpdifDetail(1),
@@ -200,8 +205,11 @@ public partial class MainViewModel
         var serial = _device.SelectedDeviceInfo?.Serial;
         var names = Enumerable.Repeat("", DeviceNameText.SourceSlots).ToArray();
         bool supported = false;
+        // Bluetooth's slot exists only on radio builds; a build without it skips the read.
+        bool bluetooth = _device.Implements(VC.RADIO.BT_CONFIG, get: true);
         for (int source = 0; source <= DeviceNameText.MaxSourceId; source++)
         {
+            if (source == (int)InputSource.Bluetooth && !bluetooth) continue;
             var name = _device.GetInputSourceName(source);
             if (source == 0)
             {
@@ -329,6 +337,7 @@ public partial class MainViewModel
     private void FetchDeviceGlobals()
     {
         FetchOutputLatency(probe: true);
+        FetchBluetooth();   // unapplied edits survive; another device drops them
         FetchInputSourceNames();
         FetchDeviceName();
     }
@@ -351,6 +360,7 @@ public partial class MainViewModel
         }
         DeviceNameSupported = false;
         DeviceName = "";
+        ResetBluetooth();
     }
 
     /// <summary>Hook the device's name events; called once from the constructor.
@@ -358,6 +368,7 @@ public partial class MainViewModel
     /// whoever caused it, this app's own write included.</summary>
     private void SubscribeDeviceGlobals()
     {
+        SubscribeBluetooth();
         _device.InputSourceNameNotified += (_, n) => _dispatcher.TryEnqueue(() =>
         {
             if (n.SourceId < 0 || n.SourceId >= _inputSourceNames.Length) return;

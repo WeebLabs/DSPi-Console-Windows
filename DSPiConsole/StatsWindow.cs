@@ -327,7 +327,8 @@ public sealed class StatsWindow : Window
                 Info("Active Source", rx.ActiveSource switch
                 {
                     InputSource.Spdif => "S/PDIF 1", InputSource.Spdif2 => "S/PDIF 2", InputSource.Spdif3 => "S/PDIF 3",
-                    InputSource.Spdif4 => "S/PDIF 4", InputSource.I2s => "I2S", _ => "USB",
+                    InputSource.Spdif4 => "S/PDIF 4", InputSource.I2s => "I2S",
+                    InputSource.Adat => "ADAT", InputSource.Bluetooth => "Bluetooth", _ => "USB",
                 }),
                 Info("Sample Rate", locked && rx.SampleRate > 0 ? $"{rx.SampleRate / 1000.0:0.0} kHz" : "-"),
                 Info("Lock Count", rx.LockCount.ToString()),

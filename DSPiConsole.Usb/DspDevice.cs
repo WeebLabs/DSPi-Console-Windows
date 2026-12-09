@@ -20,7 +20,8 @@ public enum InputSource : byte
     Adat = 3,     // 8-channel ADAT optical input (RP2350, V24+)
     Spdif2 = 4,
     Spdif3 = 5,
-    Spdif4 = 6    // Fourth optional S/PDIF input (wire V28+)
+    Spdif4 = 6,   // Fourth optional S/PDIF input (wire V28+)
+    Bluetooth = 7 // The Bluetooth sink, radio builds only (firmware 1.1.7); stereo
 }
 
 /// <summary>
@@ -427,6 +428,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>The S/PDIF input's format, mute or decode state changed
     /// (event 0x0E, firmware 1.1.7).</summary>
     public event EventHandler<SpdifFormatNotification>? SpdifFormatNotified;
+
+    /// <summary>NOTIFY_EVT_BT_STATE (0x13, radio builds): the Bluetooth link or
+    /// playout changed; re-read RADIO.BT_AUDIO_STATUS.</summary>
+    public event EventHandler? BluetoothStateNotified;
 
     /// <summary>Fired when a preset slot was loaded on the device. Always
     /// followed shortly by <see cref="BulkInvalidated"/>.</summary>
@@ -1309,6 +1314,37 @@ public partial class DspDevice : ObservableObject, IDisposable
     public bool SetDecodeConfig(DecodeConfig config) =>
         ControlTransferOut(VC.INPUT.DECODE_CONFIG, 0, config.ToBytes());
 
+    // ── Bluetooth input (RADIO page, radio builds) ──
+
+    /// <summary>RADIO.PRESENCE byte 0: true when a radio is fitted. Every 1.1.7
+    /// board carries the RADIO page, a plain Pico included, so the page existing
+    /// says nothing. Null when the board does not answer.</summary>
+    public bool? GetRadioPresent() =>
+        ControlTransferIn(VC.RADIO.PRESENCE, 0, 8) is { Length: > 0 } r ? r[0] != 1 : null;
+
+    /// <summary>RADIO.BT_CONFIG: stored, flags, queued, 0. Null when not answered.</summary>
+    public BluetoothConfig? GetBluetoothConfig() =>
+        ControlTransferIn(VC.RADIO.BT_CONFIG, 0, 4) is { } r ? BluetoothConfig.FromReply(r) : null;
+
+    public BluetoothLive? GetBluetoothLive() =>
+        ControlTransferIn(VC.RADIO.BT_AUDIO_STATUS, 0, 256) is { } r ? BluetoothLive.FromStatus(r) : null;
+
+    /// <summary>Store the Bluetooth switches. The caller words a refusal (the
+    /// firmware refuses turning the sink off while it is the source: VC_ERR_STATE).</summary>
+    public LinkStatus SetBluetoothConfig(byte raw) => Set(VC.RADIO.BT_CONFIG, 0, new[] { raw });
+
+    /// <summary>RADIO.WIFI_FORGET with a scope (2 = every Bluetooth pairing).</summary>
+    public LinkStatus ForgetWireless(byte scope) => Set(VC.RADIO.WIFI_FORGET, 0, new[] { scope });
+
+    /// <summary>RADIO.WIFI_STATUS byte 3 bit 2: a radio settings flash write is
+    /// still queued. Null when not answered.</summary>
+    public bool? GetRadioWritePending() =>
+        ControlTransferIn(VC.RADIO.WIFI_STATUS, 0, 40) is { Length: >= 4 } r ? (r[3] & 0x04) != 0 : null;
+
+    /// <summary>INPUT.SOURCE with the device's verdict, for a source whose
+    /// refusal the caller words (Bluetooth switched off meanwhile).</summary>
+    public LinkStatus SetInputSourceStatus(InputSource source) => Set(VC.INPUT.SOURCE, 0, new[] { (byte)source });
+
     /// <summary>INPUT.SPDIF_RX_BITSTREAM_STATUS: what the S/PDIF receiver sees.</summary>
     public SpdifBitstreamStatus? GetBitstreamStatus() =>
         ControlTransferIn(VC.INPUT.SPDIF_RX_BITSTREAM_STATUS, 0, BitstreamDecode.StatusSize) is { } r
@@ -1823,9 +1859,13 @@ public partial class DspDevice : ObservableObject, IDisposable
                     SpdifFormatNotified?.Invoke(this, new SpdifFormatNotification(buf[4], buf[5], buf[6] != 0, buf[7]));
                 break;
 
+            case 0x13: // BT_STATE (radio builds): link flags, play state, moved, return input
+                BluetoothStateNotified?.Invoke(this, EventArgs.Empty);
+                break;
+
             // Firmware 1.1.7 events with no view yet, passed over: on radio
-            // builds 0x12 RADIO, 0x13 BT_STATE and 0x14 BT_NOW_PLAYING. Any
-            // other unknown event is ignored too.
+            // builds 0x12 RADIO and 0x14 BT_NOW_PLAYING. Any other unknown
+            // event is ignored too.
         }
     }
 

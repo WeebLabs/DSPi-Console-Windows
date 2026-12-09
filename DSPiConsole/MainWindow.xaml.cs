@@ -3251,6 +3251,8 @@ public sealed partial class MainWindow : Window
                 case nameof(MainViewModel.I2sInputEnabled):
                 case nameof(MainViewModel.MultiSpdifSupported):
                 case nameof(MainViewModel.AdatInputSelectable):
+                case nameof(MainViewModel.BluetoothInputSupported):
+                case nameof(MainViewModel.BluetoothInputEnabled):
                     RefreshSourceComboBox();
                     break;
                 case nameof(MainViewModel.LevellerEnabled):
@@ -4622,6 +4624,7 @@ public sealed partial class MainWindow : Window
             SourceSpdifItem.Visibility = Offered(InputSource.Spdif);
             SourceI2sItem.Visibility = Offered(InputSource.I2s);
             SourceAdatItem.Visibility = Offered(InputSource.Adat);
+            SourceBluetoothItem.Visibility = Offered(InputSource.Bluetooth);
             SourceSpdif2Item.Visibility = Offered(InputSource.Spdif2);
             SourceSpdif3Item.Visibility = Offered(InputSource.Spdif3);
             SourceSpdif4Item.Visibility = Offered(InputSource.Spdif4);
@@ -4680,7 +4683,7 @@ public sealed partial class MainWindow : Window
         if (!ViewModel.IsDeviceConnected || !ViewModel.InputSourceSupported) return;
         if (SourceComboBox.SelectedItem is not ComboBoxItem item) return;
 
-        // Tag is the InputSource value ("0".."6") from XAML — parse to InputSource.
+        // Tag is the InputSource value ("0".."7") from XAML — parse to InputSource.
         if (!byte.TryParse(item.Tag?.ToString(), out var raw)) return;
         var target = (DSPiConsole.Usb.InputSource)raw;
         if (target == ViewModel.ActiveInputSource) return;
