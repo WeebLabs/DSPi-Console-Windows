@@ -403,6 +403,10 @@ public sealed partial class MainWindow : Window
             Modifiers = Windows.System.VirtualKeyModifiers.Control,
         });
         SettingsMenuItem.KeyboardAcceleratorTextOverride = "Ctrl+,";
+
+        // After every accelerator above is in place: a device backup or
+        // restore turns them away and disables the other windows.
+        InstallDeviceFlowGate();
     }
 
     private async Task InitializeAutoEQAsync()
@@ -3363,6 +3367,8 @@ public sealed partial class MainWindow : Window
         var paste = new KeyboardAccelerator { Key = Windows.System.VirtualKey.V, Modifiers = Windows.System.VirtualKeyModifiers.Control };
         paste.Invoked += (_, args) =>
         {
+            // A device backup or restore owns the device until it ends.
+            if (ViewModel.DeviceFlowRunning) { args.Handled = true; return; }
             if (TextHasFocus() || WizardShown || _selectedChannel == null || ChannelEditorPanel.Visibility != Visibility.Visible) return;
             if (!ViewModel.HasChannelClipboard) return;
             args.Handled = true;
@@ -5261,6 +5267,7 @@ public sealed partial class MainWindow : Window
         // device state — neither direction means anything while disconnected.
         ImportPresetMenuItem.IsEnabled = ViewModel.IsDeviceConnected;
         ExportPresetMenuItem.IsEnabled = ViewModel.IsDeviceConnected;
+        UpdateDeviceBackupMenuItems();
         // While the wizard has the window, only Help, Settings and Exit act.
         ApplyWizardMenuState();
     }
@@ -5421,6 +5428,10 @@ public sealed partial class MainWindow : Window
     {
         // The wizard's install is a write to the board like the update window's.
         if (_gettingStarted?.IsWriting == true) return false;
+        // A backup is walking the stored presets, or a restore is rewriting
+        // them: quitting now would leave the board on the wrong preset or with
+        // half of its slots written.
+        if (DeviceBackupRunning) return false;
         // Quitting mid-write would leave the board half flashed, in bootloader mode.
         if (_firmwareUpdateWindow?.IsWriting == true)
         {

@@ -2182,10 +2182,14 @@ public partial class DspDevice : ObservableObject, IDisposable
     }
 
     /// <summary>Read a slot's live name (0x8C), NUL-terminated. "" if unset.</summary>
-    public string GetCsName(int slot)
+    public string GetCsName(int slot) => TryGetCsName(slot) ?? "";
+
+    /// <summary>As <see cref="GetCsName"/>, but null when the read failed
+    /// rather than "" (which is also an unnamed slot).</summary>
+    public string? TryGetCsName(int slot)
     {
         var r = ControlTransferIn(VC.CS.SLOT_NAME, (ushort)(slot & 0xFF), CsLimits.NameLen);
-        if (r == null) return "";
+        if (r == null) return null;
         int len = System.Array.IndexOf(r, (byte)0);
         if (len < 0) len = r.Length;
         return System.Text.Encoding.UTF8.GetString(r, 0, len);

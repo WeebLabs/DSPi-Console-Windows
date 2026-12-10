@@ -100,10 +100,18 @@ public sealed record WifiControlConfig(byte Bits, byte Flags, ushort StoredPort,
     public bool UdpStored => (Bits & UdpBit) != 0;
     public bool OpenStored => (Bits & OpenBit) != 0;
 
+    /// <summary>Byte 6: the switches of a write still queued (meaningful only
+    /// while <see cref="WritePending"/>). The queued port is not reported.</summary>
+    public byte QueuedBits { get; init; }
+
+    /// <summary>The switches the device will hold: a queued write's while one
+    /// is waiting, else the stored ones (as Bluetooth and AirPlay read).</summary>
+    public byte BitsToHold => WritePending ? QueuedBits : Bits;
+
     public static WifiControlConfig? FromReply(ReadOnlySpan<byte> b)
     {
         if (b.Length < Length) return null;
-        return new WifiControlConfig(b[0], b[1], (ushort)(b[2] | b[3] << 8), (ushort)(b[4] | b[5] << 8));
+        return new WifiControlConfig(b[0], b[1], (ushort)(b[2] | b[3] << 8), (ushort)(b[4] | b[5] << 8)) { QueuedBits = b[6] };
     }
 
     public static byte[] Payload(byte bits, ushort port) => new[] { bits, (byte)0, (byte)port, (byte)(port >> 8) };

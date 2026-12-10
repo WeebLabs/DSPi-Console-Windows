@@ -398,7 +398,13 @@ public static class PresetFileService
         }
     }
 
-    private static async Task<PresetApplyReport> ApplyLockedAsync(
+    /// <summary>
+    /// <see cref="ApplyAsync"/> without taking the device lock, for a caller
+    /// that already holds it across several applies (a device backup restore).
+    /// Taking it again per document would let another console in between
+    /// them. Call from the UI thread, as ApplyAsync.
+    /// </summary>
+    internal static async Task<PresetApplyReport> ApplyLockedAsync(
         PresetDocument doc, MainViewModel vm, PresetApplyOptions options, IProgress<double>? progress)
     {
         var report = new PresetApplyReport();
@@ -885,6 +891,11 @@ public static class PresetFileService
         }
     }
 
+    /// <summary>The skip <see cref="ApplyVolumes"/> reports in independent
+    /// master-volume mode. A backup restore sets that volume itself, so it
+    /// drops this line rather than repeat it for every preset.</summary>
+    internal const string IndependentMasterVolumeSkip = "Master volume (device is in independent master-volume mode)";
+
     private static void ApplyVolumes(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
     {
         // Master volume is only per-preset when the device says so; in
@@ -893,7 +904,7 @@ public static class PresetFileService
         if (vm.MasterVolumeMode == 1)
             vm.MasterVolumeDb = doc.Global.MasterVolumeDb;
         else
-            report.Skipped.Add("Master volume (device is in independent master-volume mode)");
+            report.Skipped.Add(IndependentMasterVolumeSkip);
 
         vm.UserVolumeDb = doc.Global.UserVolumeDb;
     }

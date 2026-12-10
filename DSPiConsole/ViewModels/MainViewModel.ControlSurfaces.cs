@@ -618,6 +618,43 @@ public partial class MainViewModel
         }
     }
 
+    /// <summary>CS.SAVE without <see cref="CsSave"/>'s shortcut, which skips the
+    /// write when the local baseline matches: after a backup restore rewrote
+    /// the config, the baseline says nothing about what flash holds. The
+    /// caller re-reads the config after (FetchControlSurfaces). Blocking.</summary>
+    internal byte CsSaveNow()
+    {
+        lock (_csWriteLock)
+        {
+            byte result = _device.CsSave();
+            RefreshCsStatus();
+            return result;
+        }
+    }
+
+    /// <summary>Take the tables a device backup restore read strictly (every
+    /// entry answered) as the ones the setters diff against. FetchControlSurfaces
+    /// turns a read that failed into an empty entry, and a macro write skips
+    /// steps that match what is held here. Call after FetchControlSurfaces, for
+    /// the same device. Blocking only on the write lock.</summary>
+    internal void AdoptCsTables(DSPiConsole.Models.CsDeviceTables t)
+    {
+        lock (_csWriteLock)
+        {
+            for (int s = 0; s < t.Bindings.Count && s < _csBindings.Length; s++) _csBindings[s] = t.Bindings[s];
+            for (int s = 0; s < t.Names.Count && s < _csNames.Length; s++) _csNames[s] = t.Names[s] ?? "";
+            if (t.IrCommands is { } ir)
+                for (int i = 0; i < ir.Count && i < _csIrCommands.Length; i++) _csIrCommands[i] = ir[i];
+            if (t.Groups is { } groups)
+                for (int g = 0; g < groups.Count && g < _csGroups.Length; g++) _csGroups[g] = groups[g];
+            if (t.Macros is { } macros)
+                for (int m = 0; m < macros.Count && m < _csMacros.Length; m++) _csMacros[m] = macros[m];
+            if (t.DisplayCfg is { } cfg) _csDisplayCfg = cfg;
+            if (t.DisplayPages is { } pages)
+                for (int p = 0; p < pages.Count && p < _csDisplayPages.Length; p++) _csDisplayPages[p] = pages[p];
+        }
+    }
+
     /// <summary>Discard the live preview, reload the stored config from flash, and
     /// re-read every slot / IR command / name.</summary>
     public byte CsRevert()

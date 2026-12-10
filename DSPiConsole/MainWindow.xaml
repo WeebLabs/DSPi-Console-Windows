@@ -33,6 +33,8 @@
                                     <KeyboardAccelerator Modifiers="Control" Key="I"/>
                                 </MenuFlyoutItem.KeyboardAccelerators>
                             </MenuFlyoutItem>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="ImportBackupMenuItem" Text="Device Backup..." Click="OnImportBackupClick"/>
                         </MenuFlyoutSubItem>
                         <MenuFlyoutSubItem Text="Export">
                             <MenuFlyoutItem x:Name="ExportPresetMenuItem" Text="Preset File..." Click="OnExportPresetClick"/>
@@ -41,6 +43,8 @@
                                     <KeyboardAccelerator Modifiers="Control" Key="E"/>
                                 </MenuFlyoutItem.KeyboardAccelerators>
                             </MenuFlyoutItem>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="ExportBackupMenuItem" Text="Device Backup..." Click="OnExportBackupClick"/>
                         </MenuFlyoutSubItem>
                         <MenuFlyoutSeparator/>
                         <MenuFlyoutSubItem x:Name="AutoEQMenu" Text="AutoEQ">

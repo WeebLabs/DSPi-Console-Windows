@@ -831,6 +831,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _device.BulkInvalidated += (_, src) =>
         {
             if (!IsDeviceConnected) return;
+            // Noted here, on the notify thread, so it is ordered against the
+            // PRESET_LOADED that came before it (see MainViewModel.Backup.cs).
+            var arrival = NoteBulkInvalidated(src);
             Task.Run(() =>
             {
                 // Mirror LoadPreset's pattern: every property setter fired by
@@ -841,7 +844,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 // resets it — visible as a ~300ms dirty flash whenever the
                 // firmware emits BULK_INVALIDATED(Preset) for a preset switch.
                 _suppressDirtyCheck = true;
-                FetchAll();
+                bool fetched = FetchAll();
                 // A preset load or bulk apply validates its pins as a unit and
                 // may have replaced some.
                 if (src != ParamSource.Unknown) ReportPinSubstitutions();
@@ -863,6 +866,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         _suppressDirtyCheck = false;
                         CheckDirty();
                     }
+                    // Last, so a backup waiting on this re-read sees the
+                    // view model with all of it applied.
+                    CompleteBulkRefetch(arrival, fetched);
                 });
             });
         };
@@ -876,6 +882,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // sent before the deferred apply lands, leaving the bulk fetch with
         // stale active_input_source.
         SubscribeDeviceGlobals();
+        SubscribeBackup();
 
         _device.InputSourceNotified += (_, newSource) =>
         {
@@ -1760,7 +1767,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>The board implements this command (SYS.PAGE_COMMANDS).</summary>
     private bool Has(VendorCommand command) => _device.Implements(command);
 
-    private void FetchAll(string? platformOverride = null)
+    /// <summary>Re-read the whole state. False when the bulk read failed and
+    /// the view model still shows what it showed before (a backup must not
+    /// take that for the device's settings).</summary>
+    private bool FetchAll(string? platformOverride = null)
     {
         try
         {
@@ -1782,11 +1792,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 // Probe siggen support so features gated on it (sidebar
                 // Identify) work without opening the Test Signals window.
                 _ = FetchSiggenAsync();
-                return;
+                return true;
             }
             System.Diagnostics.Debug.WriteLine("[FetchAll] STORE.ALL_PARAMS could not be read");
         }
         catch { }
+        return false;
     }
 
     private void ApplyBulkParams(BulkParams bp, IReadOnlyList<Channel> outputs, int sourceNotifySeq)
@@ -3021,12 +3032,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
         CheckDirty();
     }
 
+    /// <summary>
+    /// Send a write on its own task, as these few setters always have (a
+    /// volume drag must not queue behind slower writes). During a device
+    /// backup or restore it goes through the ordered queue instead, so it is
+    /// sent in order with the rest and before the step that saves the state
+    /// (QuiesceAsync drains that queue).
+    /// </summary>
+    private void SendLoose(Action write)
+    {
+        if (DeviceFlowRunning) DeviceWrite(write);
+        else Task.Run(write);
+    }
+
     partial void OnMasterVolumeDbChanged(float value)
     {
         if (_applyingDeviceState == 0)
         {
             var send = value <= -127.5f ? -128f : MathF.Round(value, 1);
-            Task.Run(() => _device.SetMasterVolume(send));
+            SendLoose(() => _device.SetMasterVolume(send));
         }
         CheckDirty();
     }
@@ -3042,14 +3066,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // User volume range is [-60, 0]; firmware clamps but rounding here
             // keeps the dB readout stable and matches MasterVolumeDb's precision.
             var send = MathF.Round(Math.Clamp(value, -60f, 0f), 1);
-            Task.Run(() => _device.SetUserVolume(send));
+            SendLoose(() => _device.SetUserVolume(send));
         }
         CheckDirty();
     }
 
     partial void OnLgSoundSyncEnabledChanged(bool value)
     {
-        Task.Run(() => _device.SetLgSoundSyncEnabled(value));
+        SendLoose(() => _device.SetLgSoundSyncEnabled(value));
         CheckDirty();
     }
 
@@ -3057,7 +3081,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     partial void OnBypassChanged(bool value)
     {
         if (_applyingDeviceState == 0)
-            Task.Run(() => _device.SetBypass(value));
+            SendLoose(() => _device.SetBypass(value));
         BypassChanged?.Invoke(this, EventArgs.Empty);
         CheckDirty();
     }

@@ -58,6 +58,7 @@ public sealed partial class SettingsWindow : Window
 
     public SettingsWindow(MainViewModel vm)
     {
+        _vm = vm;
         try
         {
             Tracker = new PendingChangeTracker();
@@ -155,6 +156,8 @@ public sealed partial class SettingsWindow : Window
     /// <summary>A pending-changes prompt is on screen.</summary>
     private bool _confirming;
 
+    private readonly MainViewModel _vm;
+
     /// <summary>
     /// Close from code (the main window's Settings gear), asking about pending
     /// changes exactly as the close button does: <see cref="Window.Close"/>
@@ -200,7 +203,9 @@ public sealed partial class SettingsWindow : Window
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowClose || Tracker.Count == 0) return;
-        if (_confirming) { args.Cancel = true; return; }
+        // A device backup or restore holds the device: its prompt would save
+        // or revert on it mid-run. The window stays until the run ends.
+        if (_confirming || _vm.DeviceFlowRunning) { args.Cancel = true; return; }
 
         // We need a synchronous decision here, but ContentDialog is
         // async. The pattern: cancel the close, await the user's
