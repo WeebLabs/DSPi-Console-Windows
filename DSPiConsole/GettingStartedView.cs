@@ -137,7 +137,8 @@ public sealed class GettingStartedView : UserControl
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected) or nameof(MainViewModel.DeviceFirmwareVersion) or nameof(MainViewModel.FirmwareMatch)
-            or nameof(MainViewModel.IsBoardPresent) or nameof(MainViewModel.FirmwareInstallAvailable))
+            or nameof(MainViewModel.IsBoardPresent) or nameof(MainViewModel.FirmwareInstallAvailable)
+            or nameof(MainViewModel.HasUnsupportedBoard))
             Refresh();
     }
 
@@ -172,9 +173,10 @@ public sealed class GettingStartedView : UserControl
     /// for a bootloader, while detection is still looking and nothing has been
     /// committed.</summary>
     private FirmwareMatch? ConnectedDeviceMatch =>
-        !_confirmed && _vm.IsBoardPresent
+        !_confirmed && (_vm.IsBoardPresent || _vm.HasUnsupportedBoard)
         && _installer.State is FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard
-            ? _vm.FirmwareMatch : null;
+            // A board too new to read is newer still: never a plain install.
+            ? (_vm.HasUnsupportedBoard ? FirmwareMatch.DeviceNewer : _vm.FirmwareMatch) : null;
 
     private string DeviceVersion => _vm.DeviceFirmwareVersion?.ToString() ?? "unknown";
 
@@ -284,9 +286,13 @@ public sealed class GettingStartedView : UserControl
             "Firmware update available",
             $"Your DSPi is running firmware {DeviceVersion}; this Console pairs with {Bundled}. The device will restart into bootloader mode and come back updated. Audio stops until it finishes.",
             accessory: ActionButton("Update DSPi Firmware", BeginConnectedDeviceInstall, accentStyle: true)),
+        _ when _vm.HasUnsupportedBoard => FirmwareInstallUi.StateCard("", new SolidColorBrush(FirmwareInstallUi.Orange), false,
+            "This DSPi needs a newer Console",
+            $"Your DSPi runs firmware newer than this Console can use. A newer Console is the better fix. To downgrade the device to {Bundled} anyway, click Downgrade Firmware, then unplug it, hold BOOTSEL and plug it back in. Older firmware may reset settings stored on the board, such as its name.",
+            accessory: ActionButton("Downgrade Firmware", BeginConnectedDeviceInstall, accentStyle: false)),
         _ => FirmwareInstallUi.StateCard("", new SolidColorBrush(FirmwareInstallUi.Orange), false,
             "This would be a downgrade",
-            $"Your DSPi is running firmware {DeviceVersion}, which is newer than this Console expects ({Bundled}). A newer Console is the better fix, but you can downgrade the device to match this one.",
+            $"Your DSPi is running firmware {DeviceVersion}, which is newer than this Console expects ({Bundled}). A newer Console is the better fix, but you can downgrade the device to match this one. Older firmware may reset settings stored on the board, such as its name.",
             accessory: ActionButton("Downgrade Firmware", BeginConnectedDeviceInstall, accentStyle: false)),
     };
 
@@ -322,7 +328,15 @@ public sealed class GettingStartedView : UserControl
         {
             _rebootRequested = true;
             var device = _vm.Device;
-            _ = Task.Run(() => { try { device.EnterBootloaderMode(); } catch { } });
+            var dispatcher = DispatcherQueue;
+            _ = Task.Run(() =>
+            {
+                bool sent;
+                try { sent = device.EnterBootloaderMode(); } catch { sent = false; }
+                // Turned down (another console holds the lock, or a legacy board
+                // failed the request): back to the offer instead of waiting forever.
+                if (!sent) dispatcher.TryEnqueue(() => { if (_rebootRequested) ResetInstallRun(); });
+            });
         }
         Refresh();
     }

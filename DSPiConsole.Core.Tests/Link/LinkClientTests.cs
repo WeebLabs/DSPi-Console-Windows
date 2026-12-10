@@ -156,8 +156,29 @@ public class LinkClientTests
         await client.ConnectAsync(Endpoint, "PC", "tok", "11111111-2222-3333-4444-555555555555");
         await hub.ExpectAsync<LinkHelloClient>();
         await hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
-        await Until(() => client.State.NeedsPairing);
-        Assert.True(await hub.QuietAsync(300), "the token was sent to a hub that didn't issue it");
+        // Not a pairing prompt: pairing here would file this hub's token under
+        // the expected hub, and giving up would delete the real one.
+        var state = await Reach(client, LinkClientPhase.Failed);
+        Assert.False(state.NeedsPairing);
+        Assert.False(state.TokenRefused);
+        // The next thing the hub hears is the close, never the token.
+        Assert.IsType<FakeLinkHub.Closed>(await hub.NextAsync());
+    }
+
+    [Fact]
+    public async Task ARateLimitedTokenIsKept()
+    {
+        await using var hub = new FakeLinkHub();
+        using var client = Client(hub);
+        await client.ConnectAsync(Endpoint, "PC", "tok");
+        await hub.ExpectAsync<LinkHelloClient>();
+        await hub.SendAsync(FakeLinkHub.Hello(LinkAuthMode.Pin));
+        var auth = await hub.ExpectAsync<LinkAuthToken>();
+        // Someone else's wrong PINs from this address: nothing against the token.
+        await hub.SendAsync(new LinkErr(LinkErrorCode.RateLimited, auth.Id));
+        var state = await Reach(client, LinkClientPhase.Failed);
+        Assert.False(state.TokenRefused);
+        Assert.False(state.NeedsPairing);
     }
 
     [Fact]

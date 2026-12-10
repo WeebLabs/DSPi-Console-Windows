@@ -1262,14 +1262,28 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public byte SetOutputPinValue(int pinOutputId, byte pin)
     {
         byte before = GetOutputPinValue(pinOutputId);
+        bool hasRight = PwmSupported && pinOutputId < NumOutputSlots;
+        byte beforeR = hasRight ? GetOutputPinR(pinOutputId) : (byte)0;
         var status = _device.SetOutputPin(pinOutputId, pin);
         if (status == Usb.PinConfigResult.Success)
         {
             _outputPins[pinOutputId] = pin;
             // A left pin that breaks the pair moves the right pin to its
             // partner, whatever the slot type.
-            if (PwmSupported && pinOutputId < NumOutputSlots) FetchOutputPinR(pinOutputId);
-            if (before != pin) RecordIoUndo(() => SetOutputPinValue(pinOutputId, before), c => { if (c.OutputPins is { } a && pinOutputId < a.Length) a[pinOutputId] = before; });
+            if (hasRight) FetchOutputPinR(pinOutputId);
+            // The undo puts the right pin back too: the firmware only restores
+            // the default pairing (left ^ 1), not a right pin chosen apart.
+            bool rightMoved = hasRight && GetOutputPinR(pinOutputId) != beforeR;
+            if (before != pin) RecordIoUndo(() =>
+                {
+                    SetOutputPinValue(pinOutputId, before);
+                    if (rightMoved && GetOutputPinR(pinOutputId) != beforeR) SetOutputPinR(pinOutputId, beforeR);
+                },
+                c =>
+                {
+                    if (c.OutputPins is { } a && pinOutputId < a.Length) a[pinOutputId] = before;
+                    if (rightMoved && c.OutputPinsR is { } r && pinOutputId < r.Length) r[pinOutputId] = beforeR;
+                });
             CheckDirty();
         }
         return status;
@@ -3842,20 +3856,36 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _suppressUndoRecording = true;    // undo SETs must not re-record
         try
         {
-            await Task.Run(() =>
+            bool incomplete = await Task.Run(() =>
             {
                 if (target != null)
                 {
                     // Back to the baseline in the order the board accepts
-                    // (release, store, move, start).
-                    var (problems, notes) = ApplyPinIO(target);
+                    // (release, store, move, start). The input source is not
+                    // output configuration: it stays where the user put it,
+                    // as on the Mac (DSPi_ConsoleApp.swift, target.inputSource = nil).
+                    var io = target.Clone();
+                    io.InputSource = null;
+                    var (problems, notes) = ApplyPinIO(io);
                     var said = problems.Concat(notes).ToList();
                     if (said.Count > 0) DeviceRefusal.Show("Revert: " + string.Join("; ", said), null);
-                    return;
+                    return problems.Count > 0;
                 }
                 for (int i = log.Count - 1; i >= 0; i--)
                     log[i](); // restore that edit's pre-change value
+                return false;
             });
+            // Part of it was refused: keep the way back, so Discard can try
+            // again once whatever blocked it is out of the way.
+            if (incomplete)
+                lock (_ioUndoLock)
+                {
+                    if (_pinIOBaseline == null && _ioUndoLog.Count == 0)
+                    {
+                        _pinIOBaseline = target;
+                        _ioUndoLog.AddRange(log);
+                    }
+                }
         }
         finally
         {

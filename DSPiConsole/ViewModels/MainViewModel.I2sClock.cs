@@ -113,7 +113,16 @@ public partial class MainViewModel
         byte want = (byte)(mode == I2sClock.ModeSlave ? I2sClock.ModeSlave : I2sClock.ModeMaster);
         if (!_device.SetI2SClockMode(want)) return;
 
+        // The board switches in its main loop, slowly when I2S is the live
+        // source (the input restarts), and the GET reports the live mode: wait
+        // for it, up to 3 s as the Mac does. Callers are off the UI thread.
         var live = _device.GetI2SClockMode();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (live != want && live != null && clock.ElapsedMilliseconds < 3000)
+        {
+            System.Threading.Thread.Sleep(50);
+            live = _device.GetI2SClockMode();
+        }
         _i2sClockMode = live ?? want;
         if (before != _i2sClockMode) RecordIoUndo(() => SetI2sClockMode(before), c => { if (c.ClockMode != null) c.ClockMode = before; });
         _i2sSlaveStatus = _device.GetI2SSlaveStatus();

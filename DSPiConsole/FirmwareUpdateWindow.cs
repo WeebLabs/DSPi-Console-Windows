@@ -54,7 +54,8 @@ public sealed class FirmwareUpdateWindow : Window
     public bool IsWriting => _installer.State is FirmwareInstallState.Writing;
 
     private static string Bundled => AppInfo.ExpectedFirmware?.ToString() ?? "unknown";
-    private string? DeviceVersion => _vm.IsBoardPresent ? _vm.DeviceFirmwareVersion?.ToString() : null;
+    private string? DeviceVersion => _vm.HasUnsupportedBoard ? "Newer than this Console"
+        : _vm.IsBoardPresent ? _vm.DeviceFirmwareVersion?.ToString() : null;
 
     /// <summary>The selected board is on another computer's hub: firmware
     /// installs over USB only (N6), so this window can't restart it.</summary>
@@ -62,7 +63,9 @@ public sealed class FirmwareUpdateWindow : Window
     /// <summary>The selected board is reached over this PC's Wi-Fi: the
     /// bootloader request could only travel the radio, so installs need USB.</summary>
     private bool WifiBoard => !_vm.FirmwareInstallAvailable && _vm.IsDeviceConnected;
-    private bool Downgrade => _vm.FirmwareMatch == FirmwareMatch.DeviceNewer;
+    /// <summary>The board runs newer firmware than this Console ships, read or,
+    /// on a board whose protocol is too new to read, known from that alone.</summary>
+    private bool Downgrade => _vm.FirmwareMatch == FirmwareMatch.DeviceNewer || _vm.HasUnsupportedBoard;
     private string PrimaryTitle => Downgrade ? "Downgrade" : "Update Firmware";
 
     public FirmwareUpdateWindow(MainViewModel vm, Action exportConfiguration)
@@ -154,7 +157,7 @@ public sealed class FirmwareUpdateWindow : Window
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected) or nameof(MainViewModel.DeviceFirmwareVersion) or nameof(MainViewModel.FirmwareMatch)
-            or nameof(MainViewModel.CanEnterBootloader) or nameof(MainViewModel.IsBoardPresent)
+            or nameof(MainViewModel.CanEnterBootloader) or nameof(MainViewModel.IsBoardPresent) or nameof(MainViewModel.HasUnsupportedBoard)
             or nameof(MainViewModel.FirmwareInstallAvailable))
             Refresh();
     }
@@ -182,7 +185,7 @@ public sealed class FirmwareUpdateWindow : Window
             warning.Children.Add(new FontIcon { Glyph = "", FontSize = 10, Foreground = orange, VerticalAlignment = VerticalAlignment.Center });
             warning.Children.Add(new TextBlock
             {
-                Text = "The device is newer than this Console, so this would be a downgrade.",
+                Text = "The device is newer than this Console, so this would be a downgrade. Older firmware may reset settings stored on the board, such as its name.",
                 FontSize = 10, Foreground = orange, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
             });
             _summary.Children.Add(warning);
@@ -231,6 +234,9 @@ public sealed class FirmwareUpdateWindow : Window
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.CanEnterBootloader => StateCard("", accent, false,
                 "Ready when you are",
                 $"Click {PrimaryTitle} to begin. The device will restart into bootloader mode, and audio will stop until the update finishes. Nothing is written without this click."),
+            FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.HasUnsupportedBoard => StateCard("", new SolidColorBrush(Orange), false,
+                "This board needs a newer Console",
+                $"It runs firmware newer than this Console can use, so it can't be restarted from here. A newer Console is the better fix. To downgrade it anyway, click {PrimaryTitle}, then unplug the board, hold BOOTSEL and plug it back in."),
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard => StateCard("", _secondary, false,
                 "Connect a board",
                 "No device is connected. Hold the BOOTSEL button while plugging a board in, and it will appear here."),
@@ -397,7 +403,30 @@ public sealed class FirmwareUpdateWindow : Window
     {
         if (!_vm.CanEnterBootloader) return;
         var device = _vm.Device;
-        _ = Task.Run(() => { try { device.EnterBootloaderMode(); } catch { } });
+        var dispatcher = DispatcherQueue;
+        _ = Task.Run(() =>
+        {
+            bool sent;
+            try { sent = device.EnterBootloaderMode(); } catch { sent = false; }
+            if (!sent) dispatcher.TryEnqueue(BootloaderRefused);
+        });
+    }
+
+    /// <summary>The board turned the restart down (another console holds its
+    /// lock, or a legacy board failed the request): stop waiting and say why.</summary>
+    private void BootloaderRefused()
+    {
+        if (!_rebootRequested || Content?.XamlRoot == null) return;
+        ResetRun();
+        bool locked = _vm.Device.LockRefusedRecently;
+        _ = new ContentDialog
+        {
+            Title = locked ? "Device in use" : "The board didn't restart",
+            Content = locked ? $"{Usb.Transport.LinkLockNotice.LastRefusal}. Nothing was changed{Usb.Transport.LinkLockNotice.RetryHint}."
+                : "The DSPi didn't restart into bootloader mode. Try again, or unplug it, hold BOOTSEL and plug it back in.",
+            CloseButtonText = "OK",
+            XamlRoot = Content.XamlRoot,
+        }.ShowAsync();
     }
 
     /// <summary>Starts over: the window's flags and the installer's freeze and
@@ -423,6 +452,11 @@ internal sealed class ViewModelFirmwareVerifier : IFirmwareVerifier, IDisposable
     private readonly MainViewModel _vm;
     private readonly DispatcherQueue _dispatcher;
     private volatile bool _sawDisconnected;
+    /// <summary>The serial of the board being updated, when it was connected
+    /// here at the start: only that board's version counts. Another DSPi on
+    /// the same PC can be picked up while this one is in its bootloader.</summary>
+    private volatile string? _expectedSerial;
+    private int _reselecting;
 
     public ViewModelFirmwareVerifier(MainViewModel vm, DispatcherQueue dispatcher)
     {
@@ -434,7 +468,12 @@ internal sealed class ViewModelFirmwareVerifier : IFirmwareVerifier, IDisposable
 
     /// <summary>For a new run: a board left connected from the last one has
     /// not been rewritten, so it must drop off before it can count.</summary>
-    public void Reset() => _sawDisconnected = !_vm.IsBoardPresent;
+    public void Reset()
+    {
+        _sawDisconnected = !_vm.IsBoardPresent;
+        _expectedSerial = _vm.IsBoardPresent && _vm.Device.SelectedDeviceInfo is { Kind: DeviceLinkKind.Usb } info
+            ? info.Serial : null;
+    }
 
     public void Dispose() => _vm.PropertyChanged -= OnVmPropertyChanged;
 
@@ -460,9 +499,35 @@ internal sealed class ViewModelFirmwareVerifier : IFirmwareVerifier, IDisposable
     private Task<FirmwareVersion?> ReadAsync()
     {
         var done = new TaskCompletionSource<FirmwareVersion?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_dispatcher.TryEnqueue(() =>
-                done.TrySetResult(_sawDisconnected && _vm.IsBoardPresent ? _vm.DeviceFirmwareVersion : null)))
+        if (!_dispatcher.TryEnqueue(() => done.TrySetResult(ReadOnUiThread())))
             done.TrySetResult(null);
         return done.Task;
+    }
+
+    private FirmwareVersion? ReadOnUiThread()
+    {
+        if (!_sawDisconnected || !_vm.IsBoardPresent) return null;
+        if (_expectedSerial is { } serial && _vm.Device.SelectedDeviceInfo?.Serial != serial)
+        {
+            // Another board took its place while it restarted: go back to the
+            // updated one once it is listed again, and read nothing until then.
+            foreach (var d in _vm.Device.AvailableDevicesList)
+                if (d.Serial == serial && d.Kind == DeviceLinkKind.Usb)
+                {
+                    // Off the UI thread, as the device picker does; one at a time.
+                    if (Interlocked.Exchange(ref _reselecting, 1) == 0)
+                    {
+                        var device = _vm.Device;
+                        _ = Task.Run(() =>
+                        {
+                            try { device.SelectDevice(d); } catch { }
+                            finally { Interlocked.Exchange(ref _reselecting, 0); }
+                        });
+                    }
+                    break;
+                }
+            return null;
+        }
+        return _vm.DeviceFirmwareVersion;
     }
 }

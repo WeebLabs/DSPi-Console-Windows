@@ -166,12 +166,6 @@ public struct SpdifRxStatus
     public uint SampleRate;
     public uint ParityErrors;
     public ushort FifoFillPct;
-    /// <summary>The receiver library's own state: 0 no signal, 1 waiting
-    /// for a stable signal, 2 stable (debug byte 14).</summary>
-    public byte LibState;
-    /// <summary>High nibble: on-stable callbacks; low nibble: on-lost-stable
-    /// callbacks (debug byte 15).</summary>
-    public byte CallbackCounts;
 }
 
 /// <summary>
@@ -1938,7 +1932,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>Stage a siggen config (0xA4). Does NOT start playback — follow with
     /// SiggenControl(Start). Returns false if the firmware rejects (STALL).</summary>
     public bool SetSiggenConfig(SiggenConfig config) =>
-        ControlTransferOut(VC.MEAS.SIGGEN_CONFIG, 0, config.ToBytes());
+        ControlTransferOut(VC.MEAS.SIGGEN_CONFIG, 0, config.ToBytes(), wait: true);
 
     /// <summary>Start/stop the generator: action = SiggenControl.Start/Stop/StopNow,
     /// MEAS.SIGGEN_START, SIGGEN_STOP (fade) or SIGGEN_STOP_NOW.</summary>
@@ -1951,7 +1945,8 @@ public partial class DspDevice : ObservableObject, IDisposable
             Core.Models.SiggenControl.StopNow => VC.MEAS.SIGGEN_STOP_NOW,
             _ => (VendorCommand?)null,
         };
-        return command is { } c && Set(c) == LinkStatus.Ok;
+        // Waited for, so a refusal over DSPi Link is reported (the Mac's setAndWait).
+        return command is { } c && SetAndWait(c) == LinkStatus.Ok;
     }
 
     /// <summary>Read live generator status (0xA7). Null on STALL/failure.</summary>
@@ -2000,8 +1995,7 @@ public partial class DspDevice : ObservableObject, IDisposable
             SampleRate = BitConverter.ToUInt32(r, 4),
             ParityErrors = BitConverter.ToUInt32(r, 8),
             FifoFillPct = BitConverter.ToUInt16(r, 12),
-            LibState = r[14],
-            CallbackCounts = r[15],
+            // Bytes 14-15 are reserved since 1.1.7 (spdif_input.h).
         };
     }
 

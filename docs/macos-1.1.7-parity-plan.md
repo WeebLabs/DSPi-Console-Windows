@@ -678,6 +678,14 @@ Release
 - Live sweep: `DSPiConsole.Core.Tests/Live/` (trait `Category=LiveHardware`). `DSPI_LIVE_SWEEP=1` (EveryCommand, EveryCommandOverLink, ReplyDecoding), `DSPI_LIVE_FLASH_SWEEP=1` (FlashCommands), `DSPI_LIVE_AUDIO_SWEEP=1` (AudioFollowsSettings), `DSPI_LIVE_FLASH_RESTORE=<backup file>` (RestoreFlashBackup), optional `DSPI_SWEEP_SERIAL`, `DSPI_SWEEP_REPORT`. App must be closed (WinUSB is one process). Drives DspDevice, not MainViewModel (WinUI project can't be built in tests).
 - Sweep audit fixed: radio configs (Wi-Fi control, AirPlay, Bluetooth) lost to the flash pass's factory reset; independent-IO-mode values not restored by the image; no try/finally or usable backup (now timestamped, full, replayable); empty starting slot not reloaded; command-sweep exits that skipped restores; speaker-unsafe candidate values (now mutes all outputs first and only moves values in the safe direction); the Link test hub open to the LAN as admin (now PIN mode before it listens); RP2040 indexes; linked-limiter neighbour; factory reset and preset load counted before they took effect; several boards.
 
+**Catch-up audit (2026-12-10):** P1-P6, P8 and the two commits after P10 (6 auditors; P7, P9 and P10 were audited on completion). Found and fixed:
+- P3: the update verifier accepted whichever board the transport switched to (two DSPis on one PC), now only the flashed board's serial; a board too new to read was never offered as a downgrade (no warning); a refused bootloader request left the window spinning.
+- P1/P4: band writes over DSPi Link that the board answered VC_ERR_BUSY were dropped (the pump now resends 0x04/0x17 too, spec 8.1); a band record still being resent could land after a bypass toggle with a stale flag (bypass now patches it, at both the device and the pump).
+- P5: any auth.token failure (rate_limited included) deleted the stored token, now only unauthenticated; a different hub answering at the address deleted or overwrote the real hub's token, now the connection fails instead; an open-access session could survive a switch to PIN mode by a race.
+- P6: Settings Discard also switched the input source back (the Mac clears it); a partly refused Revert left changes that could never be discarded; Reset Pins sent MCK pin 13 on RP2040 (21 there); the I2S clock-mode change in a pin apply wasn't waited for (now up to 3 s); a left-pin undo lost a right PWM pin chosen apart.
+- P8 and after: a failed Forget Bluetooth Pairings was hidden behind an earlier "Saved"; siggen config/start didn't wait over Link, so Rejected never showed; SetAndWait didn't wait for band writes.
+- P2: nothing material; S/PDIF debug fields that 1.1.7 reserves removed from Statistics. Not fixed (low confidence): BAND_BYPASS sets no ExpectEcho.
+
 ## 6. Open questions for the user
 D1-D9 above. Most urgent:
 - **D2:** will you bring dspi-link up to date first?

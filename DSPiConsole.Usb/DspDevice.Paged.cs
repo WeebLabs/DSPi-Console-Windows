@@ -58,6 +58,12 @@ public partial class DspDevice
     private static bool IsBandWrite(VendorCommand command) =>
         command == VC.FILTER.BAND || command == VC.FILTER.BAND_BYPASS;
 
+    /// <summary>Band records being resent, by band address. A bypass write to the
+    /// same band patches the record's bypass byte, so a record still waiting on a
+    /// busy slot cannot land after the bypass with a stale flag (the Mac's
+    /// BandWriter.writeBypass).</summary>
+    private readonly Dictionary<ushort, byte[]> _pendingBandRecords = new();
+
     /// <summary>Numbers every SET per (command, wValue), so a resend can tell that
     /// a newer write to the same control has gone out since: the old value must
     /// not land after it (spec 8.1).</summary>
@@ -178,7 +184,7 @@ public partial class DspDevice
     {
         if (Precheck(command, get: false, payload.Length) is { } refused) return refused;
         long sequence = BeginWrite(command, wValue);
-        if (IsBandWrite(command)) return SetBand(command, wValue, payload, sequence);
+        if (IsBandWrite(command)) return SetBand(command, wValue, payload, sequence, wait);
         var status = Send(command, wValue, payload, wait);
         foreach (var delay in RetryDelays)
         {
@@ -197,23 +203,44 @@ public partial class DspDevice
 
     /// <summary>A band write, resent on a retryable status within the band budget
     /// (see <see cref="BandRetryDelay"/>).</summary>
-    private LinkStatus SetBand(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload, long sequence)
+    private LinkStatus SetBand(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload, long sequence, bool wait)
     {
-        bool backedOff = false;
-        var window = System.Diagnostics.Stopwatch.StartNew();
-        while (true)
+        bool record = command == VC.FILTER.BAND && payload.Length > 1;
+        byte[] data = payload.ToArray();
+        lock (_pendingBandRecords)
         {
-            var status = _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
-            if (!status.IsRetryable()) return status;
-            if (window.Elapsed >= BandBusyBudget)
+            if (record) _pendingBandRecords[wValue] = data;
+            else if (command == VC.FILTER.BAND_BYPASS && data.Length > 0
+                     && _pendingBandRecords.TryGetValue(wValue, out var pending))
+                pending[1] = data[0];
+        }
+        try
+        {
+            bool backedOff = false;
+            var window = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
             {
-                if (backedOff) return status;
-                backedOff = true;
-                Pause(BandBusyBackoff);
-                window.Restart();
+                byte[] send;
+                lock (_pendingBandRecords) send = (byte[])data.Clone();
+                var status = Send(command, wValue, send, wait);
+                if (!status.IsRetryable()) return status;
+                if (window.Elapsed >= BandBusyBudget)
+                {
+                    if (backedOff) return status;
+                    backedOff = true;
+                    Pause(BandBusyBackoff);
+                    window.Restart();
+                }
+                else Pause(BandRetryDelay);
+                if (!IsLatestWrite(command, wValue, sequence)) return LinkStatus.Ok;
             }
-            else Pause(BandRetryDelay);
-            if (!IsLatestWrite(command, wValue, sequence)) return LinkStatus.Ok;
+        }
+        finally
+        {
+            if (record)
+                lock (_pendingBandRecords)
+                    if (_pendingBandRecords.TryGetValue(wValue, out var mine) && ReferenceEquals(mine, data))
+                        _pendingBandRecords.Remove(wValue);
         }
     }
 

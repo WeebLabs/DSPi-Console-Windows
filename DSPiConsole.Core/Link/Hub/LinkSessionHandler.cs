@@ -274,6 +274,16 @@ public sealed class LinkSessionHandler : ILinkConnection
             // one that presented its token.
             session.Role = role = _hub.Auth.AuthMode == LinkAuthMode.None ? LinkRole.Admin : current.Role;
         }
+        else if (_hub.Auth.AuthMode != LinkAuthMode.None)
+        {
+            // Let in under open access, but pairing was switched on between
+            // that check and registering: AuthModeChanged missed this session,
+            // so close it as it would have (4002), never an admin in PIN mode.
+            var tell = session.OnClosedByHub;   // CloseSession clears it
+            _hub.CloseSession(session.Id);
+            tell?.Invoke();
+            return;
+        }
         LinkLog.Write($"hub: session {session.Id} ({role}) for {_peer}");
         if (reply is { } id)
         {

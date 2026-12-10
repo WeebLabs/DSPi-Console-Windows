@@ -489,6 +489,7 @@ public sealed class LinkClient : IDisposable
     {
         string? token;
         string name;
+        bool otherHub = false;
         lock (_lock)
         {
             if (!IsLiveLocked(generation)) return;
@@ -502,9 +503,20 @@ public sealed class LinkClient : IDisposable
             {
                 LinkLog.Write($"client: hello names hub {hello.Hub.Id}, not the token's {owner}: token withheld");
                 token = null;
+                otherHub = true;
             }
             _pendingTokenHubId = null;
             name = _clientName;
+        }
+
+        if (otherHub)
+        {
+            // Another hub answers at this address. Pairing here would store its
+            // token as the expected hub's, and giving up would delete the real
+            // one: stop instead, keeping the token for the hub it belongs to.
+            Shutdown(generation, new LinkClientState(LinkClientPhase.Failed,
+                Reason: $"A different hub ({hello.Hub.Name}) now answers at this address."), closeNormally: true);
+            return;
         }
 
         if (hello.Auth == LinkAuthMode.None)
@@ -553,10 +565,20 @@ public sealed class LinkClient : IDisposable
                 // for a PIN the token doesn't need.
                 Shutdown(generation, new LinkClientState(LinkClientPhase.Failed, Reason: "The hub didn't answer in time."), closeNormally: true);
             }
-            catch (Exception e) when (e is LinkRequestException or JsonException)
+            catch (LinkRequestException e) when (e.Code == LinkErrorCode.Unauthenticated)
             {
                 // The hub refused the token: pair again.
                 Publish(new LinkClientState(LinkClientPhase.AwaitingAuth, NeedsPairing: true, TokenRefused: true), generation);
+            }
+            catch (Exception e) when (e is LinkRequestException or JsonException)
+            {
+                // Anything else (rate_limited after someone else's wrong PINs,
+                // an answer we couldn't read) says nothing against the token:
+                // keep it and try again later (spec 7.1, 8.1).
+                Shutdown(generation, new LinkClientState(LinkClientPhase.Failed,
+                    Reason: e is LinkRequestException { Code: LinkErrorCode.RateLimited }
+                        ? "The hub is turning connections away for a moment." : "The hub didn't accept the connection."),
+                    closeNormally: true);
             }
         });
     }

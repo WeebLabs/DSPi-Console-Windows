@@ -373,14 +373,6 @@ public sealed class StatsWindow : Window
                     rows.Add(Info("Late Blocks", bs.LateBlocks == 255 ? "255+" : bs.LateBlocks.ToString()));
                 }
             }
-            if (rx.State != SpdifInputState.Inactive)
-            {
-                rows.Add(Rule());
-                rows.Add(SectionLabel("DEBUG"));
-                rows.Add(Info("Library State", rx.LibState switch { 0 => "No Signal", 1 => "Waiting Stable", 2 => "Stable", var l => $"Unknown ({l})" }));
-                rows.Add(Info("Stable Callbacks", ((rx.CallbackCounts >> 4) & 0x0F).ToString()));
-                rows.Add(Info("Lost Callbacks", (rx.CallbackCounts & 0x0F).ToString()));
-            }
             Add(Section("S/PDIF INPUT", rows.ToArray()));
         }
 

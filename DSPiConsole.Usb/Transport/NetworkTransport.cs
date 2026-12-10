@@ -774,6 +774,31 @@ public sealed class NetworkTransport : IDspTransport
     private int _inflight;
     private TaskCompletionSource _slotFreed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>FILTER.BAND records queued or being resent, by band address. A
+    /// BAND_BYPASS to the same band patches the record's bypass byte (payload
+    /// byte 1), so a record resent after a busy slot cannot land after the
+    /// bypass with a stale flag (the Mac's BandWriter.writeBypass). Under _pumpLock.</summary>
+    private readonly Dictionary<(ushort WValue, ushort WIndex), byte[]> _bandRecords = new();
+
+    private static bool Is(LinkCmdRequest r, VendorCommand c) => r.BRequest == c.Number && (r.WIndex >> 8) == c.Page;
+
+    private void TrackBandRecord(LinkCmdRequest request, Task<LinkCmdResponse> done)
+    {
+        var key = (request.WValue, request.WIndex);
+        if (Is(request, VC.FILTER.BAND) && request.Payload.Length > 1)
+        {
+            var payload = request.Payload;
+            _bandRecords[key] = payload;
+            done.ContinueWith(_ =>
+            {
+                lock (_pumpLock)
+                    if (_bandRecords.TryGetValue(key, out var p) && ReferenceEquals(p, payload)) _bandRecords.Remove(key);
+            }, TaskScheduler.Default);
+        }
+        else if (Is(request, VC.FILTER.BAND_BYPASS) && _bandRecords.TryGetValue(key, out var record))
+            record[1] = request.Payload[0];
+    }
+
     private Task<LinkCmdResponse> Submit(LinkCmdRequest request)
     {
         var done = new TaskCompletionSource<LinkCmdResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -781,7 +806,11 @@ public sealed class NetworkTransport : IDspTransport
         done.Task.ContinueWith(_ => Interlocked.Decrement(ref _unfinished), TaskScheduler.Default);
         long seq = Interlocked.Increment(ref _seq);
         if (request.Direction == LinkDirection.Set && request.Payload.Length > 0)
-            lock (_pumpLock) _newestSet[(request.BRequest, request.WValue, request.WIndex)] = (seq, done.Task);
+            lock (_pumpLock)
+            {
+                _newestSet[(request.BRequest, request.WValue, request.WIndex)] = (seq, done.Task);
+                TrackBandRecord(request, done.Task);
+            }
         if (!_queue.Writer.TryWrite(new Pending(request, done, seq)))
             done.TrySetResult(new LinkCmdResponse(0, LinkStatus.NoDevice));
         return done.Task;
@@ -833,7 +862,10 @@ public sealed class NetworkTransport : IDspTransport
                 for (int attempt = 0; attempt <= MaxRetries; attempt++)
                 {
                     response = await _client.CommandAsync(pending.Request).ConfigureAwait(false);
-                    if (response.Status is not (LinkStatus.RateLimited or LinkStatus.Busy)) break;
+                    // Spec 8.1: resend unchanged only on BUSY, BULK_LOCKED, the
+                    // board's VC_ERR_BUSY (one band slot per board) and RATE_LIMITED.
+                    if (response.Status is not (LinkStatus.RateLimited or LinkStatus.Busy
+                        or LinkStatus.BulkLocked or LinkStatus.VcBusy)) break;
                     if (pending.Request.Direction == LinkDirection.Set && Superseded(pending))
                     {
                         // A newer value for the same parameter is already on its

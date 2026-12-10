@@ -162,6 +162,8 @@ public partial class MainViewModel
         if (BluetoothLocked) return;
         BluetoothForgetting = true;
         BluetoothError = null;
+        // An earlier Apply's "Saved to the device" would hide this one's error.
+        BluetoothApplyStatus = null;
         BluetoothPairingsForgotten = false;
         OnPropertyChanged(BluetoothProperty);
         string? error = await Task.Run(() =>

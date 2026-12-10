@@ -637,7 +637,9 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
                 : null,
             BckPins = new[] { (byte)14, vm.I2sBckPinSlave },
             MckEnabled = false,
-            MckPin = 13,
+            // The firmware default (config.h PICO_I2S_MCK_PIN): GPIO 13 is no
+            // clock output on an RP2040, which refuses it.
+            MckPin = (byte)(vm.Platform == "RP2350" ? 13 : 21),
             MckMultiplier = 128,
         };
         var (problems, notes) = await Task.Run(() => vm.ApplyPinIO(target));
