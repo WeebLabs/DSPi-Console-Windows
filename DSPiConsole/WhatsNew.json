@@ -6,10 +6,11 @@
       "A DSPi on a Pico W or Pico 2 W can be controlled over Wi-Fi. Plug it in once, join it to your network and turn on Wi-Fi Control under Settings > Connectivity > Wi-Fi. From then on it appears in the device list over Wi-Fi, marked with a Wi-Fi symbol.",
       "Unplug the cable and Console carries on over Wi-Fi without disconnecting. Plug it back in and Console returns to USB.",
       "Only one computer controls a DSPi over Wi-Fi at a time. If another one has it, Console names it and offers Take Control.",
-      "Pin, clock and Control Interfaces settings, factory reset and firmware installs need the USB cable. Over Wi-Fi they are greyed out.",
+      "Over Wi-Fi, every setting can be changed except Control Interfaces, the Wi-Fi and Bluetooth pages, and firmware installs. Those need the USB cable and are greyed out until it is plugged in.",
+      "A factory reset keeps the board's Wi-Fi and Bluetooth settings, so a reset sent over Wi-Fi does not cut the connection.",
       "A DSPi with a radio can play audio from a phone, tablet or computer as a Bluetooth speaker. Turn it on under Settings > Connectivity > Bluetooth, pair your device, then choose Bluetooth as the input source.",
       "Settings > Connectivity > Bluetooth also shows whether audio is playing, controls whether the DSPi can be found and connected to, and can forget every pairing.",
-      "An output can play its stereo pair as PWM on two pins, with no S/PDIF or I2S hardware. Choose PWM as its type under Settings > System > Main Outputs and pick a quality level. PWM needs a latency target of 3 ms or more.",
+      "An output can play its stereo pair as PWM on two pins, with no S/PDIF or I2S hardware. Under Settings > System > Main Outputs, choose PWM (Low), PWM (Med) or PWM (High) as its type. PWM needs a latency target of 3 ms or more.",
       "Control Surfaces can show the Bluetooth track playing on a display page and control playback, and long text on a display scrolls at a speed you choose.",
       "Settings has a new Connectivity group holding Wi-Fi, Bluetooth and DSPi Link. Globals is now General > Device, Background is now General > App and also holds the preset save button option, and External Mute Control has moved to System."
     ]

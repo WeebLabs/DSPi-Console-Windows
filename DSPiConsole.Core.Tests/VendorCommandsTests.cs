@@ -80,8 +80,11 @@ public class VendorCommandsTests
         Assert.True(bulk.Flags.HasFlag(VendorCommandFlags.Bulk));
         Assert.Equal(VendorAddressKind.Offset, bulk.Address);
 
+        // Firmware 908d029 leaves WIRED_ONLY on the bootloader entry alone.
+        var boot = VendorCommandRegistry.Info(VC.SYS.ENTER_BOOTLOADER)!;
+        Assert.True(boot.Flags.HasFlag(VendorCommandFlags.WiredOnly));
         var country = VendorCommandRegistry.Info(VC.RADIO.WIFI_COUNTRY)!;
-        Assert.True(country.Flags.HasFlag(VendorCommandFlags.WiredOnly));
+        Assert.False(country.Flags.HasFlag(VendorCommandFlags.WiredOnly));
         Assert.Equal("DSPI_RADIO", country.Build);
 
         var band = VendorCommandRegistry.Info(VC.FILTER.BAND)!;

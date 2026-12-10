@@ -88,7 +88,7 @@ public static class VC
         public static readonly VendorCommand OUTPUT_CONFIG_MODE = new(0x0220);
         /// <summary>Persist the live IO config to the device-wide block. SET.</summary>
         public static readonly VendorCommand OUTPUT_CONFIG_SAVE = new(0x0221);
-        /// <summary>Reset the live state to factory defaults; stored presets are kept and no flash is written. SET.</summary>
+        /// <summary>Reset the live state to factory defaults; stored presets and radio settings are kept and no flash is written. SET.</summary>
         public static readonly VendorCommand FACTORY_RESET = new(0x0230);
         /// <summary>WireBulkParams V38; a SET must be the whole struct. GET and SET.</summary>
         public static readonly VendorCommand ALL_PARAMS = new(0x0240);
@@ -704,7 +704,7 @@ public static class VC
         public static readonly VendorCommand BT_SNOOP_READ = new(0xF072);
         /// <summary>u32 SETUPs queued, EP0 stages done; u16 bus resets, unplugs, suspends, resumes, mounts, unmounts; u8[8] last SETUP; u32 ms since it (0xFFFFFFFF none); u8 flags (1 mounted, 2 suspended, 4 ready), previous reset (0 power-on, 1 watchdog timeout, 2 software); u16 control requests the stack processed (low 16 bits); u32[4] previous boot's copy. GET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
         public static readonly VendorCommand USB_HEALTH = new(0xF074);
-        /// <summary>u8 stored wireless control enable bits (RADIO_CTRL_*), which factory reset clears; SET queues a write. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
+        /// <summary>u8 stored wireless control enable bits (RADIO_CTRL_*), kept by factory reset; SET queues a write. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
         public static readonly VendorCommand RADIO_CTRL_ENABLE = new(0xF075);
         /// <summary>u16 peak us per phase (BT bring-up, Wi-Fi idle, connecting, joined, scan), u16 worst us, u16[4] its split (service, Wi-Fi, BT, rest); u32 ms since it (0xFFFFFFFF none); u8 phase, Wi-Fi state, join step at start and end, flags, ioctl state at start and end, BT state; u32 calls per phase; u8 BT step at start and end, u16 0; u32 main-loop passes. SET clears, with the UDP control worst dispatch time. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
         public static readonly VendorCommand RADIO_POLL_PEAKS = new(0xF076);
@@ -785,7 +785,7 @@ public static partial class VendorCommandRegistry
         new(VC.STORE.STARTUP, "STORE", "STARTUP", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
         new(VC.STORE.OUTPUT_CONFIG_MODE, "STORE", "OUTPUT_CONFIG_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
         new(VC.STORE.OUTPUT_CONFIG_SAVE, "STORE", "OUTPUT_CONFIG_SAVE", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.FACTORY_RESET, "STORE", "FACTORY_RESET", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
+        new(VC.STORE.FACTORY_RESET, "STORE", "FACTORY_RESET", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.STORE.ALL_PARAMS, "STORE", "ALL_PARAMS", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(5920), 0, 0, VendorCommandFlags.Bulk | VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.STORE.ALL_PARAMS_CHUNK, "STORE", "ALL_PARAMS_CHUNK", true, true, VendorAddressKind.Offset, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.UsbOnly | VendorCommandFlags.Bulk | VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.SOURCE, "INPUT", "SOURCE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
@@ -793,19 +793,19 @@ public static partial class VendorCommandRegistry
         new(VC.INPUT.SOURCE_NAME, "INPUT", "SOURCE_NAME", true, true, VendorAddressKind.Source, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
         new(VC.INPUT.SPDIF_RX_STATUS, "INPUT", "SPDIF_RX_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_CH_STATUS, "INPUT", "SPDIF_RX_CH_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
-        new(VC.INPUT.SPDIF_RX_PIN, "INPUT", "SPDIF_RX_PIN", true, true, VendorAddressKind.SpdifRx, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
+        new(VC.INPUT.SPDIF_RX_PIN, "INPUT", "SPDIF_RX_PIN", true, true, VendorAddressKind.SpdifRx, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.SPDIF_RX_CONFIG, "INPUT", "SPDIF_RX_CONFIG", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(7), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_PIN_AVAIL, "INPUT", "SPDIF_RX_PIN_AVAIL", true, false, VendorAddressKind.SpdifRx, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_COUNT, "INPUT", "SPDIF_RX_COUNT", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_ENABLE, "INPUT", "SPDIF_RX_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_BITSTREAM_STATUS, "INPUT", "SPDIF_RX_BITSTREAM_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
-        new(VC.INPUT.I2S_RX_PIN, "INPUT", "I2S_RX_PIN", true, true, VendorAddressKind.I2SPair, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
+        new(VC.INPUT.I2S_RX_PIN, "INPUT", "I2S_RX_PIN", true, true, VendorAddressKind.I2SPair, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.I2S_RX_CHANNELS, "INPUT", "I2S_RX_CHANNELS", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.I2S_RX_RATE, "INPUT", "I2S_RX_RATE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.I2S_RX_PIN_AVAIL, "INPUT", "I2S_RX_PIN_AVAIL", true, false, VendorAddressKind.I2SPair, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.I2S_RX_ENABLE, "INPUT", "I2S_RX_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.INPUT.ADAT_RX_ENABLE, "INPUT", "ADAT_RX_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, "PICO_RP2350"),
-        new(VC.INPUT.ADAT_RX_PIN, "INPUT", "ADAT_RX_PIN", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, "PICO_RP2350"),
+        new(VC.INPUT.ADAT_RX_PIN, "INPUT", "ADAT_RX_PIN", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, "PICO_RP2350"),
         new(VC.INPUT.ADAT_RX_CLOCK_MODE, "INPUT", "ADAT_RX_CLOCK_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, "PICO_RP2350"),
         new(VC.INPUT.ADAT_RX_STATUS, "INPUT", "ADAT_RX_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(20), 0, 0, VendorCommandFlags.None, "PICO_RP2350"),
         new(VC.INPUT.ADAT_RX_PIN_AVAIL, "INPUT", "ADAT_RX_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, "PICO_RP2350"),
@@ -963,7 +963,7 @@ public static partial class VendorCommandRegistry
         new(VC.CS.EXT_STATUS, "CS", "EXT_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.SAVE, "CS", "SAVE", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
         new(VC.CS.REVERT, "CS", "REVERT", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred, null),
-        new(VC.CS.BINDING, "CS", "BINDING", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(24), 24, 24, VendorCommandFlags.Deferred | VendorCommandFlags.WiredOnly, null),
+        new(VC.CS.BINDING, "CS", "BINDING", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(24), 24, 24, VendorCommandFlags.Deferred, null),
         new(VC.CS.SLOT_NAME, "CS", "SLOT_NAME", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.Deferred, null),
         new(VC.CS.BINDING_PIN_AVAIL, "CS", "BINDING_PIN_AVAIL", true, false, VendorAddressKind.CsSlotType, VendorReplyLength.Fixed(80), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.IR_CMD, "CS", "IR_CMD", true, true, VendorAddressKind.CsSub, VendorReplyLength.Fixed(16), 16, 16, VendorCommandFlags.Deferred, null),
@@ -983,19 +983,19 @@ public static partial class VendorCommandRegistry
         new(VC.CS.DISPLAY_CAPS, "CS", "DISPLAY_CAPS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(4), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.DISPLAY_PAGE, "CS", "DISPLAY_PAGE", true, true, VendorAddressKind.CsPage, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.Deferred, null),
         new(VC.CS.DISPLAY_STATUS, "CS", "DISPLAY_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, null),
-        new(VC.XPORT.UART_CONFIG, "XPORT", "UART_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
-        new(VC.XPORT.I2C_CONFIG, "XPORT", "I2C_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
+        new(VC.XPORT.UART_CONFIG, "XPORT", "UART_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.XPORT.I2C_CONFIG, "XPORT", "I2C_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
         new(VC.XPORT.STATUS, "XPORT", "STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, null),
         new(VC.XPORT.UART_PIN_AVAIL, "XPORT", "UART_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(72), 0, 0, VendorCommandFlags.None, null),
         new(VC.XPORT.I2C_PIN_AVAIL, "XPORT", "I2C_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(72), 0, 0, VendorCommandFlags.None, null),
-        new(VC.CLOCK.I2S_BCK_PIN, "CLOCK", "I2S_BCK_PIN", true, true, VendorAddressKind.Role, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
-        new(VC.CLOCK.I2S_CLOCK_PIN_MODE, "CLOCK", "I2S_CLOCK_PIN_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
-        new(VC.CLOCK.I2S_CLOCK_MODE, "CLOCK", "I2S_CLOCK_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
+        new(VC.CLOCK.I2S_BCK_PIN, "CLOCK", "I2S_BCK_PIN", true, true, VendorAddressKind.Role, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.CLOCK.I2S_CLOCK_PIN_MODE, "CLOCK", "I2S_CLOCK_PIN_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.CLOCK.I2S_CLOCK_MODE, "CLOCK", "I2S_CLOCK_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.CLOCK.I2S_SLAVE_STATUS, "CLOCK", "I2S_SLAVE_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
         new(VC.CLOCK.I2S_BCK_PIN_AVAIL, "CLOCK", "I2S_BCK_PIN_AVAIL", true, false, VendorAddressKind.Role, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
-        new(VC.CLOCK.MCK_ENABLE, "CLOCK", "MCK_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.WiredOnly, null),
-        new(VC.CLOCK.MCK_PIN, "CLOCK", "MCK_PIN", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.WiredOnly, null),
-        new(VC.CLOCK.MCK_MULTIPLIER, "CLOCK", "MCK_MULTIPLIER", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.WiredOnly, null),
+        new(VC.CLOCK.MCK_ENABLE, "CLOCK", "MCK_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
+        new(VC.CLOCK.MCK_PIN, "CLOCK", "MCK_PIN", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
+        new(VC.CLOCK.MCK_MULTIPLIER, "CLOCK", "MCK_MULTIPLIER", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.CLOCK.MCK_PIN_AVAIL, "CLOCK", "MCK_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.RADIO.STATUS, "RADIO", "STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(32), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.FW_VERSION, "RADIO", "FW_VERSION", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(80), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
@@ -1004,11 +1004,11 @@ public static partial class VendorCommandRegistry
         new(VC.RADIO.PRESENCE, "RADIO", "PRESENCE", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_SSID, "RADIO", "WIFI_SSID", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(33), 1, 32, VendorCommandFlags.SetUsbOnly, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_PASSPHRASE, "RADIO", "WIFI_PASSPHRASE", false, true, VendorAddressKind.Index, VendorReplyLength.None, 1, 32, VendorCommandFlags.UsbOnly, "DSPI_RADIO"),
-        new(VC.RADIO.WIFI_COUNTRY, "RADIO", "WIFI_COUNTRY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(6), 2, 2, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, "DSPI_RADIO"),
+        new(VC.RADIO.WIFI_COUNTRY, "RADIO", "WIFI_COUNTRY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(6), 2, 2, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_COMMIT, "RADIO", "WIFI_COMMIT", false, true, VendorAddressKind.None, VendorReplyLength.None, 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_FORGET, "RADIO", "WIFI_FORGET", false, true, VendorAddressKind.None, VendorReplyLength.None, 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_STATUS, "RADIO", "WIFI_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(40), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
-        new(VC.RADIO.WIFI_ENABLE, "RADIO", "WIFI_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.WiredOnly, "DSPI_RADIO"),
+        new(VC.RADIO.WIFI_ENABLE, "RADIO", "WIFI_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_SCAN, "RADIO", "WIFI_SCAN", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(16), 1, 33, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_SCAN_RESULTS, "RADIO", "WIFI_SCAN_RESULTS", true, false, VendorAddressKind.Index, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.NET_STATUS, "RADIO", "NET_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(68), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),

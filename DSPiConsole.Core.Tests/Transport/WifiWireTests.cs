@@ -334,11 +334,12 @@ public class WifiWireTests
     [Fact]
     public void RefusedOverWifi()
     {
-        Assert.True(WifiWire.IsRefusedOverWifi(VC.INPUT.SPDIF_RX_PIN, isSet: true));
-        Assert.False(WifiWire.IsRefusedOverWifi(VC.INPUT.SPDIF_RX_PIN, isSet: false));
-        Assert.True(WifiWire.IsRefusedOverWifi(VC.CLOCK.MCK_PIN, isSet: true));
-        // Allowed over Wi-Fi since firmware 0ae2558: the registry no longer flags them.
-        foreach (var pin in new[] { VC.OUTPUT.PIN, VC.OUTPUT.PIN_R, VC.OUTPUT.ADAT_TX_PIN, VC.OUTPUT.DAC_MUTE_CONFIG })
+        Assert.True(WifiWire.IsRefusedOverWifi(VC.XPORT.UART_CONFIG, isSet: true));
+        Assert.False(WifiWire.IsRefusedOverWifi(VC.XPORT.UART_CONFIG, isSet: false));
+        // Allowed over Wi-Fi since firmware 0ae2558 (outputs) and 908d029 (the
+        // rest): the registry no longer flags them.
+        foreach (var pin in new[] { VC.OUTPUT.PIN, VC.OUTPUT.PIN_R, VC.OUTPUT.ADAT_TX_PIN, VC.OUTPUT.DAC_MUTE_CONFIG,
+                     VC.INPUT.SPDIF_RX_PIN, VC.CLOCK.MCK_PIN, VC.CS.BINDING, VC.STORE.FACTORY_RESET })
             Assert.False(WifiWire.IsRefusedOverWifi(pin, isSet: true), pin.ToString());
         // USB only and bulk: refused both ways (vc_bulk_ext_check admits only ALL_PARAMS_CHUNK).
         Assert.True(WifiWire.IsRefusedOverWifi(VC.MEAS.RTA_BANDS_ALL, isSet: false));
@@ -349,7 +350,6 @@ public class WifiWireTests
         Assert.True(WifiWire.IsRefusedOverWifi(VC.RADIO.CTRL_CONFIG, isSet: true));
         Assert.False(WifiWire.IsRefusedOverWifi(VC.RADIO.CTRL_CONFIG, isSet: false));
         Assert.True(WifiWire.IsRefusedOverWifi(VC.SYS.ENTER_BOOTLOADER, isSet: true));
-        Assert.True(WifiWire.IsRefusedOverWifi(VC.STORE.FACTORY_RESET, isSet: true));
         Assert.False(WifiWire.IsRefusedOverWifi(VC.ROUTE.MASTER_VOLUME, isSet: true));
         Assert.False(WifiWire.IsRefusedOverWifi(VC.STORE.PRESET_SAVE, isSet: true));
     }
@@ -358,7 +358,7 @@ public class WifiWireTests
     public void EveryWiredOnlySetIsRefusedAndItsGetIsNot()
     {
         var wired = VendorCommandRegistry.All.Where(i => (i.Flags & VendorCommandFlags.WiredOnly) != 0).ToList();
-        Assert.True(wired.Count >= 14);
+        Assert.NotEmpty(wired);   // the bootloader entry, since firmware 908d029
         foreach (var info in wired)
         {
             Assert.True(WifiWire.IsRefusedOverWifi(info.Command, isSet: true), info.QualifiedName);

@@ -131,7 +131,7 @@ crosspoint carries an independent gain and a phase invert. Routing both input ch
 controls sit alongside the matrix, and channels can be renamed to reflect their role in your system.
 
 **Align your speakers.** Per-output delay is set in milliseconds from the matrix mixer or the channel editor.
-Firmware compensates automatically for the differing latencies of the S/PDIF, I2S and PDM output paths, so the
+Firmware compensates automatically for the differing latencies of its output paths, so the
 values you enter correspond to acoustic delay.
 
 **Save your work.** Adjustments are applied to the device immediately, but they reside in volatile memory until
@@ -425,7 +425,7 @@ analyser starts. A larger transform resolves finer detail but refreshes each cha
 - Peak metering on every channel, with clip indication.
 - Per-core CPU load, which indicates the processing headroom remaining.
 - The statistics window (Ctrl+Shift+T) reports the platform, Firmware version and serial number, the system clock,
-  core voltage, sample rate and temperature, PDM and S/PDIF error counters, USB audio ring statistics, and buffer
+  core voltage, sample rate and temperature, S/PDIF error counters, USB audio ring statistics, and buffer
   fill levels with high and low watermarks that can be reset on demand.
 - A bulk endpoint monitor (Ctrl+Shift+I) decodes the raw control traffic between Console and the device. It is
   primarily a development aid, but it is also valuable when diagnosing an unusual configuration.

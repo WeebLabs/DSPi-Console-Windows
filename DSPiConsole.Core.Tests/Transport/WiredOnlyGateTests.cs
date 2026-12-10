@@ -25,14 +25,12 @@ public class WiredOnlyGateTests
                 WiredOnlyGate.CanWrite(info.Command, overWifi: true));
     }
 
+    // Still refused over Wi-Fi by firmware 908d029: the bootloader (wired
+    // only) and the USB-only settings (control interfaces, network, radio access).
     public static TheoryData<VendorCommand> WiredOnlyWithUi => new()
     {
-        VC.CLOCK.I2S_BCK_PIN, VC.CLOCK.I2S_CLOCK_MODE, VC.CLOCK.I2S_CLOCK_PIN_MODE,
-        VC.CLOCK.MCK_ENABLE, VC.CLOCK.MCK_PIN, VC.CLOCK.MCK_MULTIPLIER,
-        VC.INPUT.SPDIF_RX_PIN, VC.INPUT.I2S_RX_PIN, VC.INPUT.ADAT_RX_PIN,
-        VC.XPORT.UART_CONFIG, VC.XPORT.I2C_CONFIG, VC.CS.BINDING,
-        VC.STORE.FACTORY_RESET, VC.SYS.ENTER_BOOTLOADER,
-        VC.RADIO.WIFI_COUNTRY, VC.RADIO.WIFI_ENABLE, VC.RADIO.WIFI_SSID, VC.RADIO.CTRL_CONFIG, VC.RADIO.BT_CONFIG,
+        VC.XPORT.UART_CONFIG, VC.XPORT.I2C_CONFIG, VC.SYS.ENTER_BOOTLOADER,
+        VC.RADIO.WIFI_SSID, VC.RADIO.CTRL_CONFIG, VC.RADIO.BT_CONFIG,
     };
 
     [Theory]
@@ -44,10 +42,17 @@ public class WiredOnlyGateTests
     public void FirmwareAllowsTheseOverWifi()
     {
         // 0ae2558: output pin, PWM right pin, ADAT out pin and DAC mute.
-        Assert.True(WiredOnlyGate.CanWrite(VC.OUTPUT.PIN, overWifi: true));
-        Assert.True(WiredOnlyGate.CanWrite(VC.OUTPUT.PIN_R, overWifi: true));
-        Assert.True(WiredOnlyGate.CanWrite(VC.OUTPUT.ADAT_TX_PIN, overWifi: true));
-        Assert.True(WiredOnlyGate.CanWrite(VC.OUTPUT.DAC_MUTE_CONFIG, overWifi: true));
+        // 908d029: factory reset, input pins, I2S clocks, MCK, control surface
+        // bindings, Wi-Fi country and Wi-Fi enable.
+        foreach (var command in new[]
+                 {
+                     VC.OUTPUT.PIN, VC.OUTPUT.PIN_R, VC.OUTPUT.ADAT_TX_PIN, VC.OUTPUT.DAC_MUTE_CONFIG,
+                     VC.STORE.FACTORY_RESET, VC.INPUT.SPDIF_RX_PIN, VC.INPUT.I2S_RX_PIN, VC.INPUT.ADAT_RX_PIN,
+                     VC.CLOCK.I2S_BCK_PIN, VC.CLOCK.I2S_CLOCK_MODE, VC.CLOCK.I2S_CLOCK_PIN_MODE,
+                     VC.CLOCK.MCK_ENABLE, VC.CLOCK.MCK_PIN, VC.CLOCK.MCK_MULTIPLIER, VC.CS.BINDING,
+                     VC.RADIO.WIFI_COUNTRY, VC.RADIO.WIFI_ENABLE,
+                 })
+            Assert.True(WiredOnlyGate.CanWrite(command, overWifi: true), command.ToString());
         // The bulk preset load is chunked over Wi-Fi rather than refused.
         Assert.True(WiredOnlyGate.CanWrite(VC.STORE.ALL_PARAMS, overWifi: true));
     }
@@ -57,14 +62,14 @@ public class WiredOnlyGateTests
     [InlineData(PinFunction.PwmOut, true)]
     [InlineData(PinFunction.AdatTx, true)]
     [InlineData(PinFunction.DacMute, true)]
-    [InlineData(PinFunction.I2sClock, false)]
-    [InlineData(PinFunction.Mck, false)]
-    [InlineData(PinFunction.AdatRx, false)]
-    [InlineData(PinFunction.SpdifRx, false)]
-    [InlineData(PinFunction.I2sRx, false)]
+    [InlineData(PinFunction.I2sClock, true)]
+    [InlineData(PinFunction.Mck, true)]
+    [InlineData(PinFunction.AdatRx, true)]
+    [InlineData(PinFunction.SpdifRx, true)]
+    [InlineData(PinFunction.I2sRx, true)]
     [InlineData(PinFunction.UartCtrl, false)]
     [InlineData(PinFunction.I2cCtrl, false)]
-    [InlineData(PinFunction.ControlSurface, false)]
+    [InlineData(PinFunction.ControlSurface, true)]
     public void PinPickersFollowTheirSetCommand(PinFunction function, bool movableOverWifi)
     {
         Assert.Equal(movableOverWifi, WiredOnlyGate.CanMovePin(function, overWifi: true));
@@ -110,12 +115,14 @@ public class WiredOnlyGateTests
     }
 
     [Fact]
-    public void OverWifiWiredOnlyFieldsStayAndAreNamed()
+    public void OverWifiEveryPinFieldIsSentSinceFirmware908d029()
     {
+        // No pin or clock SET is wired-only any more, so nothing is held. The
+        // hold stays in place for any field a later firmware flags again.
         var current = Board();
         var target = Board();
-        target.OutputPins = new byte[] { 8, 9 };   // allowed over Wi-Fi
-        target.AdatPin = 26;                       // allowed over Wi-Fi
+        target.OutputPins = new byte[] { 8, 9 };
+        target.AdatPin = 26;
         target.BckPins = new byte[] { 2, 16 };
         target.MckEnabled = true;
         target.MckPin = 21;
@@ -125,23 +132,8 @@ public class WiredOnlyGateTests
 
         var held = WiredOnlyGate.HoldRefused(current, target, overWifi: true, skipped);
 
-        Assert.Equal(new byte[] { 8, 9 }, held.OutputPins);
-        Assert.Equal((byte)26, held.AdatPin);
-        Assert.Equal(current.BckPins, held.BckPins);
-        Assert.Equal(current.MckEnabled, held.MckEnabled);
-        Assert.Equal(current.MckPin, held.MckPin);
-        Assert.Equal(current.SpdifPins, held.SpdifPins);
-        Assert.Equal(current.AdatInPin, held.AdatInPin);
-        Assert.Equal(new[]
-        {
-            "I2S BCK pins not changed: available over USB only",
-            "MCK enable not changed: available over USB only",
-            "MCK pin not changed: available over USB only",
-            "S/PDIF RX pins not changed: available over USB only",
-            "ADAT input pin not changed: available over USB only",
-        }, skipped);
-        // The caller's target is not modified.
-        Assert.Equal(new byte[] { 2, 16 }, target.BckPins);
+        Assert.Equal(target, held);
+        Assert.Empty(skipped);
     }
 
     [Fact]
@@ -165,7 +157,7 @@ public class WiredOnlyGateTests
     }
 
     [Fact]
-    public void AnApplyOverWifiSendsNoWiredOnlyOp()
+    public void AnApplyOverWifiSendsClockAndOutputOps()
     {
         var current = Board();
         var target = Board();
@@ -176,9 +168,10 @@ public class WiredOnlyGateTests
         var device = new RecordingDevice();
         var run = new PinIOApply(device, current, WiredOnlyGate.HoldRefused(current, target, overWifi: true, skipped));
         run.Run();
-        Assert.DoesNotContain(device.Ops, op => op is PinIOOp.BckPin or PinIOOp.MckPin);
+        Assert.Contains(device.Ops, op => op is PinIOOp.BckPin);
+        Assert.Contains(device.Ops, op => op is PinIOOp.MckPin);
         Assert.Contains(device.Ops, op => op is PinIOOp.OutputPin);
-        Assert.Equal(2, skipped.Count);
+        Assert.Empty(skipped);
     }
 
     private sealed class RecordingDevice : IPinIODevice
