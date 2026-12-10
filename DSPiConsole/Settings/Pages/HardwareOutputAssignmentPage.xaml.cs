@@ -38,8 +38,18 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     // Attach so reconnecting to a different platform doesn't leak rows.
     private readonly List<(HardwarePins.PinOutput output, ComboBox typePicker, ComboBox gpioPicker, Border badge)> _rows = new();
     private bool _suppress;
-    // A PWM slot's quality picker, beside its type picker; by slot.
-    private readonly Dictionary<int, ComboBox> _quality = new();
+
+    /// <summary>A type-picker row: the slot type, and for PWM its quality
+    /// level. PWM quality is offered as one row per level ("PWM (Med)") rather
+    /// than a third picker, which left the card no room for the pin pair.</summary>
+    private sealed record TypeChoice(OutputSlotType Type, byte? Level);
+
+    private static string PwmChoiceName(byte level) => level switch
+    {
+        MainViewModel.PwmLevelLow => "PWM (Low)",
+        MainViewModel.PwmLevelMedium => "PWM (Med)",
+        _ => "PWM (High)",
+    };
 
     public HardwareOutputAssignmentPage()
     {
@@ -162,7 +172,6 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // VM-driven bulk refetch).
         OutputRowsHost.Children.Clear();
         _rows.Clear();
-        _quality.Clear();
 
         var outputs = HardwarePins.AllPinOutputs(Vm.Platform);
 
@@ -233,8 +242,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
                 byte currentPin = Vm.GetOutputPinValue(output.Id);
                 UpdateBadgeVisibility(badge, currentPin, output.DefaultPin);
 
-                SelectType(typePicker, Vm.GetOutputSlotType(output.SlotIndex));
-                SyncQuality(output.SlotIndex);
+                SelectType(typePicker, output.SlotIndex);
             }
         }
         finally { _suppress = false; }
@@ -313,10 +321,9 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         Grid.SetRow(header, 0);
         content.Children.Add(header);
 
-        // ── Controls row: type combo (+ a PWM slot's quality) + GPIO combo ──
+        // ── Controls row: type combo (PWM rows carry the quality) + GPIO combo ──
         var controls = new Grid { ColumnSpacing = 8 };
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var typePicker = new ComboBox
@@ -324,31 +331,15 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        typePicker.Items.Add(new ComboBoxItem { Content = "S/PDIF", Tag = OutputSlotType.Spdif });
-        typePicker.Items.Add(new ComboBoxItem { Content = "I²S",    Tag = OutputSlotType.I2S });
+        typePicker.Items.Add(new ComboBoxItem { Content = "S/PDIF", Tag = new TypeChoice(OutputSlotType.Spdif, null) });
+        typePicker.Items.Add(new ComboBoxItem { Content = "I²S",    Tag = new TypeChoice(OutputSlotType.I2S, null) });
         if (Vm?.PwmSupported == true)
-            typePicker.Items.Add(new ComboBoxItem { Content = "PWM", Tag = OutputSlotType.Pwm });
+            AddPwmChoices(typePicker);
         typePicker.SelectedIndex = 0;
         typePicker.Tag = output;
         typePicker.SelectionChanged += OnOutputTypeChanged;
         Grid.SetColumn(typePicker, 0);
         controls.Children.Add(typePicker);
-
-        // PWM quality is an attribute of the type, so it sits beside it; shown
-        // only while the slot is PWM.
-        var quality = new ComboBox
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            Visibility = Visibility.Collapsed,
-            Tag = output,
-        };
-        foreach (var level in new[] { MainViewModel.PwmLevelLow, MainViewModel.PwmLevelMedium, MainViewModel.PwmLevelHigh })
-            quality.Items.Add(new ComboBoxItem { Content = MainViewModel.PwmLevelName(level), Tag = level });
-        ToolTipService.SetToolTip(quality, "PWM quality. Higher levels lower in-band noise and distortion at more CPU cost.");
-        quality.SelectionChanged += OnPwmLevelChanged;
-        Grid.SetColumn(quality, 1);
-        controls.Children.Add(quality);
-        _quality[output.SlotIndex] = quality;
 
         // Rows come from the board's OUTPUT_PIN_AVAIL (RefreshGpioCombo).
         var gpioPicker = new ComboBox
@@ -358,7 +349,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             Tag = output,
         };
         gpioPicker.SelectionChanged += OnGpioChanged;
-        Grid.SetColumn(gpioPicker, 2);
+        Grid.SetColumn(gpioPicker, 1);
         controls.Children.Add(gpioPicker);
 
         Grid.SetRow(controls, 1);
@@ -378,34 +369,54 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     {
         if (_suppress || Vm == null) return;
         if (sender is not ComboBox combo || combo.Tag is not HardwarePins.PinOutput output) return;
-        if (combo.SelectedItem is not ComboBoxItem item || item.Tag is not OutputSlotType newType) return;
-        if (newType == Vm.GetOutputSlotType(output.SlotIndex)) return;
+        if (combo.SelectedItem is not ComboBoxItem { Tag: TypeChoice choice }) return;
+        var newType = choice.Type;
+        int slot = output.SlotIndex;
+        var vm = Vm;
+        bool typeChanges = newType != vm.GetOutputSlotType(slot);
+        bool levelChanges = choice.Level is byte lv && lv != vm.GetPwmLevel(slot);
+        if (!typeChanges && !levelChanges) return;
 
         ClearStatus();
-        var vm = Vm;
-        int slot = output.SlotIndex;
-        var status = await Task.Run(() =>
+        // A PWM row sets the type, then its quality level (stored for every
+        // slot type, so it is only written once the type is accepted).
+        var (status, levelStatus) = await Task.Run(() =>
         {
-            var st = vm.SetOutputSlotType(slot, newType);
-            // Switching to PWM may move the right pin onto the partner. The
-            // type is re-read only on failure: the device applies a new type
-            // later (after the DAC mute hold), so a GET now returns the old one.
-            if (st != PinConfigResult.Success) vm.FetchOutputSlotType(slot);
-            if (newType == OutputSlotType.Pwm || st != PinConfigResult.Success) vm.FetchOutputPinR(slot);
-            return st;
+            byte st = PinConfigResult.Success;
+            if (typeChanges)
+            {
+                st = vm.SetOutputSlotType(slot, newType);
+                // Switching to PWM may move the right pin onto the partner. The
+                // type is re-read only on failure: the device applies a new type
+                // later (after the DAC mute hold), so a GET now returns the old one.
+                if (st != PinConfigResult.Success) vm.FetchOutputSlotType(slot);
+                if (newType == OutputSlotType.Pwm || st != PinConfigResult.Success) vm.FetchOutputPinR(slot);
+            }
+            byte lst = PinConfigResult.Success;
+            if (st == PinConfigResult.Success && levelChanges)
+                lst = vm.SetPwmLevel(slot, choice.Level!.Value);
+            return (st, lst);
         });
 
         _suppress = true;
-        SelectType(combo, vm.GetOutputSlotType(slot));
-        SyncQuality(slot);
+        SelectType(combo, slot);
         _suppress = false;
         PwmNote.Visibility = vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
 
         if (status == PinConfigResult.Success)
         {
-            HardwarePins.RaisePinAssignmentsChanged();
-            RefreshAllConflicts();
-            ShowStatus($"{output.Name} set to {MainViewModel.OutputTypeName(newType)}", isError: false);
+            if (typeChanges)
+            {
+                HardwarePins.RaisePinAssignmentsChanged();
+                RefreshAllConflicts();
+            }
+            string name = choice.Level is byte l ? $"PWM ({MainViewModel.PwmLevelName(l)})" : MainViewModel.OutputTypeName(newType);
+            if (levelStatus == PinConfigResult.Success)
+                ShowStatus($"{output.Name} set to {name}", isError: false);
+            else
+                ShowStatus(typeChanges
+                    ? $"{output.Name} set to PWM, but its quality was not changed: the device did not answer"
+                    : $"{output.Name} PWM quality not changed: the device did not answer", isError: true);
             return;
         }
 
@@ -437,23 +448,6 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             PinConfigResult.OutputActive when pwm => $"Can't switch {output.Name} to PWM: set the latency to 3 ms or more under General > Device first, at a sample rate PWM supports",
             _ => I2SError(status, output.Name),
         }, isError: true);
-    }
-
-    private async void OnPwmLevelChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppress || Vm == null) return;
-        if (sender is not ComboBox { Tag: HardwarePins.PinOutput output } combo) return;
-        if (combo.SelectedItem is not ComboBoxItem { Tag: byte level } || level == Vm.GetPwmLevel(output.SlotIndex)) return;
-        ClearStatus();
-        var vm = Vm;
-        var status = await Task.Run(() => vm.SetPwmLevel(output.SlotIndex, level));
-        if (status == PinConfigResult.Success)
-            ShowStatus($"{output.Name} PWM Quality set to {MainViewModel.PwmLevelName(level)}", isError: false);
-        else
-        {
-            SyncQuality(output.SlotIndex);
-            ShowStatus($"{output.Name} PWM Quality not changed: the device did not answer", isError: true);
-        }
     }
 
     private async void OnGpioChanged(object sender, SelectionChangedEventArgs e)
@@ -530,28 +524,34 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         }
     }
 
-    private static void SelectType(ComboBox combo, OutputSlotType type)
+    private static void AddPwmChoices(ComboBox combo)
     {
-        var item = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is OutputSlotType t && t == type);
+        foreach (var level in new[] { MainViewModel.PwmLevelLow, MainViewModel.PwmLevelMedium, MainViewModel.PwmLevelHigh })
+        {
+            var item = new ComboBoxItem { Content = PwmChoiceName(level), Tag = new TypeChoice(OutputSlotType.Pwm, level) };
+            ToolTipService.SetToolTip(item, "PWM quality. Higher levels lower in-band noise and distortion at more CPU cost.");
+            combo.Items.Add(item);
+        }
+    }
+
+    /// <summary>Select a slot's row: its type, and for PWM its quality level.</summary>
+    private void SelectType(ComboBox combo, int slot)
+    {
+        if (Vm == null) return;
+        var type = Vm.GetOutputSlotType(slot);
+        byte? level = type == OutputSlotType.Pwm ? Vm.GetPwmLevel(slot) : null;
+        ComboBoxItem? Find() => combo.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(i => i.Tag is TypeChoice c && c.Type == type && c.Level == level);
+        var item = Find();
         // A PWM slot on a board this app lists without PWM: show it anyway.
         if (item == null && type == OutputSlotType.Pwm)
         {
-            item = new ComboBoxItem { Content = "PWM", Tag = OutputSlotType.Pwm };
-            combo.Items.Add(item);
+            AddPwmChoices(combo);
+            item = Find();
         }
-        combo.SelectedItem = item;
-    }
-
-    /// <summary>Show a slot's quality picker while it is PWM, at its level.</summary>
-    private void SyncQuality(int slot)
-    {
-        if (Vm == null || !_quality.TryGetValue(slot, out var combo)) return;
-        bool pwm = Vm.GetOutputSlotType(slot) == OutputSlotType.Pwm;
-        combo.Visibility = pwm ? Visibility.Visible : Visibility.Collapsed;
         bool was = _suppress;
         _suppress = true;
-        byte level = Vm.GetPwmLevel(slot);
-        combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is byte b && b == level);
+        combo.SelectedItem = item;
         _suppress = was;
     }
 
@@ -647,8 +647,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         _suppress = true;
         foreach (var (output, typePicker, gpioPicker, badge) in _rows)
         {
-            SelectType(typePicker, vm.GetOutputSlotType(output.SlotIndex));
-            SyncQuality(output.SlotIndex);
+            SelectType(typePicker, output.SlotIndex);
             UpdateBadgeVisibility(badge, vm.GetOutputPinValue(output.Id), output.DefaultPin);
         }
         _suppress = false;
