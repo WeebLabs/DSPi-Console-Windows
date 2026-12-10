@@ -130,6 +130,19 @@ public sealed class AppUpdater : ObservableObject
 
     private Task<AppRelease?>? _check;
 
+    /// <summary>The release list the last check fetched, so a change to the
+    /// beta setting is judged again without going back to the network.</summary>
+    private IReadOnlyList<AppRelease>? _lastReleases;
+
+    /// <summary>The beta setting changed: judge the last fetched list again so
+    /// the offer matches it at once. Nothing to do before the first check, or
+    /// while an install is under way (its release stays the one offered).</summary>
+    public void IncludeBetasChanged()
+    {
+        if (_lastReleases is not { } releases || CurrentVersion is not { } current || IsInstalling) return;
+        Available = UpdateFeed.NewestUpdate(releases, current, AppSettings.Instance.UpdateIncludeBetas);
+    }
+
     /// <summary>Fetches the release list and records the result. Returns the
     /// release to offer, or null when the running version is the newest.
     /// Throws when the check itself failed. A call while a check is running
@@ -156,7 +169,8 @@ public sealed class AppUpdater : ObservableObject
                     : $"GitHub answered {(int)response.StatusCode} {response.ReasonPhrase}.");
             var releases = UpdateFeed.Parse(await response.Content.ReadAsStringAsync());
 
-            Available = UpdateFeed.NewestUpdate(releases, current);
+            _lastReleases = releases;
+            Available = UpdateFeed.NewestUpdate(releases, current, AppSettings.Instance.UpdateIncludeBetas);
             AppSettings.Instance.UpdateLastChecked = DateTime.Now;
             AppSettings.Instance.Save();
             OnPropertyChanged(nameof(LastChecked));

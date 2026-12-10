@@ -90,11 +90,26 @@ internal sealed class SoftwareUpdatePanel : UserControl
             AppSettings.Instance.Save();
         };
 
+        var betas = new ToggleSwitch { IsOn = AppSettings.Instance.UpdateIncludeBetas, OnContent = "On", OffContent = "Off" };
+        betas.Toggled += (_, _) =>
+        {
+            if (AppSettings.Instance.UpdateIncludeBetas == betas.IsOn) return;
+            AppSettings.Instance.UpdateIncludeBetas = betas.IsOn;
+            AppSettings.Instance.Save();
+            _updater.IncludeBetasChanged();
+        };
+
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(Section("Status", top: 0));
         root.Children.Add(statusCard);
         root.Children.Add(Section("Automatic checks", top: 16));
         root.Children.Add(new SettingsCard { Header = "Check for updates automatically", Content = auto });
+        root.Children.Add(new SettingsCard
+        {
+            Header = "Include beta releases",
+            Description = "Betas bring new features first and may have rough edges.",
+            Content = betas,
+        });
         root.Children.Add(_note);
         Content = root;
 

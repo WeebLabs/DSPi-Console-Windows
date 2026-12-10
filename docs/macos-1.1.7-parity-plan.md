@@ -667,9 +667,16 @@ Settings and features
 - Known: pin status 0xFE now means both "wired only" and the view model's `LockRefusedStatus`; no staged change returns a pin-family status today. Not done: Wi-Fi scan list, "Set Up Again" highlight after a rejected token, firmware-update/Getting Started wording polish beyond the disabled button, Wi-Fi status for a device driven through a hub.
 
 Release
-- [ ] P10 Beta channel toggle
-- [ ] P10 What's New, release notes, README
-- [ ] P10 Opt-in live sweep
+- [x] P10 Beta channel toggle
+- [x] P10 What's New (1.1.7-beta1, beta2 ported; beta3 written for Wi-Fi, Bluetooth, PWM, CS)
+- [ ] P10 Release notes, README (last, at release time)
+- [x] P10 Opt-in live sweep (built and audited; never run: needs the user's go-ahead)
+
+**P10 status (2026-12-10, uncommitted, audited):** app builds, 1479 tests pass (10 skipped, 6 of them the live sweep).
+- Beta channel: `UpdateFeed.NewestUpdate(..., includeBetas)` (on: newest of either kind; off: finals only, also for someone on a beta), `AppSettings.UpdateIncludeBetas` (default on), `AppUpdater.IncludeBetasChanged` re-judges the last fetched list with no network call, "Include beta releases" card on Settings > Software Update with the Mac's footer sentence as its description. Early-beta skip kept.
+- What's New: three 1.1.7 entries with Windows menu and page names; `WhatsNewFileTests` checks the shipped file parses, has no em-dashes and its newest entry is the project version.
+- Live sweep: `DSPiConsole.Core.Tests/Live/` (trait `Category=LiveHardware`). `DSPI_LIVE_SWEEP=1` (EveryCommand, EveryCommandOverLink, ReplyDecoding), `DSPI_LIVE_FLASH_SWEEP=1` (FlashCommands), `DSPI_LIVE_AUDIO_SWEEP=1` (AudioFollowsSettings), `DSPI_LIVE_FLASH_RESTORE=<backup file>` (RestoreFlashBackup), optional `DSPI_SWEEP_SERIAL`, `DSPI_SWEEP_REPORT`. App must be closed (WinUSB is one process). Drives DspDevice, not MainViewModel (WinUI project can't be built in tests).
+- Sweep audit fixed: radio configs (Wi-Fi control, AirPlay, Bluetooth) lost to the flash pass's factory reset; independent-IO-mode values not restored by the image; no try/finally or usable backup (now timestamped, full, replayable); empty starting slot not reloaded; command-sweep exits that skipped restores; speaker-unsafe candidate values (now mutes all outputs first and only moves values in the safe direction); the Link test hub open to the LAN as admin (now PIN mode before it listens); RP2040 indexes; linked-limiter neighbour; factory reset and preset load counted before they took effect; several boards.
 
 ## 6. Open questions for the user
 D1-D9 above. Most urgent:

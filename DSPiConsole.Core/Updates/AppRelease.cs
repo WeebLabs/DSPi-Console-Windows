@@ -48,13 +48,14 @@ public static class UpdateFeed
 
     /// <summary>
     /// The newest release worth offering over <paramref name="current"/>.
-    /// Someone on a final release is offered finals only; someone already on a
-    /// beta is offered newer betas too. Judged from the tag, because Windows
-    /// betas have been published as full releases marked Latest, so GitHub's
-    /// prerelease flag says nothing. Drafts and tags naming no version are
-    /// skipped.
+    /// With <paramref name="includeBetas"/> on (Settings > Software Update, on
+    /// by default) the newest of either kind; off, finals only, also to someone
+    /// already on a beta, who then waits for the final. Judged from the tag,
+    /// because Windows betas have been published as full releases marked
+    /// Latest, so GitHub's prerelease flag says nothing. Drafts, tags naming no
+    /// version and early betas (no ordinal) are skipped.
     /// </summary>
-    public static AppRelease? NewestUpdate(IEnumerable<AppRelease> releases, FirmwareVersion current)
+    public static AppRelease? NewestUpdate(IEnumerable<AppRelease> releases, FirmwareVersion current, bool includeBetas = true)
     {
         AppRelease? best = null;
         FirmwareVersion bestVersion = default;
@@ -63,7 +64,7 @@ public static class UpdateFeed
             if (release.Draft || release.Version is not { } version) continue;
             // An early beta (no ordinal) names no tag; it is never offered.
             if (version.Beta == FirmwareVersion.EarlyBeta) continue;
-            if (current.Beta == 0 && version.Beta != 0) continue;
+            if (!includeBetas && version.Beta != 0) continue;
             if (version <= current) continue;
             if (best == null || version > bestVersion)
             {
