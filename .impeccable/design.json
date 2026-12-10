@@ -1,0 +1,726 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T02:23:25+00:00",
+  "title": "Design System: DSPi Console for Windows",
+  "extensions": {
+    "colorMeta": {
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Soft White",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Pale Grey",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "text-tertiary": {
+        "role": "neutral",
+        "displayName": "Mid Grey",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "text-ghostly": {
+        "role": "neutral",
+        "displayName": "Ghost Grey",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "text-disabled": {
+        "role": "neutral",
+        "displayName": "Dim Grey",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "smoke-tint": {
+        "role": "neutral",
+        "displayName": "Smoke",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "card-surface": {
+        "role": "neutral",
+        "displayName": "Card Smoke",
+        "tonalRamp": [
+          "#262627",
+          "#3E3E41",
+          "#57575C",
+          "#6F6F76",
+          "#919197",
+          "#B1B1B4",
+          "#D0D0D2",
+          "#EDEDED"
+        ]
+      },
+      "card-edge": {
+        "role": "neutral",
+        "displayName": "Faint Edge",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "tool-panel": {
+        "role": "neutral",
+        "displayName": "Panel Smoke",
+        "tonalRamp": [
+          "#252527",
+          "#3E3E42",
+          "#56565C",
+          "#6E6E77",
+          "#909098",
+          "#B0B0B5",
+          "#D0D0D2",
+          "#EDEDEE"
+        ]
+      },
+      "plot-surface": {
+        "role": "neutral",
+        "displayName": "Plot Glass",
+        "tonalRamp": [
+          "#252528",
+          "#3D3D42",
+          "#55555E",
+          "#6C6C79",
+          "#8E8E9A",
+          "#AFAFB6",
+          "#CFCFD3",
+          "#EDEDEE"
+        ]
+      },
+      "graph-ground": {
+        "role": "neutral",
+        "displayName": "Graph Ground",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#B2B2B2",
+          "#D1D1D1",
+          "#EDEDED"
+        ]
+      },
+      "chip-glass": {
+        "role": "neutral",
+        "displayName": "Chip Glass",
+        "tonalRamp": [
+          "#252528",
+          "#3D3D43",
+          "#54545E",
+          "#6C6C7A",
+          "#8D8D9A",
+          "#AFAFB6",
+          "#CFCFD3",
+          "#EDEDEE"
+        ]
+      },
+      "readout-glass": {
+        "role": "neutral",
+        "displayName": "Readout Glass",
+        "tonalRamp": [
+          "#242428",
+          "#3B3B44",
+          "#525260",
+          "#68687D",
+          "#8A8A9D",
+          "#ADADB8",
+          "#CECED4",
+          "#ECECEE"
+        ]
+      },
+      "signal-green": {
+        "role": "status",
+        "displayName": "Running Green",
+        "tonalRamp": [
+          "#18341F",
+          "#235C31",
+          "#2B8842",
+          "#2EB750",
+          "#56D275",
+          "#8ED7A0",
+          "#BFE3C8",
+          "#E8F3EA"
+        ]
+      },
+      "signal-amber": {
+        "role": "status",
+        "displayName": "Working Amber",
+        "tonalRamp": [
+          "#3C2B10",
+          "#6C4913",
+          "#A26910",
+          "#DF8A07",
+          "#F5A933",
+          "#EDBF78",
+          "#EDD7B5",
+          "#F6EFE5"
+        ]
+      },
+      "signal-red": {
+        "role": "status",
+        "displayName": "Fault Red",
+        "tonalRamp": [
+          "#3C1310",
+          "#6C1813",
+          "#A21810",
+          "#DF1307",
+          "#F53E33",
+          "#ED7F78",
+          "#EDB8B5",
+          "#F6E5E5"
+        ]
+      },
+      "signal-yellow": {
+        "role": "status",
+        "displayName": "Gap Yellow",
+        "tonalRamp": [
+          "#3C3510",
+          "#6C5D13",
+          "#A28A10",
+          "#DFBB07",
+          "#F5D433",
+          "#EDD978",
+          "#EDE4B5",
+          "#F6F3E5"
+        ]
+      },
+      "stop-red": {
+        "role": "status",
+        "displayName": "Stop Red",
+        "tonalRamp": [
+          "#371916",
+          "#61241E",
+          "#902C22",
+          "#C43022",
+          "#DD584B",
+          "#DE8F87",
+          "#E6C0BC",
+          "#F4E8E7"
+        ]
+      },
+      "channel-in-cyan": {
+        "role": "channel",
+        "displayName": "Lagoon Cyan",
+        "tonalRamp": [
+          "#193234",
+          "#24585B",
+          "#2D8186",
+          "#31AEB5",
+          "#59C9CF",
+          "#8FD2D6",
+          "#C0E1E2",
+          "#E8F2F2"
+        ]
+      },
+      "channel-in-amber": {
+        "role": "channel",
+        "displayName": "Warm Amber",
+        "tonalRamp": [
+          "#372915",
+          "#62461D",
+          "#926321",
+          "#C6811F",
+          "#DFA149",
+          "#DFBA86",
+          "#E7D5BB",
+          "#F4EEE6"
+        ]
+      },
+      "channel-blue": {
+        "role": "channel",
+        "displayName": "Clear Blue",
+        "tonalRamp": [
+          "#162536",
+          "#1F3D60",
+          "#24548F",
+          "#246BC2",
+          "#4D8DDB",
+          "#88AEDD",
+          "#BCCFE6",
+          "#E7EDF3"
+        ]
+      },
+      "channel-red": {
+        "role": "channel",
+        "displayName": "Soft Coral Red",
+        "tonalRamp": [
+          "#391313",
+          "#661919",
+          "#991A1A",
+          "#D01515",
+          "#E84040",
+          "#E58080",
+          "#EAB9B9",
+          "#F5E6E6"
+        ]
+      },
+      "channel-teal": {
+        "role": "channel",
+        "displayName": "Sea Teal",
+        "tonalRamp": [
+          "#1B312C",
+          "#29564B",
+          "#347E6C",
+          "#3CA98E",
+          "#63C5AD",
+          "#95D0C1",
+          "#C3DFD8",
+          "#E9F2EF"
+        ]
+      },
+      "channel-yellow": {
+        "role": "channel",
+        "displayName": "Butter Yellow",
+        "tonalRamp": [
+          "#392E14",
+          "#654F1B",
+          "#96731C",
+          "#CD9819",
+          "#E5B643",
+          "#E3C782",
+          "#E9DBBA",
+          "#F4F0E6"
+        ]
+      },
+      "channel-green": {
+        "role": "channel",
+        "displayName": "Fern Green",
+        "tonalRamp": [
+          "#1F2D23",
+          "#324E39",
+          "#42704D",
+          "#519561",
+          "#75B284",
+          "#A0C5A9",
+          "#C8DACD",
+          "#EAF0EC"
+        ]
+      },
+      "channel-orange": {
+        "role": "channel",
+        "displayName": "Apricot",
+        "tonalRamp": [
+          "#372215",
+          "#61381E",
+          "#914C22",
+          "#C45F21",
+          "#DD824B",
+          "#DEA887",
+          "#E6CCBC",
+          "#F4ECE7"
+        ]
+      },
+      "channel-pink": {
+        "role": "channel",
+        "displayName": "Orchid Pink",
+        "tonalRamp": [
+          "#36172A",
+          "#5F2048",
+          "#8D2666",
+          "#BF2786",
+          "#D850A5",
+          "#DB8ABD",
+          "#E5BDD6",
+          "#F3E7EF"
+        ]
+      },
+      "channel-lavender": {
+        "role": "channel",
+        "displayName": "Lavender",
+        "tonalRamp": [
+          "#231933",
+          "#38265A",
+          "#4D2F84",
+          "#6134B2",
+          "#845BCC",
+          "#A991D4",
+          "#CCC1E2",
+          "#ECE8F2"
+        ]
+      },
+      "band-coral": {
+        "role": "band",
+        "displayName": "Band Coral",
+        "tonalRamp": [
+          "#371715",
+          "#62201D",
+          "#922521",
+          "#C6261F",
+          "#DF4F49",
+          "#DF8986",
+          "#E7BDBB",
+          "#F4E7E6"
+        ]
+      },
+      "band-orange": {
+        "role": "band",
+        "displayName": "Band Orange",
+        "tonalRamp": [
+          "#392513",
+          "#663E1A",
+          "#98561B",
+          "#CF6E17",
+          "#E68F41",
+          "#E4B081",
+          "#E9D0B9",
+          "#F5EDE6"
+        ]
+      },
+      "band-amber": {
+        "role": "band",
+        "displayName": "Band Amber",
+        "tonalRamp": [
+          "#372F15",
+          "#62511D",
+          "#927521",
+          "#C69B20",
+          "#DEB849",
+          "#DFC886",
+          "#E7DCBB",
+          "#F4F0E7"
+        ]
+      },
+      "band-sage": {
+        "role": "band",
+        "displayName": "Band Sage",
+        "tonalRamp": [
+          "#1F2F1D",
+          "#31522D",
+          "#41773B",
+          "#4F9F46",
+          "#74BC6C",
+          "#9FCA9B",
+          "#C8DDC5",
+          "#EAF1EA"
+        ]
+      },
+      "band-teal": {
+        "role": "band",
+        "displayName": "Band Teal",
+        "tonalRamp": [
+          "#1C312C",
+          "#2B554B",
+          "#377C6C",
+          "#40A58F",
+          "#67C1AD",
+          "#97CEC2",
+          "#C4DED8",
+          "#E9F1EF"
+        ]
+      },
+      "band-sky": {
+        "role": "band",
+        "displayName": "Band Sky",
+        "tonalRamp": [
+          "#142538",
+          "#1C3E64",
+          "#1E5695",
+          "#1B6FCA",
+          "#4590E2",
+          "#83B0E2",
+          "#BAD0E8",
+          "#E6EDF4"
+        ]
+      },
+      "band-periwinkle": {
+        "role": "band",
+        "displayName": "Band Periwinkle",
+        "tonalRamp": [
+          "#161737",
+          "#1E2261",
+          "#222890",
+          "#212AC4",
+          "#4B53DD",
+          "#878BDE",
+          "#BCBEE6",
+          "#E7E7F4"
+        ]
+      },
+      "band-lavender": {
+        "role": "band",
+        "displayName": "Band Lavender",
+        "tonalRamp": [
+          "#251736",
+          "#3D215F",
+          "#55278C",
+          "#6C28BD",
+          "#8E51D7",
+          "#AF8ADB",
+          "#CFBEE5",
+          "#EDE7F3"
+        ]
+      },
+      "band-rose": {
+        "role": "band",
+        "displayName": "Band Rose",
+        "tonalRamp": [
+          "#341927",
+          "#5B2441",
+          "#862C5B",
+          "#B53175",
+          "#CF5896",
+          "#D68FB4",
+          "#E2C0D2",
+          "#F2E8ED"
+        ]
+      },
+      "band-clay": {
+        "role": "band",
+        "displayName": "Band Clay",
+        "tonalRamp": [
+          "#30241D",
+          "#533C2D",
+          "#78533A",
+          "#A16945",
+          "#BD8B6B",
+          "#CBAD9A",
+          "#DDCFC5",
+          "#F1ECE9"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Getting Started step titles only."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Wizard header; What's New headlines at 14 px."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Tool window titles beside their accent glyph."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Rows, settings and dialog text (12 to 13 px)."
+      },
+      "label": {
+        "displayName": "Section Label",
+        "purpose": "10 px bold capitals in the secondary grey."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Badge text, meter letters, notes."
+      },
+      "numeric": {
+        "displayName": "Numeric",
+        "purpose": "Every value, readout, counter and log line."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "crossfade-view",
+        "value": "350ms",
+        "purpose": "Getting Started replacing the console view."
+      },
+      {
+        "name": "filament-on",
+        "value": "900ms",
+        "purpose": "Tube icon filament glowing in."
+      },
+      {
+        "name": "filament-off",
+        "value": "600ms",
+        "purpose": "Tube icon filament fading out."
+      }
+    ],
+    "backdrop": {
+      "type": "DesktopAcrylic",
+      "tint": "#202020",
+      "tintOpacity": 0.5,
+      "luminosityOpacity": 0.8,
+      "alwaysActive": true
+    },
+    "graphGlow": {
+      "curve": "2.5x line width, alpha 0.7, Gaussian blur 3.5, composited at 0.85",
+      "spectrum": "4 px blur at 35 %"
+    }
+  },
+  "components": [
+    {
+      "name": "Dashboard Card",
+      "kind": "card",
+      "refersTo": "dashboard-card",
+      "description": "One card per channel: smoked glass, faint edge, channel-tinted header.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-head\"><span class=\"ds-dot\"></span>Output 1<span class=\"ds-card-delay\">0.00 ms</span></div><div class=\"ds-row\"><span class=\"ds-n\">1</span><span class=\"ds-v\">1000</span><span class=\"ds-u\">Hz</span><span class=\"ds-v\">-3.0</span><span class=\"ds-u\">dB</span></div><div class=\"ds-row ds-alt\"><span class=\"ds-n\">2</span><span class=\"ds-v\">80</span><span class=\"ds-u\">Hz</span><span class=\"ds-v\">2.5</span><span class=\"ds-u\">dB</span></div></div>",
+      "css": ".ds-card{width:280px;background:rgba(45,45,48,.6);border:1px solid rgba(128,128,128,.2);border-radius:8px;overflow:hidden;font-family:'Segoe UI Variable','Segoe UI',sans-serif;color:#CCCCCC;font-size:12px}.ds-card-head{display:flex;align-items:center;gap:8px;padding:8px;background:rgba(74,143,227,.1);font-size:11px;font-weight:600}.ds-dot{width:6px;height:6px;border-radius:50%;background:#4A8FE3}.ds-card-delay{margin-left:auto;color:#888;font-family:'Cascadia Code',Consolas,monospace;font-weight:400}.ds-row{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px}.ds-alt{background:rgba(255,255,255,.03)}.ds-n{width:16px;color:rgba(128,128,128,.7);font-family:'Cascadia Code',Consolas,monospace}.ds-v{font-family:'Cascadia Code',Consolas,monospace;color:#CCCCCC}.ds-u{color:#888888;margin-right:8px}.ds-card:hover{border-color:rgba(128,128,128,.35)}"
+    },
+    {
+      "name": "Channel Badge",
+      "kind": "chip",
+      "refersTo": "channel-badge",
+      "description": "The channel's identity: tinted pill with a glowing dot and its short name.",
+      "html": "<span class=\"ds-badge\"><span class=\"ds-badge-dot\"></span>OUT1</span>",
+      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:10px;background:rgba(69,194,163,.157);border:1px solid rgba(69,194,163,.314);color:rgba(69,194,163,.9);font-family:'Segoe UI Variable','Segoe UI',sans-serif;font-size:9px;font-weight:600;letter-spacing:.04em}.ds-badge-dot{width:5px;height:5px;border-radius:50%;background:#45C2A3;box-shadow:0 0 0 1.5px rgba(69,194,163,.39)}"
+    },
+    {
+      "name": "Section Label",
+      "kind": "custom",
+      "refersTo": "section-label",
+      "description": "10 px bold capitals in the secondary grey that organise panels.",
+      "html": "<div class=\"ds-section\">SYSTEM STATUS</div>",
+      "css": ".ds-section{font-family:'Segoe UI Variable','Segoe UI',sans-serif;font-size:10px;font-weight:700;letter-spacing:.04em;color:#CCCCCC;margin:8px 0 4px}"
+    },
+    {
+      "name": "Parameter Row",
+      "kind": "input",
+      "refersTo": "value-field",
+      "description": "Title, subtitle, slider and a 60 px monospace value field with its unit.",
+      "html": "<div class=\"ds-param\"><div class=\"ds-param-t\">Threshold<small>Level where limiting starts</small></div><input class=\"ds-slider\" type=\"range\" min=\"-30\" max=\"0\" value=\"-6\"><span class=\"ds-field\"><input value=\"-6.0\">dB</span></div>",
+      "css": ".ds-param{display:grid;grid-template-columns:1fr 140px auto;align-items:center;gap:10px;width:380px;font-family:'Segoe UI Variable','Segoe UI',sans-serif;color:#E0E0E0}.ds-param-t{font-size:12px;font-weight:500}.ds-param-t small{display:block;font-size:9px;color:#888;font-weight:400}.ds-slider{accent-color:#4CC2FF}.ds-field{display:inline-flex;align-items:center;gap:4px;color:#888;font-size:11px}.ds-field input{width:60px;box-sizing:border-box;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);border-bottom-color:rgba(255,255,255,.4);border-radius:4px;color:#E0E0E0;font-family:'Cascadia Code',Consolas,monospace;font-size:11px;padding:3px 6px;text-align:right}.ds-field input:focus-visible{outline:none;border-bottom:2px solid #4CC2FF}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-accent",
+      "description": "The single primary action, in the user's Windows accent (shown here with the default accent).",
+      "html": "<button class=\"ds-btn-accent\">Continue</button> <button class=\"ds-btn\">Back</button>",
+      "css": ".ds-btn-accent,.ds-btn{font-family:'Segoe UI Variable','Segoe UI',sans-serif;font-size:13px;padding:5px 16px;border-radius:4px;cursor:pointer;transition:background .1s}.ds-btn-accent{background:#4CC2FF;color:#000;border:1px solid rgba(255,255,255,.08)}.ds-btn-accent:hover{background:#47B1E8}.ds-btn{background:rgba(255,255,255,.06);color:#E0E0E0;border:1px solid rgba(255,255,255,.09)}.ds-btn:hover{background:rgba(255,255,255,.09)}.ds-btn-accent:focus-visible,.ds-btn:focus-visible{outline:2px solid #fff;outline-offset:1px}"
+    },
+    {
+      "name": "Graph Value Chip",
+      "kind": "custom",
+      "refersTo": "graph-chip",
+      "description": "Floating glass chip over the filter graph showing the selected band's values.",
+      "html": "<div class=\"ds-chip\"><div class=\"ds-chip-h\"><span style=\"background:#70ADF0\"></span>Band 6</div><div class=\"ds-chip-r\"><i>Freq</i><b>2.40k</b></div><div class=\"ds-chip-r\"><i>Gain</i><b>-4.5</b></div><div class=\"ds-chip-r\"><i>Q</i><b>1.41</b></div></div>",
+      "css": ".ds-chip{width:110px;background:rgba(28,28,32,.92);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:4px 8px 6px;font-family:'Segoe UI Variable','Segoe UI',sans-serif;color:#E0E0E0}.ds-chip-h{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.08);margin-bottom:3px}.ds-chip-h span{width:6px;height:6px;border-radius:50%}.ds-chip-r{display:flex;justify-content:space-between;height:15px;align-items:center}.ds-chip-r i{font-style:normal;font-size:9.5px;color:rgba(255,255,255,.45)}.ds-chip-r b{font-family:'Cascadia Code',Consolas,monospace;font-size:11px;font-weight:400}"
+    },
+    {
+      "name": "Status Pill",
+      "kind": "chip",
+      "refersTo": "status-light",
+      "description": "State shown as a soft light: running green, attention amber, fault red.",
+      "html": "<span class=\"ds-status ds-run\"><span></span>Running</span> <span class=\"ds-status ds-warn\"><span></span>Fading out</span> <span class=\"ds-status ds-idle\"><span></span>Idle</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:10px;font-family:'Segoe UI Variable','Segoe UI',sans-serif;font-size:11px;color:#CCCCCC;background:rgba(255,255,255,.05)}.ds-status span{width:8px;height:8px;border-radius:50%}.ds-run span{background:#30D158;box-shadow:0 0 4px rgba(48,209,88,.6)}.ds-warn span{background:#FF9F0A}.ds-idle span{background:rgba(128,128,128,.5)}"
+    },
+    {
+      "name": "Meter Bar",
+      "kind": "custom",
+      "refersTo": "meter-bar",
+      "description": "8 px level meter in the channel colour on a dark track.",
+      "html": "<div class=\"ds-meter\"><div style=\"width:62%;background:#4A8FE3\"></div></div>",
+      "css": ".ds-meter{width:200px;height:8px;border-radius:2px;background:rgba(0,0,0,.3)}.ds-meter div{height:100%;border-radius:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Lit Console at Night",
+    "overview": "DSPi Console is a mixing desk seen in a dim room: smoked glass, soft grey type, and small points of coloured light that each mean something. Users listen while they adjust, often for hours, so the interface stays low-glare and calm and lets colour carry signal: which channel, which EQ band, whether something is running, limiting or at fault. Nothing glows for decoration.\n\nThe shell is a native WinUI 3 window. A desktop-acrylic sidebar and title bar let the desktop show faintly through; the working area sits on a solid dark ground, and content lives on translucent cards and panels layered over it. Stock Fluent controls do the everyday work. Custom drawing (the filter graph, meters, spectrum, curve graphs, channel badges) appears only where the data needs a shape a stock control cannot give it.\n\nDensity is that of an instrument, not a web page: compact rows, small labels in capitals, and every number in a monospace face so columns of values line up and stay steady while they change. The interface is dark only, and rejects the neon gamer and \"pro audio plugin\" look: no saturated RGB glow, no heavy gradients, no flashy chrome.",
+    "keyCharacteristics": [
+      "Dark only, on smoked acrylic glass; softened greys instead of pure white text.",
+      "Colour is signal: per-channel colours, ten soft EQ-band hues, and a small set of status lights.",
+      "Every number is set in Cascadia Code.",
+      "Native Fluent controls, quiet translucent cards, custom drawing only for data.",
+      "Instrument density: compact rows, capitalised 10 px section labels."
+    ],
+    "rules": [
+      {
+        "name": "The Colour Is Signal Rule",
+        "body": "A saturated colour on screen always means something: a channel, a band, or a state. Decorative colour is not used.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Accent Rule",
+        "body": "Interactive emphasis uses only the Windows accent. Channel and band colours identify; they never mark a button as primary.",
+        "section": "colors"
+      },
+      {
+        "name": "The Soft Light Rule",
+        "body": "Text tops out at #E0E0E0, fills at partial opacity (badges 40/255, card header tints 25/255, graph lobes 22 %), and glows stay small and blurred. If something looks lit from inside, it is too bright.",
+        "section": "colors"
+      },
+      {
+        "name": "The Every Number Is Mono Rule",
+        "body": "Values, units' numbers, counters, versions in summaries and log text use Cascadia Code. Words never do.",
+        "section": "typography"
+      },
+      {
+        "name": "The Small Caps Label Rule",
+        "body": "Section labels are 10 px bold capitals in the secondary colour; they organise, they never shout.",
+        "section": "typography"
+      },
+      {
+        "name": "The Glass Not Shadow Rule",
+        "body": "A layer reads as raised because it is a different smoke over what is behind it, with a faint edge. Do not add drop shadows.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** keep text at or below Soft White (#E0E0E0) and use the grey ladder (#CCCCCC, #888888, #666666) for hierarchy.",
+      "**Do** colour a channel's badge, curve, meter, card tint and spectrum with that channel's colour from `Channel.cs`.",
+      "**Do** set every number in Cascadia Code.",
+      "**Do** use stock WinUI controls for buttons, switches, combo boxes, menus and settings cards; draw custom only for graphs, meters, badges and status lights.",
+      "**Do** use the Windows accent for the single primary action and for selection.",
+      "**Do** build depth from translucent smoke layers with 1 px faint edges and 8 px corners.",
+      "**Do** use the status colours consistently: green running, amber attention, red fault."
+    ],
+    "donts": [
+      "**Don't** add neon or saturated RGB glows, heavy gradients, or flashy \"pro audio plugin\" chrome.",
+      "**Don't** design or add a light theme; the app is pinned to dark.",
+      "**Don't** use pure white text or fully opaque saturated fills.",
+      "**Don't** use channel or band colours to mark buttons or for decoration.",
+      "**Don't** add drop shadows.",
+      "**Don't** move the main window's CPU meter or connection indicator, or add a second CPU meter."
+    ]
+  }
+}

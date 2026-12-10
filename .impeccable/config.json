@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "design-system-font",
+        "value": "sfmono-regular",
+        "createdAt": "2026-12-10T02:23:54.964Z",
+        "reason": "Claude triage: compiled DSPi Link browser page (built in dspi-link, vendored in f1e18ed); SFMono-Regular is one entry in a cross-platform monospace fallback stack for browsers, not the native app's type system"
+      }
+    ]
+  }
+}
