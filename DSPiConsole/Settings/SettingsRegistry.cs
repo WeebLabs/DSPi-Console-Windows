@@ -65,6 +65,7 @@ internal static class SettingsRegistry
         TryAdd<ControlGroupsPage>(pages);
         TryAdd<ControlSurfacesPage>(pages);
         TryAdd<HardwareControlInterfacesPage>(pages);
+        TryAdd<ControlWirelessPage>(pages);
         TryAdd<HardwareDacMutePage>(pages);
 
         // ── Presets ────────────────────────────────────────────────

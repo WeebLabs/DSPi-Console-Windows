@@ -16,6 +16,10 @@
     -->
     <StackPanel Spacing="4">
 
+        <!-- Over Wi-Fi both interfaces are wired-only: one caption heads the page. -->
+        <TextBlock x:Name="WiredOnlyCaption" FontSize="12" TextWrapping="Wrap" Margin="2,0,2,4"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed"/>
+
         <!-- ── UART ─────────────────────────────────────────────────────── -->
         <Grid Margin="0,4,0,2">
             <Grid.ColumnDefinitions>

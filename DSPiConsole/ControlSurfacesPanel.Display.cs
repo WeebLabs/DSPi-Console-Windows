@@ -398,7 +398,7 @@ public sealed partial class ControlSurfacesPanel
             byte current = role == 0 ? _drafts[slot].Gpio0 : _drafts[slot].Gpio1;
             var rows = _vm.PinChoices(_vm.CsPinAvail(slot, CsType.Display), PinPickerMode.Claim,
                 PinFunction.ControlSurface, slot, current == CsLimits.GpioUnused ? null : current, role);
-            PinPicker.Bind(combo, rows, current, _vm.PinMapUnavailableReason);
+            PinPicker.Bind(combo, rows, current, _vm.PinEditUnavailableReason(PinFunction.ControlSurface));
         }
         Populate();
         WatchCsSlot(slot);

@@ -60,6 +60,8 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsBoardPresent));
         OnPropertyChanged(nameof(CanEnterBootloader));
         OnPropertyChanged(nameof(FirmwareMatch));
+        // A connect sets the selection quietly, so its link is read here.
+        OnDeviceLinkChanged();
     }
 
     /// <summary>The device found, or lost, a board it does not connect to.</summary>

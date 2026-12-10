@@ -3224,6 +3224,17 @@ public sealed partial class MainWindow : Window
                 case nameof(MainViewModel.SelectedDeviceItem):
                     UpdateConnectionStatus();
                     break;
+                case MainViewModel.WifiLinkProperty:
+                case nameof(MainViewModel.IsOverWifi):
+                    UpdateLinkIndicator();
+                    UpdateStatusNotices();
+                    break;
+                case nameof(MainViewModel.CanFactoryReset):
+                    // STORE.FACTORY_RESET is wired-only over Wi-Fi: disabled up front.
+                    FactoryResetMenuItem.IsEnabled = ViewModel.CanFactoryReset;
+                    ToolTipService.SetToolTip(FactoryResetMenuItem,
+                        ViewModel.CanFactoryReset ? null : DSPiConsole.Core.Models.Wireless.WiredOnlyHelp);
+                    break;
                 case nameof(MainViewModel.MasterVolumeDb):
                 case nameof(MainViewModel.UserVolumeDb):
                     UpdateMasterVolumeDisplay();
@@ -3267,9 +3278,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateConnectionStatus()
     {
-        var accentColor = (Windows.UI.Color)Application.Current.Resources["SystemAccentColor"];
-        ConnectionIndicator.Fill = new SolidColorBrush(ViewModel.IsDeviceConnected ? accentColor : Colors.Red);
-        UpdateConnectionTooltip();
+        UpdateLinkIndicator();
         UpdateDeviceSelector();
 
         if (!ViewModel.IsDeviceConnected)
@@ -3369,14 +3378,51 @@ public sealed partial class MainWindow : Window
         RootGrid.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
     }
 
+    /// <summary>The connection dot and the Wi-Fi glyph after the device name.
+    /// Over this PC's Wi-Fi the dot turns amber when the device is slow to
+    /// answer (4 s) and red when contact is lost (10 s) or the device refused
+    /// this PC. After the macOS ConnectionStatusIndicator.</summary>
+    private void UpdateLinkIndicator()
+    {
+        var vm = ViewModel;
+        bool wifi = vm.IsOverWifi;
+        var accentColor = (Windows.UI.Color)Application.Current.Resources["SystemAccentColor"];
+        Windows.UI.Color dot = wifi && vm.WifiLinkLost ? Colors.Red
+            : wifi && vm.WifiLinkLiveness == Usb.Transport.Wifi.WifiLiveness.Degraded ? Windows.UI.Color.FromArgb(0xFF, 0xF7, 0x63, 0x0C)
+            : vm.IsDeviceConnected ? accentColor : Colors.Red;
+        ConnectionIndicator.Fill = new SolidColorBrush(dot);
+        UpdateConnectionTooltip();
+
+        WifiLinkGlyph.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
+        if (wifi)
+        {
+            // Segoe Fluent Icons: Wifi, Wi-Fi with a warning, Wi-Fi with a cross.
+            WifiLinkGlyph.Glyph = vm.WifiLinkLost ? "\uEB5E"
+                : vm.WifiLinkLiveness == Usb.Transport.Wifi.WifiLiveness.Degraded ? "\uEB63"
+                : "\uE701";
+            ToolTipService.SetToolTip(WifiLinkGlyph,
+                vm.WifiLinkHost is { } host ? $"Reached over Wi-Fi ({host})" : "Reached over Wi-Fi");
+        }
+    }
+
     /// <summary>The connection dot says what it means on hover: connected, the
-    /// last connection error, or how to retry. After the macOS Console.</summary>
+    /// last connection error, or how to retry; over Wi-Fi, how the link is
+    /// doing. After the macOS Console.</summary>
     private void UpdateConnectionTooltip()
     {
-        string tip = ViewModel.IsDeviceConnected ? "Connected"
-            : !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage) && ViewModel.ErrorMessage != "Disconnected"
-                ? ViewModel.ErrorMessage!
-                : "Not connected. Right-click here to retry.";
+        var vm = ViewModel;
+        string? wifiTip = !vm.IsOverWifi ? null
+            : vm.WifiLinkProblem is { } problem ? problem.UserMessage
+            : vm.WifiLinkLiveness switch
+            {
+                Usb.Transport.Wifi.WifiLiveness.Offline => Usb.Transport.CompositeTransport.WifiLostMessage,
+                Usb.Transport.Wifi.WifiLiveness.Degraded => "The device is slow to answer over Wi-Fi",
+                _ => vm.IsDeviceConnected ? "Connected over Wi-Fi" : null,
+            };
+        string tip = wifiTip ?? (vm.IsDeviceConnected ? "Connected"
+            : !string.IsNullOrWhiteSpace(vm.ErrorMessage) && vm.ErrorMessage != "Disconnected"
+                ? vm.ErrorMessage!
+                : "Not connected. Right-click here to retry.");
         ToolTipService.SetToolTip(ConnectionIndicator, tip);
     }
 
@@ -3389,10 +3435,10 @@ public sealed partial class MainWindow : Window
 
         if (selected != null)
             DeviceSelectorText.Text = ViewModel.DeviceTitle(selected);
-        // Only remote devices and none in use (a cancelled pairing, say): the
-        // face asks for a pick instead of naming one that isn't in use.
+        // Only remote or Wi-Fi devices and none in use (a cancelled pairing,
+        // say): the face asks for a pick instead of naming one that isn't in use.
         else if (ViewModel.AvailableDevices.Count > 0
-                 && ViewModel.AvailableDevices.All(d => d.Kind == DeviceLinkKind.Remote))
+                 && ViewModel.AvailableDevices.All(d => d.Kind != DeviceLinkKind.Usb))
             DeviceSelectorText.Text = "Select Device";
         else
             DeviceSelectorText.Text = ViewModel.ErrorMessage ?? "Disconnected";
@@ -3420,8 +3466,8 @@ public sealed partial class MainWindow : Window
 
         foreach (var d in devices)
         {
-            // One board reachable through several hubs (a computer's USB and a
-            // bridge's UART): a submenu picks the hub to drive it through.
+            // One board reachable more than one way (this PC's Wi-Fi, a
+            // computer's USB, a bridge's UART): a submenu picks the route.
             var routes = Services.LinkNetwork.Shared.Transport.RoutesFor(d.Serial);
             if (routes.Count > 1)
             {
@@ -3430,8 +3476,9 @@ public sealed partial class MainWindow : Window
                     sub.Icon = new FontIcon { Glyph = "\uE73E" };
                 foreach (var route in routes)
                 {
-                    var choice = new MenuFlyoutItem { Text = $"via {route.HubName ?? "a hub"}" };
-                    if (current != null && route.Serial == current.Serial && route.HubId == current.HubId)
+                    var choice = new MenuFlyoutItem { Text = route.RouteLabel };
+                    SetInUseLine(choice, route);
+                    if (current != null && route.Serial == current.Serial && route.Kind == current.Kind && route.HubId == current.HubId)
                         choice.Icon = new FontIcon { Glyph = "\uE73E" };
                     choice.Click += (_, _) => ChooseDevice(route);
                     sub.Items.Add(choice);
@@ -3440,6 +3487,7 @@ public sealed partial class MainWindow : Window
                 continue;
             }
             var item = new MenuFlyoutItem { Text = ViewModel.DeviceTitle(d) };
+            SetInUseLine(item, d);
             if (current != null && d.Serial == current.Serial)
                 item.Icon = new FontIcon { Glyph = "\uE73E" };
             item.Click += (_, _) => ChooseDevice(d);
@@ -3448,33 +3496,46 @@ public sealed partial class MainWindow : Window
 
         flyout.ShowAt(DeviceSelectorBtn);
 
+        // "In use by <holder>" for a Wi-Fi route another controller holds, in
+        // the item's secondary text (the Mac's menu subtitle).
+        static void SetInUseLine(MenuFlyoutItem item, DSPiDeviceInfo device)
+        {
+            if (device.InUseBy is not { } holder) return;
+            item.KeyboardAcceleratorTextOverride = Usb.Transport.Wifi.WifiAccessProblem.InUseText(holder.Length > 0 ? holder : null);
+        }
+
         async void ChooseDevice(DSPiDeviceInfo device)
         {
-            // The current device again (by the same hub) is a retry when it
+            // The current device again (by the same route) is a retry when it
             // isn't connected.
-            if (current != null && device.Serial == current.Serial && device.HubId == current.HubId && ViewModel.IsDeviceConnected) return;
+            if (current != null && device.Serial == current.Serial && device.Kind == current.Kind
+                && device.HubId == current.HubId && ViewModel.IsDeviceConnected) return;
 
-            // Staged Settings changes describe the current device; applying
-            // them after a switch would write them to the wrong board.
-            var tracker = _settingsWindow?.Tracker;
-            if (ViewModel.IsDeviceConnected && tracker != null && tracker.Count > 0)
-            {
-                var confirm = new ContentDialog
-                {
-                    Title = "Unsaved Settings Changes",
-                    Content = "Settings has pending changes for the current device that have not been saved. " +
-                              "Switching devices will discard them.",
-                    PrimaryButtonText = "Discard and Switch",
-                    CloseButtonText = "Cancel",
-                    DefaultButton = ContentDialogButton.Close,
-                    XamlRoot = Content.XamlRoot
-                };
-                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-                tracker.DiscardAll();
-            }
-
+            if (!await ConfirmDiscardStagedSettingsAsync()) return;
             ViewModel.SwitchToDeviceCommand.Execute(device);
         }
+    }
+
+    /// <summary>Staged Settings changes describe the current device; applying
+    /// them after a switch would write them to the wrong board. False when the
+    /// user keeps them (and the device).</summary>
+    private async Task<bool> ConfirmDiscardStagedSettingsAsync()
+    {
+        var tracker = _settingsWindow?.Tracker;
+        if (!ViewModel.IsDeviceConnected || tracker == null || tracker.Count == 0) return true;
+        var confirm = new ContentDialog
+        {
+            Title = "Unsaved Settings Changes",
+            Content = "Settings has pending changes for the current device that have not been saved. " +
+                      "Switching devices will discard them.",
+            PrimaryButtonText = "Discard and Switch",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return false;
+        tracker.DiscardAll();
+        return true;
     }
 
 
@@ -5449,6 +5510,11 @@ public sealed partial class MainWindow : Window
             if (!ViewModel.IsDeviceConnected)
             {
                 await ShowErrorDialog("Not connected to device");
+                return;
+            }
+            if (!ViewModel.CanFactoryReset)
+            {
+                await ShowErrorDialog("Factory reset is available over USB only.");
                 return;
             }
 

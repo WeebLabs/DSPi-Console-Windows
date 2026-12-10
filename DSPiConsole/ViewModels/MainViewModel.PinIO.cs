@@ -7,6 +7,7 @@ using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Protocol;
+using DSPiConsole.Usb.Transport.Wifi;
 
 namespace DSPiConsole.ViewModels;
 
@@ -75,13 +76,19 @@ public partial class MainViewModel
     {
         var device = new VmPinIODevice(this);
         ulong connection = _device.Transport.Generation;
-        var run = new PinIOApply(device, CurrentPinIOConfig(), target)
+        var current = CurrentPinIOConfig();
+        // Over Wi-Fi the wired-only fields (clocks, MCK, input pins) stay as the
+        // board has them: never tried, so nothing is refused part-way, and each
+        // one the target wanted changed is reported.
+        var held = new List<string>();
+        target = WiredOnlyGate.HoldRefused(current, target, IsOverWifi, held);
+        var run = new PinIOApply(device, current, target)
         {
             StillCurrent = () => IsDeviceConnected && _device.Transport.Generation == connection,
         };
         run.Run();
         RefreshPinMap(force: true);
-        return (run.Problems, run.Notes);
+        return (held.Count == 0 ? run.Problems : held.Concat(run.Problems).ToArray(), run.Notes);
     }
 
     /// <summary>The view model's setters as the routine's device: each SET is

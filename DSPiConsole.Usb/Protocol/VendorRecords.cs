@@ -100,6 +100,8 @@ public static class LegacyStatus
             LinkStatus.VcAddress or LinkStatus.VcUnknown or LinkStatus.VcUnsupported => 3,
             LinkStatus.VcState => 4,
             LinkStatus.VcValue => 5,
+            // Console only (PinIO.PinConfigWiredOnly): a wired-only SET refused on this link.
+            LinkStatus.VcBlocked => 0xFE,
             _ => null,
         },
         LegacyStatusFamily.Preset => status switch

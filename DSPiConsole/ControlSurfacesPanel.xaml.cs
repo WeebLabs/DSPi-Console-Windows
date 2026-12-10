@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Settings;
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -168,6 +169,9 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private readonly Dictionary<int, (Border Badge, FontIcon Icon)> _slotBadges = new();
     private readonly Dictionary<int, TextBlock> _slotSummaries = new();
     private readonly Dictionary<int, Button> _slotApply = new();
+    /// <summary>Each card's remove button: removing a device-stored binding is a
+    /// CS.BINDING SET, wired-only over Wi-Fi.</summary>
+    private readonly Dictionary<int, Button> _slotDelete = new();
     private readonly Dictionary<int, StackPanel> _slotBodies = new();
     private readonly Dictionary<int, FrameworkElement> _slotCards = new();
     // Per-slot pin-combo refreshers: re-run a slot's GPIO pickers in place (e.g.
@@ -327,6 +331,17 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         {
             DispatcherQueue.TryEnqueue(RefreshDisplayStateRow);
         }
+        else if (e.PropertyName == nameof(MainViewModel.IsOverWifi))
+        {
+            // Bindings are wired-only over Wi-Fi: Add, Apply, remove and the pin
+            // pickers follow the link, in place.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_vm.CsCaps != null) BuildAddMenu();
+                RefreshStatusIndicators();
+                RefreshOtherSlotPins(-1);
+            });
+        }
     }
 
     private void SeedDrafts()
@@ -410,7 +425,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             AddFlyout.Items.Add(item);
         }
         bool full = FirstFreeSlot() < 0;
-        AddButton.IsEnabled = !full && AddFlyout.Items.Count > 0 && _vm.IsDeviceConnected;
+        AddButton.IsEnabled = !full && AddFlyout.Items.Count > 0 && _vm.IsDeviceConnected && BindingWritable;
+        ToolTipService.SetToolTip(AddButton, _vm.WiredOnlyReason(VC.CS.BINDING));
         SlotsFullText.Text = $"All {_vm.CsSlotCount} control slots are in use.";
         SlotsFullText.Visibility = Vis(full);
     }
@@ -426,6 +442,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             _slotBadges.Clear();
             _slotSummaries.Clear();
             _slotApply.Clear();
+            _slotDelete.Clear();
             _slotBodies.Clear();
             _slotCards.Clear();
             _pinRefreshers.Clear();
@@ -563,8 +580,9 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6),
         };
-        ToolTipService.SetToolTip(del, "Remove this control");
         del.Click += (_, _) => RemoveControl(slot);
+        _slotDelete[slot] = del;
+        RefreshDeleteButton(slot, del);
         Grid.SetColumn(del, 3);
         grid.Children.Add(del);
 
@@ -862,7 +880,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         {
             var draft = _drafts[slot];
             byte current = isSecond ? draft.Gpio1 : draft.Gpio0;
-            PinPicker.Bind(combo, PinCandidates(slot, isSecond), current, _vm.PinMapUnavailableReason);
+            PinPicker.Bind(combo, PinCandidates(slot, isSecond), current, _vm.PinEditUnavailableReason(PinFunction.ControlSurface));
         }
         Populate();
         WatchCsSlot(slot);
@@ -1826,6 +1844,19 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         || (b.Type is CsType.Led or CsType.LedPwm
             && (CsAction)b.Action is CsAction.IndEquals or CsAction.IndAbove);
 
+    /// <summary>A binding can be written on this link (CS.BINDING is wired-only
+    /// over Wi-Fi; the registry decides).</summary>
+    private bool BindingWritable => _vm.CanWrite(VC.CS.BINDING);
+
+    /// <summary>Removing a device-stored binding needs the device; an unapplied
+    /// draft can be dropped any time (Mac).</summary>
+    private void RefreshDeleteButton(int slot, Button del)
+    {
+        bool blocked = !BindingWritable && _vm.CsBindings[slot].IsConfigured;
+        del.IsEnabled = !blocked;
+        ToolTipService.SetToolTip(del, blocked ? Wireless.WiredOnlyHelp : "Remove this control");
+    }
+
     private async void RemoveControl(int slot)
     {
         // Unapplied slot → just drop the local draft and its card. It never claimed a
@@ -1876,6 +1907,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _slotBadges.Remove(slot);
         _slotSummaries.Remove(slot);
         _slotApply.Remove(slot);
+        _slotDelete.Remove(slot);
         _pinRefreshers.Remove(slot);
         UnwatchCsSlot(slot);
         _slotPinCombos.Remove((slot, false));
@@ -2144,8 +2176,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         }
         foreach (var (slot, title) in _slotTitles) title.Text = SlotTitle(slot);
         foreach (var (slot, summary) in _slotSummaries) summary.Text = SlotSummary(slot);
+        bool writable = BindingWritable;
         foreach (var (slot, apply) in _slotApply)
-            apply.IsEnabled = SlotDirty(slot) && _applyingSlot == null;
+        {
+            apply.IsEnabled = SlotDirty(slot) && _applyingSlot == null && writable;
+            ToolTipService.SetToolTip(apply, _vm.WiredOnlyReason(VC.CS.BINDING));
+        }
+        foreach (var (slot, del) in _slotDelete) RefreshDeleteButton(slot, del);
 
         RefreshGroupMacroIndicators();
         // Whether an aux output's live switch works depends on its slot running.

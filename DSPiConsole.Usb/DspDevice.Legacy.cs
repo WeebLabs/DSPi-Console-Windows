@@ -31,7 +31,7 @@ public partial class DspDevice
     /// <summary>The updater may restart the board into its bootloader: a
     /// connected board or a legacy one, on this computer's USB. Raised with the
     /// legacy state; on a connect or disconnect, read it again on IsConnected.</summary>
-    public bool CanEnterBootloader => !IsRemote && (IsConnected || IsLegacyBoard);
+    public bool CanEnterBootloader => !IsRemote && !IsOverWifi && (IsConnected || IsLegacyBoard);
 
     /// <summary>On a connect: true when the board is one not to attach.</summary>
     private bool NoteUnattachedBoard(DSPiDeviceInfo device)
@@ -64,11 +64,11 @@ public partial class DspDevice
     /// Restart the board into its UF2 bootloader: SYS.ENTER_BOOTLOADER for a
     /// connected board, the old request for a legacy one. The board drops off
     /// the bus answering, so true means the request went, not that it took.
-    /// Never over DSPi Link: the installer needs the UF2 drive here (N6).
+    /// Never over DSPi Link or Wi-Fi: the installer needs the UF2 drive here (N6).
     /// </summary>
     public bool EnterBootloaderMode()
     {
-        if (IsRemote) return false;
+        if (IsRemote || IsOverWifi) return false;
         if (IsLegacyBoard) return _transport.EnterLegacyBootloader() == LinkStatus.Ok;
         if (!IsConnected) return false;
         // The lock ends with the device, which drops off the bus at once, so

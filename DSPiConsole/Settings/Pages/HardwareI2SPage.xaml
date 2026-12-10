@@ -41,6 +41,10 @@
         <TextBlock x:Name="ClockHeading" Text="Clock" FontWeight="SemiBold"
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
+        <!-- Over Wi-Fi every clock write is wired-only: one caption heads the section. -->
+        <TextBlock x:Name="ClockWiredOnlyCaption" FontSize="12" TextWrapping="Wrap" Margin="2,0,2,4"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed"/>
+
         <controls:SettingsCard x:Name="ClockModeCard" Header="Clock Mode"
                                Description="Master: the DSPi generates BCK and LRCK at the sample rate set on the Master Clock page.&#x0A;Slave: the DSPi syncs to an external master's BCK and LRCK, and the rate is detected from them."
                                Visibility="Collapsed">

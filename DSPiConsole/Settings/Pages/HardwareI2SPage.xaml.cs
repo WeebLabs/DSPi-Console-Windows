@@ -1,6 +1,7 @@
 ﻿using System.ComponentModel;
 using System.Threading.Tasks;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Core.Models;
 using System.Collections.Generic;
 using DSPiConsole.ViewModels;
@@ -126,7 +127,8 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             || e.PropertyName == nameof(MainViewModel.I2sSlaveActive)
             || e.PropertyName == nameof(MainViewModel.I2sRxPin)
             || e.PropertyName == nameof(MainViewModel.I2sInputChannels)
-            || e.PropertyName == nameof(MainViewModel.InputI2sSupported))
+            || e.PropertyName == nameof(MainViewModel.InputI2sSupported)
+            || e.PropertyName == nameof(MainViewModel.IsOverWifi))
         {
             DispatcherQueue.TryEnqueue(Refresh);
         }
@@ -172,6 +174,15 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             ClockModeCard.Visibility = Vis(Vm.I2sClockModeSupported);
             if (Vm.I2sClockModeSupported)
                 SelectByStringTag(ClockModeCombo, Vm.I2sClockMode);
+
+            // Over Wi-Fi the clock writes are wired-only: disabled up front,
+            // with one caption heading the section.
+            ClockWiredOnlyCaption.Text = Wireless.WiredOnlySectionCaption;
+            ClockWiredOnlyCaption.Visibility = Vis(!Vm.CanWrite(VC.CLOCK.I2S_BCK_PIN));
+            ClockModeCombo.IsEnabled = Vm.CanWrite(VC.CLOCK.I2S_CLOCK_MODE);
+            ToolTipService.SetToolTip(ClockModeCombo, Vm.WiredOnlyReason(VC.CLOCK.I2S_CLOCK_MODE));
+            ClockPinsCombo.IsEnabled = Vm.CanWrite(VC.CLOCK.I2S_CLOCK_PIN_MODE);
+            ToolTipService.SetToolTip(ClockPinsCombo, Vm.WiredOnlyReason(VC.CLOCK.I2S_CLOCK_PIN_MODE));
 
             BckPinCard.Description = $"LRCK auto-assigned to GPIO {Vm.I2SBckPin + 1} (BCK + 1).";
 
@@ -283,13 +294,14 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     private void RefreshConflicts()
     {
         if (Vm == null) return;
-        string? unavailable = Vm.PinMapUnavailableReason;
+        string? clockUnavailable = Vm.PinEditUnavailableReason(PinFunction.I2sClock);
+        string? rxUnavailable = Vm.PinEditUnavailableReason(PinFunction.I2sRx);
 
         _suppress = true;
         try
         {
             var bck = Vm.PinAvail(PinAvailKey.Bck(0));
-            string? bckLocked = unavailable
+            string? bckLocked = clockUnavailable
                 ?? (Vm.I2sSlaveActive ? "An external master drives BCK in I2S slave mode" : null)
                 ?? (Vm.AnySlotIsI2S || bck?.Status == PinAvailability.StatusState
                     ? "All outputs must be S/PDIF before changing the BCK pin" : null);
@@ -298,7 +310,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             if (Vm.I2sClockPinModeSupported)
             {
                 var slaveKey = PinAvailKey.Bck(1);
-                string? slaveLocked = unavailable
+                string? slaveLocked = clockUnavailable
                     ?? (Vm.PinAvail(slaveKey)?.Status == PinAvailability.StatusState
                         ? "The slave clock pair can't move while it is in use" : null);
                 PinPicker.Bind(SlaveBckCombo, Vm.PinChoices(slaveKey, Vm.I2sBckPinSlave), Vm.I2sBckPinSlave, slaveLocked);
@@ -312,7 +324,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
                 for (int pair = 0; pair < pairs; pair++)
                 {
                     byte currentRx = Vm.I2sRxPinAt(pair);
-                    PinPicker.Bind(_rxCombos[pair], Vm.PinChoices(PinAvailKey.I2sRx(pair), currentRx), currentRx, unavailable);
+                    PinPicker.Bind(_rxCombos[pair], Vm.PinChoices(PinAvailKey.I2sRx(pair), currentRx), currentRx, rxUnavailable);
                 }
             }
         }

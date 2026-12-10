@@ -59,6 +59,9 @@ public sealed class FirmwareUpdateWindow : Window
     /// <summary>The selected board is on another computer's hub: firmware
     /// installs over USB only (N6), so this window can't restart it.</summary>
     private bool RemoteBoard => _vm.Device.IsRemote && _vm.IsDeviceConnected;
+    /// <summary>The selected board is reached over this PC's Wi-Fi: the
+    /// bootloader request could only travel the radio, so installs need USB.</summary>
+    private bool WifiBoard => !_vm.FirmwareInstallAvailable && _vm.IsDeviceConnected;
     private bool Downgrade => _vm.FirmwareMatch == FirmwareMatch.DeviceNewer;
     private string PrimaryTitle => Downgrade ? "Downgrade" : "Update Firmware";
 
@@ -151,7 +154,8 @@ public sealed class FirmwareUpdateWindow : Window
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected) or nameof(MainViewModel.DeviceFirmwareVersion) or nameof(MainViewModel.FirmwareMatch)
-            or nameof(MainViewModel.CanEnterBootloader) or nameof(MainViewModel.IsBoardPresent))
+            or nameof(MainViewModel.CanEnterBootloader) or nameof(MainViewModel.IsBoardPresent)
+            or nameof(MainViewModel.FirmwareInstallAvailable))
             Refresh();
     }
 
@@ -222,6 +226,8 @@ public sealed class FirmwareUpdateWindow : Window
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when RemoteBoard => StateCard(((char)0xE946).ToString(), _secondary, false,
                 "Update over USB",
                 $"This board is connected to \"{_vm.Device.SelectedDeviceInfo?.HubName ?? "another computer"}\" and can only be updated over USB. Update it with DSPi Console on the computer it is plugged into, or plug it into this PC."),
+            FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when WifiBoard => StateCard(((char)0xE701).ToString(), _secondary, false,
+                "Update over USB", Wireless.FirmwareOverWifiHelp),
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.CanEnterBootloader => StateCard("", accent, false,
                 "Ready when you are",
                 $"Click {PrimaryTitle} to begin. The device will restart into bootloader mode, and audio will stop until the update finishes. Nothing is written without this click."),
@@ -266,7 +272,7 @@ public sealed class FirmwareUpdateWindow : Window
     {
         bool waiting = _installer.State is FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard;
         bool noBoard = _installer.State is FirmwareInstallState.Failed { Error.Kind: FirmwareInstallErrorKind.NoBoardFound };
-        if (waiting && RemoteBoard && !_confirmed) _hint.Content = null;
+        if (waiting && (RemoteBoard || WifiBoard) && !_confirmed) _hint.Content = null;
         else if ((waiting && (_confirmed || !_vm.CanEnterBootloader)) || noBoard)
         {
             var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -324,8 +330,10 @@ public sealed class FirmwareUpdateWindow : Window
                     primary = Button(PrimaryTitle, Start);
                     // A remote board can't be restarted from here; one already
                     // in bootloader mode on this PC still can be written.
-                    primary.IsEnabled = !_confirmed
-                        && !(RemoteBoard && _installer.State is FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard);
+                    // Over Wi-Fi it stays visible and disabled, saying why.
+                    bool idle = _installer.State is FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard;
+                    primary.IsEnabled = !_confirmed && !((RemoteBoard || WifiBoard) && idle);
+                    ToolTipService.SetToolTip(primary, WifiBoard && idle ? Wireless.FirmwareOverWifiHelp : null);
                     break;
             }
         }
@@ -358,12 +366,14 @@ public sealed class FirmwareUpdateWindow : Window
         // The device switched to one shared by another hub since this window
         // opened: it can't be sent to its bootloader from here (plan N6), and
         // arming the installer would wait for a board that never comes.
-        if (_vm.Device.IsRemote && !boardWaiting)
+        // Likewise one reached over Wi-Fi.
+        if ((_vm.Device.IsRemote || _vm.IsOverWifi) && !boardWaiting)
         {
             _ = new ContentDialog
             {
                 Title = "Firmware installs over USB",
-                Content = "The selected DSPi is shared by another computer. Update it from the computer it is plugged into, or choose a DSPi connected to this PC.",
+                Content = _vm.IsOverWifi ? Wireless.FirmwareOverWifiHelp
+                    : "The selected DSPi is shared by another computer. Update it from the computer it is plugged into, or choose a DSPi connected to this PC.",
                 CloseButtonText = "OK",
                 XamlRoot = Content.XamlRoot,
             }.ShowAsync();

@@ -247,13 +247,14 @@ public struct PresetDirectoryInfo
 /// </summary>
 public record DSPiDeviceInfo(string Serial, string DevicePath)
 {
-    /// <summary>"DSPi (…last 8 of the serial)" for a board here; "<name> via
-    /// <hub>" for one shared by a hub.</summary>
+    /// <summary>"DSPi (…last 8 of the serial)" for a board here; its advertised
+    /// name for one reached over Wi-Fi; "<name> via <hub>" for one shared by a hub.</summary>
     public string DisplayName
     {
         get
         {
             var local = Serial.Length >= 8 ? $"DSPi ({Serial[^8..]})" : "DSPi";
+            if (Kind == DeviceLinkKind.Wifi) return string.IsNullOrWhiteSpace(RemoteName) ? local : RemoteName;
             if (Kind != DeviceLinkKind.Remote) return local;
             return $"{(string.IsNullOrWhiteSpace(RemoteName) ? local : RemoteName)} via {HubName ?? "a hub"}";
         }
@@ -269,8 +270,21 @@ public record DSPiDeviceInfo(string Serial, string DevicePath)
     /// <summary>The sharing hub's name, for display.</summary>
     public string? HubName { get; init; }
 
-    /// <summary>The device's name as the hub reports it (spec 7.4).</summary>
+    /// <summary>The device's name as the hub reports it (spec 7.4), or as
+    /// Wi-Fi discovery advertised it.</summary>
     public string? RemoteName { get; init; }
+
+    /// <summary>Over Wi-Fi only: another controller holds the device. Its name,
+    /// or empty when it sent none; null while free or held by this PC.</summary>
+    public string? InUseBy { get; init; }
+
+    /// <summary>The route submenu's label: "via Wi-Fi", "via &lt;hub&gt;".</summary>
+    public string RouteLabel => Kind switch
+    {
+        DeviceLinkKind.Wifi => "via Wi-Fi",
+        DeviceLinkKind.Remote => $"via {HubName ?? "a hub"}",
+        _ => "via USB (Direct)",
+    };
 }
 
 /// <summary>How a device in the list is reached.</summary>
@@ -280,6 +294,10 @@ public enum DeviceLinkKind
     Usb,
     /// <summary>Shared by a hub on the network (DSPi Link).</summary>
     Remote,
+    /// <summary>Reached over this PC's own Wi-Fi link to the board (radio
+    /// builds, UDP control). Not this PC's USB: wired-only commands, the
+    /// bootloader and the Wireless and Bluetooth writes are USB only.</summary>
+    Wifi,
 }
 
 /// <summary>
@@ -309,8 +327,17 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// echo of a write already applied locally. Origin 0 is never ours.</summary>
     public bool IsOwnWrite(ushort origin) => _transport.IsOwnWrite(origin);
 
-    /// <summary>True while the device is one another hub shares (DSPi Link).</summary>
+    /// <summary>True while the device is one another hub shares (DSPi Link).
+    /// False over this PC's own Wi-Fi: see <see cref="IsOverWifi"/> and
+    /// <see cref="IsLocalUsb"/>.</summary>
     public bool IsRemote => SelectedDeviceInfo?.Kind == DeviceLinkKind.Remote;
+
+    /// <summary>True while the device is reached over this PC's own Wi-Fi link.</summary>
+    public bool IsOverWifi => SelectedDeviceInfo?.Kind == DeviceLinkKind.Wifi;
+
+    /// <summary>True while the device is on this PC's USB: the only link that
+    /// carries wired-only commands, the bootloader and the radio settings.</summary>
+    public bool IsLocalUsb => SelectedDeviceInfo is { Kind: DeviceLinkKind.Usb };
 
     // ── The device lock (spec 7.7) ──
 
@@ -1863,9 +1890,12 @@ public partial class DspDevice : ObservableObject, IDisposable
                 BluetoothStateNotified?.Invoke(this, EventArgs.Empty);
                 break;
 
+            case 0x12: // RADIO (radio builds): a Wi-Fi state or reason changed
+                RaiseRadioStateNotified();
+                break;
+
             // Firmware 1.1.7 events with no view yet, passed over: on radio
-            // builds 0x12 RADIO and 0x14 BT_NOW_PLAYING. Any other unknown
-            // event is ignored too.
+            // builds 0x14 BT_NOW_PLAYING. Any other unknown event is ignored too.
         }
     }
 

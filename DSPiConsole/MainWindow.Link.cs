@@ -1,5 +1,6 @@
 using DSPiConsole.Services;
 using DSPiConsole.Usb.Transport;
+using DSPiConsole.Usb.Transport.Wifi;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -7,7 +8,9 @@ namespace DSPiConsole;
 
 /// <summary>
 /// DSPi Link in the main window: the pairing prompt a hub's PIN mode asks
-/// for, and the status-row notice when another console holds the device.
+/// for, and the status-row notices: another console holding the device, a
+/// refused write, and this PC's Wi-Fi link (another controller holding the
+/// device, the device refusing this PC, failover and return to USB).
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -29,8 +32,8 @@ public sealed partial class MainWindow
     private void ShowLockNotice()
     {
         LockNoticeText.Text = LinkLockNotice.LastRefusal;
-        LockNoticeText.Visibility = Visibility.Visible;
-        UpdateRefusalNoticeVisibility();
+        _lockNoticeActive = true;
+        UpdateStatusNotices();
         _lockNoticeTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _lockNoticeTimer.Tick -= HideLockNotice;
         _lockNoticeTimer.Tick += HideLockNotice;
@@ -41,8 +44,8 @@ public sealed partial class MainWindow
     private void HideLockNotice(object? sender, object e)
     {
         _lockNoticeTimer?.Stop();
-        LockNoticeText.Visibility = Visibility.Collapsed;
-        UpdateRefusalNoticeVisibility();
+        _lockNoticeActive = false;
+        UpdateStatusNotices();
     }
 
     private DispatcherTimer? _refusalNoticeTimer;
@@ -55,7 +58,7 @@ public sealed partial class MainWindow
         RefusalNoticeText.Text = message.Text;
         ToolTipService.SetToolTip(RefusalNotice, message.Detail);
         _refusalNoticeActive = true;
-        UpdateRefusalNoticeVisibility();
+        UpdateStatusNotices();
         _refusalNoticeTimer ??= new DispatcherTimer();
         _refusalNoticeTimer.Tick -= HideRefusalNotice;
         _refusalNoticeTimer.Tick += HideRefusalNotice;
@@ -68,12 +71,57 @@ public sealed partial class MainWindow
     {
         _refusalNoticeTimer?.Stop();
         _refusalNoticeActive = false;
-        UpdateRefusalNoticeVisibility();
+        UpdateStatusNotices();
     }
 
-    private void UpdateRefusalNoticeVisibility() =>
-        RefusalNotice.Visibility = _refusalNoticeActive && LockNoticeText.Visibility != Visibility.Visible
-            ? Visibility.Visible : Visibility.Collapsed;
+    private bool _lockNoticeActive;
+
+    /// <summary>One notice at a time in the status row, by rank: the Wi-Fi
+    /// conflict (it holds until the user acts), the device refusing this PC
+    /// or the Wi-Fi link lost, the lock notice, a refused write, then the
+    /// informational link change. After the macOS ConnectionStatusIndicator.</summary>
+    private void UpdateStatusNotices()
+    {
+        var vm = ViewModel;
+        string? conflict = vm.WifiConflictMessage;
+        string? problem = !vm.IsOverWifi ? null
+            : vm.WifiLinkProblem?.UserMessage
+              ?? (vm.WifiLinkLiveness == WifiLiveness.Offline ? CompositeTransport.WifiLostMessage : null);
+        int shown = conflict != null ? 0
+            : problem != null ? 1
+            : _lockNoticeActive ? 2
+            : _refusalNoticeActive ? 3
+            : vm.LinkNotice != null ? 4
+            : -1;
+
+        WifiConflictNotice.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (shown == 0)
+        {
+            WifiConflictText.Text = conflict;
+            ToolTipService.SetToolTip(WifiConflictText, conflict);
+            ToolTipService.SetToolTip(TakeControlButton, vm.WifiConflict?.TakeControlHelp);
+        }
+        WifiProblemNotice.Visibility = shown == 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (shown == 1)
+        {
+            WifiProblemText.Text = problem;
+            ToolTipService.SetToolTip(WifiProblemText, problem);
+        }
+        LockNoticeText.Visibility = shown == 2 ? Visibility.Visible : Visibility.Collapsed;
+        RefusalNotice.Visibility = shown == 3 ? Visibility.Visible : Visibility.Collapsed;
+        LinkChangePanel.Visibility = shown == 4 ? Visibility.Visible : Visibility.Collapsed;
+        if (shown == 4)
+        {
+            LinkChangeText.Text = vm.LinkNotice!.Text;
+            ToolTipService.SetToolTip(LinkChangeText, vm.LinkNotice.Text);
+        }
+    }
+
+    private async void OnTakeWifiControlClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.TakeWifiControlSwitchesDevice && !await ConfirmDiscardStagedSettingsAsync()) return;
+        await ViewModel.TakeWifiControlAsync();
+    }
 
     /// <summary>
     /// Asks for a hub's PIN, worded from its pin_source (spec 6.2). Called from

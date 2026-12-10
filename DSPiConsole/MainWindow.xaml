@@ -133,7 +133,7 @@
                         <MenuFlyoutItem x:Name="SaveOutputConfigMenuItem" Text="Save Output Config"
                                         Click="OnSaveOutputConfigClick"/>
                         <MenuFlyoutItem Text="Revert Preset..." Click="OnRevertPresetClick"/>
-                        <MenuFlyoutItem Text="Factory Reset..." Click="OnFactoryResetClick"/>
+                        <MenuFlyoutItem x:Name="FactoryResetMenuItem" Text="Factory Reset..." Click="OnFactoryResetClick"/>
                         <MenuFlyoutSeparator/>
                         <MenuFlyoutItem Text="Update Firmware..." Click="OnUpdateFirmwareClick"/>
                         <MenuFlyoutSeparator/>
@@ -516,6 +516,31 @@
                                 <TextBlock x:Name="RefusalNoticeText" FontSize="11" VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis" Foreground="#F7630C" />
                             </StackPanel>
+                            <!-- Wi-Fi: another controller holds the device. Outranks every other notice
+                                 and holds until the user takes control, picks a device or plugs in USB. -->
+                            <StackPanel x:Name="WifiConflictNotice" Orientation="Horizontal" Spacing="6"
+                                        HorizontalAlignment="Right" Visibility="Collapsed">
+                                <FontIcon Glyph="&#xE77B;" FontSize="11" Foreground="#F7630C" VerticalAlignment="Center" />
+                                <TextBlock x:Name="WifiConflictText" FontSize="11" VerticalAlignment="Center" MaxWidth="300"
+                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Foreground="#F7630C" />
+                                <Button x:Name="TakeControlButton" Content="Take Control" FontSize="11" Padding="8,2"
+                                        VerticalAlignment="Center" Click="OnTakeWifiControlClick" />
+                            </StackPanel>
+                            <!-- Wi-Fi: the device refused this PC, or the link went quiet. -->
+                            <StackPanel x:Name="WifiProblemNotice" Orientation="Horizontal" Spacing="4"
+                                        HorizontalAlignment="Right" Visibility="Collapsed">
+                                <FontIcon Glyph="&#xE7BA;" FontSize="11" Foreground="#F7630C" VerticalAlignment="Center" />
+                                <TextBlock x:Name="WifiProblemText" FontSize="11" VerticalAlignment="Center" MaxWidth="300"
+                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Foreground="#F7630C" />
+                            </StackPanel>
+                            <!-- A change of link under the same device (failover, back on USB): informational. -->
+                            <StackPanel x:Name="LinkChangePanel" Orientation="Horizontal" Spacing="4"
+                                        HorizontalAlignment="Right" Visibility="Collapsed">
+                                <FontIcon Glyph="&#xE8AB;" FontSize="11" VerticalAlignment="Center"
+                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="LinkChangeText" FontSize="11" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
                         </Grid>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
@@ -529,6 +554,9 @@
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <TextBlock x:Name="DeviceSelectorText" FontSize="11" VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <!-- Reached over this PC's Wi-Fi: none on USB (today's look stays). -->
+                                    <FontIcon x:Name="WifiLinkGlyph" Glyph="&#xE701;" FontSize="11" VerticalAlignment="Center"
+                                              Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <FontIcon Glyph="&#xE70D;" FontSize="8" VerticalAlignment="Center"
                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                 </StackPanel>

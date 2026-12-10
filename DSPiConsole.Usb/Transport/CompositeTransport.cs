@@ -1,4 +1,6 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Usb.Protocol;
+using DSPiConsole.Usb.Transport.Wifi;
 
 namespace DSPiConsole.Usb.Transport;
 
@@ -27,7 +29,7 @@ public sealed record LinkHubRecord(
 /// the order it has always handled. Port of the macOS Console's
 /// CompositeTransport (plan L1 item 2, the "DeviceManager").
 /// </summary>
-public sealed class CompositeTransport : IDspTransport
+public sealed partial class CompositeTransport : IDspTransport
 {
     private readonly IDspTransport _local;
     private readonly LinkTokenStore _tokens;
@@ -86,8 +88,9 @@ public sealed class CompositeTransport : IDspTransport
         local.SelectedDeviceChanged += (_, _) => { if (local.SelectedDevice == null) Recompute(); };
     }
 
-    /// <summary>True while the device being driven is on another hub.</summary>
-    public bool IsRemoteActive { get { lock (_lock) return _active != _local; } }
+    /// <summary>True while the device being driven is on another hub (not this
+    /// PC's own Wi-Fi: see <see cref="IsWifiActive"/>).</summary>
+    public bool IsRemoteActive { get { lock (_lock) return _active is NetworkTransport; } }
 
     /// <summary>The hubs currently known, as last given to <see cref="UpdateHubs"/>.</summary>
     public IReadOnlyList<LinkHubRecord> Hubs { get { lock (_lock) return _hubs; } }
@@ -199,18 +202,23 @@ public sealed class CompositeTransport : IDspTransport
         lock (_lock)
         {
             merged = _local.AvailableDevices.ToList();
+            // A board USB dropped stays listed while it is tried over Wi-Fi.
+            if (_failover is { } failing && !merged.Any(d => d.Serial == failing.Serial)) merged.Add(failing.Held);
             var local = merged.Select(d => d.Serial).ToHashSet();
             var seen = new HashSet<string>(local);
-            // Every hub a remote device can be reached through, in list order.
-            // A board plugged in here has no other routes worth offering.
+            // Every route a device away from USB can be reached by: this PC's
+            // Wi-Fi, then every hub, in list order. A board plugged in here
+            // has no other routes worth offering (USB wins).
             var routes = new Dictionary<string, List<DSPiDeviceInfo>>();
             void Add(DSPiDeviceInfo d)
             {
                 if (seen.Add(d.Serial)) merged.Add(d);
-                if (d.Kind != DeviceLinkKind.Remote || local.Contains(d.Serial)) return;
+                if (d.Kind == DeviceLinkKind.Usb || local.Contains(d.Serial)) return;
                 if (!routes.TryGetValue(d.Serial, out var list)) routes[d.Serial] = list = new();
-                if (!list.Any(r => r.HubId == d.HubId)) list.Add(d);
+                if (!list.Any(r => r.Kind == d.Kind && r.HubId == d.HubId)) list.Add(d);
             }
+
+            foreach (var w in WifiEntriesLocked(local)) Add(w);
 
             var listed = new HashSet<string>();
             foreach (var hub in _hubs)
@@ -237,15 +245,33 @@ public sealed class CompositeTransport : IDspTransport
             foreach (var (id, t) in _remotes.OrderBy(r => r.Key))
                 if (!listed.Contains(id))
                     foreach (var d in t.AvailableDevices) Add(d);
+            // Each device's default route is its best ranked (stable: hub order
+            // survives within a rank).
+            foreach (var serial in routes.Keys.ToList())
+            {
+                var ranked = routes[serial].Select((d, i) => (d, i)).OrderBy(x => RouteRank(x.d)).ThenBy(x => x.i).Select(x => x.d).ToList();
+                routes[serial] = ranked;
+                int at = merged.FindIndex(d => d.Serial == serial);
+                if (at >= 0) merged[at] = ranked[0];
+            }
+            // The device being driven over Wi-Fi is listed by that route.
+            if (_active is WifiTransport activeWifi)
+            {
+                int at = merged.FindIndex(d => d.Serial == activeWifi.Serial);
+                if (at >= 0 && merged[at].Kind != DeviceLinkKind.Usb
+                    && routes.GetValueOrDefault(activeWifi.Serial)?.FirstOrDefault(r => r.Kind == DeviceLinkKind.Wifi) is { } wifiRoute)
+                    merged[at] = wifiRoute;
+            }
             // The device being driven stays listed while its hub is unreachable.
-            if (_active != _local && _active.SelectedDevice is { } selected)
+            if (_active is NetworkTransport && _active.SelectedDevice is { } selected)
             {
                 Add(selected);
                 // One device on several hubs is listed once, by the route in
                 // use, so the picker shows the hub actually being driven.
+                // That holds over a Wi-Fi route ranked first, too.
                 int at = merged.FindIndex(d => d.Serial == selected.Serial);
-                if (at >= 0 && merged[at].Kind == DeviceLinkKind.Remote
-                    && routes.GetValueOrDefault(selected.Serial)?.FirstOrDefault(r => r.HubId == selected.HubId) is { } inUse)
+                if (at >= 0 && merged[at].Kind != DeviceLinkKind.Usb
+                    && routes.GetValueOrDefault(selected.Serial)?.FirstOrDefault(r => r.Kind == DeviceLinkKind.Remote && r.HubId == selected.HubId) is { } inUse)
                     merged[at] = inUse;
             }
 
@@ -268,7 +294,13 @@ public sealed class CompositeTransport : IDspTransport
         lock (_lock)
         {
             if (_autoSelecting || _active != _local) return;
+            // The view model is still on a board USB dropped while it is tried
+            // over Wi-Fi, or a board lost over Wi-Fi is being tried again: not
+            // idle. A failover that fails recomputes, which comes back here.
+            if (_failover != null || _wifiRetry != null) return;
             if (_local.AvailableDevices.Count > 0 || _local.SelectedDevice != null) return;
+            // This PC's own Wi-Fi devices count as local, as on the Mac.
+            if (_active is WifiTransport || merged.Any(d => d.Kind == DeviceLinkKind.Wifi)) return;
             candidate = merged.FirstOrDefault(d =>
                 d.Kind == DeviceLinkKind.Remote && !_declinedAutoSelect.Contains(d.HubId!)
                 && hubs.FirstOrDefault(h => h.Id == d.HubId) is { } hub
@@ -310,6 +342,22 @@ public sealed class CompositeTransport : IDspTransport
         t.ErrorMessageChanged += OnError;
         t.SelectedDeviceChanged += OnSelected;
         t.NotificationReceived += OnNotification;
+        if (t is WifiTransport w) SubscribeWifi(w);
+    }
+
+    /// <summary>Subscribes once per transport: the handlers filter on the active one.</summary>
+    private void EnsureSubscribed(IDspTransport t)
+    {
+        bool subscribe;
+        lock (_lock) subscribe = t != _local && _subscribed.Add(t);
+        if (subscribe) Subscribe(t);
+    }
+
+    /// <summary>USB's own selection and error say nothing while a dropped
+    /// board is being tried over Wi-Fi.</summary>
+    private bool HeldByFailover(object? sender)
+    {
+        lock (_lock) return _failover != null && ReferenceEquals(sender, _local);
     }
 
     private bool IsActive(object? sender)
@@ -319,7 +367,10 @@ public sealed class CompositeTransport : IDspTransport
 
     private void OnConnected(object? sender, DSPiDeviceInfo device)
     {
+        if (ReferenceEquals(sender, _local) && LocalConnected(device)) return;
         if (!IsActive(sender)) return;
+        // A Wi-Fi device as the list shows it (its advertised name).
+        if (sender is WifiTransport && SelectedDevice is { } entry) device = entry;
         lock (_lock)
             if (_pendingSwitch is { } pending && ReferenceEquals(pending.To, sender)) _pendingSwitch = null;
         SetConnected(true, device);
@@ -328,17 +379,18 @@ public sealed class CompositeTransport : IDspTransport
     private void OnDisconnected(object? sender, EventArgs e)
     {
         if (!IsActive(sender)) return;
+        if (ReferenceEquals(sender, _local) && TryBeginFailover()) return;
         SetConnected(false, null);
     }
 
     private void OnError(object? sender, EventArgs e)
     {
-        if (IsActive(sender)) ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
+        if (IsActive(sender) && !HeldByFailover(sender)) ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnSelected(object? sender, EventArgs e)
     {
-        if (IsActive(sender)) SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
+        if (IsActive(sender) && !HeldByFailover(sender)) SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnNotification(object? sender, LinkNotification n)
@@ -360,7 +412,11 @@ public sealed class CompositeTransport : IDspTransport
             {
                 if (_connected == value) return;
                 _connected = value;
-                if (value) _generation++;
+                if (value)
+                {
+                    _generation++;
+                    _wifiError = null;
+                }
             }
             if (value) Connected?.Invoke(this, device!);
             else Disconnected?.Invoke(this, EventArgs.Empty);
@@ -374,19 +430,24 @@ public sealed class CompositeTransport : IDspTransport
         lock (_lock)
         {
             if (_active == transport) return;
-            // A remote pruned meanwhile is not attached.
-            if (transport != _local && !(transport is NetworkTransport n && _remotes.ContainsValue(n))) return;
+            // A remote pruned meanwhile, or a Wi-Fi path dropped, is not attached.
+            if (transport != _local && !(transport is NetworkTransport n && _remotes.ContainsValue(n))
+                && !(transport is WifiTransport w && _wifi?.PathFor(w.Serial) == w)) return;
             _active = transport;
         }
-        LinkLog.Write($"devices: now driving {(transport is NetworkTransport n2 ? $"a device on {n2.HubName}" : "a board on USB")}");
-        // Subscribing once per transport: the handlers filter on the active one.
-        bool subscribe;
-        lock (_lock) subscribe = transport != _local && _subscribed.Add(transport);
-        if (subscribe) Subscribe(transport);
+        LinkLog.Write($"devices: now driving {transport switch
+        {
+            NetworkTransport n2 => $"a device on {n2.HubName}",
+            WifiTransport => "a board over Wi-Fi",
+            _ => "a board on USB",
+        }}");
+        EnsureSubscribed(transport);
         SetConnected(false, null);
         ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
         SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-        if (transport.IsConnected && transport.SelectedDevice is { } device) SetConnected(true, device);
+        if (transport.IsConnected && transport.SelectedDevice is { } device)
+            // A Wi-Fi device as the list shows it (its advertised name).
+            SetConnected(true, transport is WifiTransport ? SelectedDevice ?? device : device);
         Recompute();
     }
 
@@ -399,8 +460,35 @@ public sealed class CompositeTransport : IDspTransport
     public ushort Session => Active.Session;
     public ulong Generation { get { lock (_lock) return _generation; } }
     public bool IsConnected { get { lock (_lock) return _connected; } }
-    public string? ErrorMessage => Active.ErrorMessage;
-    public DSPiDeviceInfo? SelectedDevice => Active.SelectedDevice;
+    public string? ErrorMessage
+    {
+        get
+        {
+            IDspTransport active;
+            lock (_lock)
+            {
+                if (_failover != null) return null;
+                if (!_connected && _wifiError != null && (_active == _local || _active is WifiTransport)) return _wifiError;
+                active = _active;
+            }
+            return active.ErrorMessage;
+        }
+    }
+
+    /// <summary>Over Wi-Fi, the list's entry (its advertised name); while a
+    /// dropped USB board is tried over Wi-Fi, still that board.</summary>
+    public DSPiDeviceInfo? SelectedDevice
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_failover is { } f) return f.Held;
+                if (_active is WifiTransport w) return WifiEntryLocked(w.Serial, inUse: true);
+            }
+            return Active.SelectedDevice;
+        }
+    }
     public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get { lock (_lock) return _devices; } }
     public DSPiConsole.Usb.Protocol.VendorProtocolState Protocol => Active.Protocol;
     public DSPiConsole.Usb.Protocol.VendorProtocolInfo? ProtocolInfo => Active.ProtocolInfo;
@@ -429,6 +517,8 @@ public sealed class CompositeTransport : IDspTransport
 
     public void Stop()
     {
+        HoldOffFailover(TimeSpan.FromSeconds(5));
+        ReleaseWifiForQuit();
         _local.Stop();
         List<NetworkTransport> remotes;
         lock (_lock) remotes = _remotes.Values.ToList();
@@ -439,16 +529,39 @@ public sealed class CompositeTransport : IDspTransport
     public void SelectDevice(DSPiDeviceInfo device)
     {
         lock (_lock) _remoteWasAutoSelected = false;
+        NotePick();
         Select(device);
     }
 
     private void Select(DSPiDeviceInfo device)
     {
+        if (device.Kind == DeviceLinkKind.Wifi)
+        {
+            SelectWifi(device.Serial, take: false);
+            return;
+        }
+        // Leaving this PC's Wi-Fi link: BYE once the switch is made.
+        var leaving = ActiveWifi;
+        try { SelectOther(device); }
+        finally
+        {
+            if (leaving != null && ActiveWifi != leaving) leaving.Bye();
+        }
+    }
+
+    private void SelectOther(DSPiDeviceInfo device)
+    {
         if (device.Kind != DeviceLinkKind.Remote || device.HubId == null)
         {
             lock (_lock) _pendingSwitch = null;
+            // A switch between boards drops the old one: not an unplug.
+            HoldOffFailover(TimeSpan.FromSeconds(5));
             Attach(_local);
             _local.SelectDevice(device);
+            HoldOffFailover(TimeSpan.FromSeconds(3));
+            // A board USB opened on its own while a failover held the view
+            // model (its Connected was held back) is connected now.
+            AttachOpenUsb();
             return;
         }
         NetworkTransport? transport;
@@ -512,12 +625,32 @@ public sealed class CompositeTransport : IDspTransport
         else if (existing.IsSessionDown) existing.Connect(hub.Endpoint);
     }
 
-    public void Reconnect() => Active.Reconnect();
-    public void Disconnect() => Active.Disconnect();
-    public void MarkDisconnected() => Active.MarkDisconnected();
+    /// <summary>The user's retry, disconnect, or a stuck USB read: never a
+    /// reason to fail over to Wi-Fi.</summary>
+    public void Reconnect()
+    {
+        HoldOffFailover(TimeSpan.FromSeconds(5));
+        Active.Reconnect();
+    }
 
-    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data) =>
-        Active.ControlOut(request, value, index, data);
+    public void Disconnect()
+    {
+        HoldOffFailover(TimeSpan.FromSeconds(5));
+        Active.Disconnect();
+    }
+
+    public void MarkDisconnected()
+    {
+        HoldOffFailover(TimeSpan.FromSeconds(5));
+        Active.MarkDisconnected();
+    }
+
+    public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+    {
+        // The board leaves USB for its bootloader: the installer wants it gone, not on Wi-Fi.
+        if (VendorGate.CommandId(request, index) == VC.SYS.ENTER_BOOTLOADER.Id) HoldOffFailover(TimeSpan.FromMinutes(2));
+        return Active.ControlOut(request, value, index, data);
+    }
 
     public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data) =>
         Active.ControlIn(request, value, index, length, out data);
@@ -526,8 +659,14 @@ public sealed class CompositeTransport : IDspTransport
 
     public byte[]? ReadBulkParams() => Active.ReadBulkParams();
     public byte[]? LegacyPlatformReply => Active.LegacyPlatformReply;
-    /// <summary>Only to this PC's own board: a remote one is never sent to its bootloader (N6).</summary>
-    public LinkStatus EnterLegacyBootloader() => IsRemoteActive ? LinkStatus.Unsupported : Active.EnterLegacyBootloader();
+    /// <summary>Only to this PC's own USB board: a remote or Wi-Fi one is never sent to its bootloader (N6).</summary>
+    public LinkStatus EnterLegacyBootloader()
+    {
+        lock (_lock)
+            if (_active != _local) return LinkStatus.Unsupported;
+        HoldOffFailover(TimeSpan.FromMinutes(2));
+        return _local.EnterLegacyBootloader();
+    }
 
     /// <summary>The lock is released where it was granted, even if the device
     /// was switched mid-flow.</summary>
@@ -559,6 +698,7 @@ public sealed class CompositeTransport : IDspTransport
 
     public void Dispose()
     {
+        ReleaseWifiForQuit();
         List<NetworkTransport> remotes;
         lock (_lock)
         {

@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -128,7 +129,8 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         if (e.PropertyName == nameof(MainViewModel.UartCtrlConfig)
             || e.PropertyName == nameof(MainViewModel.I2cCtrlConfig)
             || e.PropertyName == nameof(MainViewModel.CtrlIfaceStatus)
-            || e.PropertyName == nameof(MainViewModel.ControlInterfacesSupported))
+            || e.PropertyName == nameof(MainViewModel.ControlInterfacesSupported)
+            || e.PropertyName == nameof(MainViewModel.IsOverWifi))
         {
             DispatcherQueue.TryEnqueue(Refresh);
         }
@@ -265,7 +267,7 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         var avail = Vm!.PinAvail(key);
         var mode = enabled ? PinPickerMode.Claim : PinPickerMode.Store;
         int? group = avail?.GroupOf(firstPin, 0);
-        string? locked = Vm.PinMapUnavailableReason;
+        string? locked = Vm.PinEditUnavailableReason(function);
         PinPicker.Bind(first, Vm.PinChoices(avail, mode, function, 0, firstPin, role: 0), firstPin, locked);
         PinPicker.Bind(second, Vm.PinChoices(avail, mode, function, 0, secondPin, role: 1, group: group), secondPin, locked);
     }
@@ -292,12 +294,21 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
         SetPill(UartPill, status.UartLive, Vm.UartCtrlConfig.Enabled);
         SetPill(I2cPill, status.I2cLive, Vm.I2cCtrlConfig.Enabled);
 
+        // Over Wi-Fi both configs are wired-only (the device refuses a SET that
+        // could cut off the link it travels on): disabled up front, one caption.
+        bool uartWritable = Vm.CanWrite(VC.XPORT.UART_CONFIG);
+        bool i2cWritable = Vm.CanWrite(VC.XPORT.I2C_CONFIG);
+        WiredOnlyCaption.Text = Wireless.WiredOnlySectionCaption;
+        WiredOnlyCaption.Visibility = uartWritable && i2cWritable ? Visibility.Collapsed : Visibility.Visible;
+        UartEnableToggle.IsEnabled = UartBaudCombo.IsEnabled = UartNotifyToggle.IsEnabled = uartWritable;
+        I2cEnableToggle.IsEnabled = I2cAddrBox.IsEnabled = i2cWritable;
+
         bool uartDirty = UartDirty();
-        UartApplyButton.IsEnabled = uartDirty;
+        UartApplyButton.IsEnabled = uartDirty && uartWritable;
         UartRevertButton.IsEnabled = uartDirty;
 
         bool i2cDirty = I2cDirty();
-        I2cApplyButton.IsEnabled = i2cDirty;
+        I2cApplyButton.IsEnabled = i2cDirty && i2cWritable;
         I2cRevertButton.IsEnabled = i2cDirty;
     }
 

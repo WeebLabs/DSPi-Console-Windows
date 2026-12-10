@@ -92,7 +92,8 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
             || e.PropertyName == nameof(MainViewModel.SpdifRxEnabled)
             || e.PropertyName == nameof(MainViewModel.MultiSpdifSupported)
             || e.PropertyName == nameof(MainViewModel.LgSoundSyncEnabled)
-            || e.PropertyName == nameof(MainViewModel.LgSoundSyncSupported))
+            || e.PropertyName == nameof(MainViewModel.LgSoundSyncSupported)
+            || e.PropertyName == nameof(MainViewModel.IsOverWifi))
         {
             DispatcherQueue.TryEnqueue(Refresh);
         }
@@ -233,7 +234,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
             {
                 byte currentPin = Vm.SpdifRxPinAt(idx);
                 PinPicker.Bind(_pinCombos[idx], Vm.PinChoices(PinAvailKey.SpdifRx(idx), currentPin),
-                    currentPin, Vm.PinMapUnavailableReason);
+                    currentPin, Vm.PinEditUnavailableReason(PinFunction.SpdifRx));
             }
         }
         finally { _suppress = false; }

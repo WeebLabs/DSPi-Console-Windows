@@ -713,6 +713,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     _isSwitchingDevice = true;
                     SelectedDeviceItem = _device.SelectedDeviceInfo;
                     _isSwitchingDevice = false;
+                    // USB, Wi-Fi or a hub: a failover changes only this.
+                    OnDeviceLinkChanged();
                 });
             }
         };
@@ -997,7 +999,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // Choosing the current device again retries it when it isn't connected
         // (after a cancelled pairing, or a hub that was unreachable).
         if (device == null || (device == _device.SelectedDeviceInfo && _device.IsConnected)) return;
+        if (!await ConfirmLeavingDeviceAsync()) return;
+        PrepareForDeviceSwitch();
+        _ = Task.Run(() => _device.SelectDevice(device));
+    }
 
+    /// <summary>Unsaved preset changes before the view model leaves the device
+    /// it is on: save, discard, or stay. False when the user stays (the
+    /// picker's selection is put back).</summary>
+    internal async Task<bool> ConfirmLeavingDeviceAsync()
+    {
         if (IsDeviceConnected && PresetsDirty && ShowUnsavedChangesDialog != null)
         {
             var summary = GetChangeSummary();
@@ -1011,13 +1022,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         string? name = null;
                         if (!IsPresetOccupied(ActivePreset))
                         {
-                            if (PromptForPresetName == null) return;
+                            if (PromptForPresetName == null) return false;
                             name = await PromptForPresetName(ActivePreset);
-                            if (name == null) return; // user cancelled
+                            if (name == null) return false; // user cancelled
                         }
                         var saveResult = await SavePreset(ActivePreset, name);
                         if (saveResult != Usb.PresetResult.Ok)
-                            return; // save failed, abort switch
+                            return false; // save failed, abort switch
                     }
                     break;
                 case UnsavedAction.Discard:
@@ -1027,14 +1038,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     _isSwitchingDevice = true;
                     SelectedDeviceItem = _device.SelectedDeviceInfo;
                     _isSwitchingDevice = false;
-                    return;
+                    return false;
             }
         }
+        return true;
+    }
 
+    /// <summary>What a switch of device forgets about the one being left.</summary>
+    private void PrepareForDeviceSwitch()
+    {
         _savedSnapshot = null;
         ClearIoUndoLog();
         ResetDeviceGlobals();
-        _ = Task.Run(() => _device.SelectDevice(device));
     }
 
     private void ResetChannelData()

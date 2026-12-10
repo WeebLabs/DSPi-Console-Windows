@@ -194,7 +194,7 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         try
         {
             var rows = Vm.PinChoices(PinAvailKey.DacMute, preserve, willUse: EnableToggle.IsOn);
-            PinPicker.Bind(PinCombo, rows, preserve, Vm.PinMapUnavailableReason, "No pin (disabled)");
+            PinPicker.Bind(PinCombo, rows, preserve, Vm.PinEditUnavailableReason(PinFunction.DacMute), "No pin (disabled)");
         }
         finally { _suppress = false; }
     }

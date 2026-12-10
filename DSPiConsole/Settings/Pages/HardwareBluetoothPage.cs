@@ -167,6 +167,7 @@ internal sealed class BluetoothPanel : UserControl
         switch (e.PropertyName)
         {
             case MainViewModel.BluetoothProperty:
+            case MainViewModel.WirelessProperty:   // a wireless reset locks this section too
             case nameof(MainViewModel.IsDeviceConnected):
             case nameof(MainViewModel.ActiveInputSource):
             case nameof(MainViewModel.BluetoothInputSupported):

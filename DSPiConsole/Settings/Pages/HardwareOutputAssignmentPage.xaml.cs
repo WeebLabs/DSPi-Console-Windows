@@ -133,7 +133,8 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             DispatcherQueue.TryEnqueue(Refresh);
         // The device moved a slot itself (a left-pin SET moved the PWM partner,
         // a PWM type it reverted, another host).
-        else if (e.PropertyName is MainViewModel.OutputSlotsProperty or nameof(MainViewModel.AnySlotIsPwm))
+        else if (e.PropertyName is MainViewModel.OutputSlotsProperty or nameof(MainViewModel.AnySlotIsPwm)
+                 or nameof(MainViewModel.IsOverWifi))
             DispatcherQueue.TryEnqueue(PopulateAfterFetch);
     }
 
@@ -597,7 +598,9 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // device's actual right pin.
         bool pwm = Vm.GetOutputSlotType(slot) == OutputSlotType.Pwm;
         var key = pwm ? PinAvailKey.Pwm(slot) : PinAvailKey.Output(slot);
-        string? locked = Vm.PinMapUnavailableReason
+        // Output and PWM pins are allowed over Wi-Fi (firmware 0ae2558); the
+        // registry decides, so this follows it if that ever changes.
+        string? locked = Vm.PinEditUnavailableReason(pwm ? PinFunction.PwmOut : PinFunction.Output)
             ?? (Vm.PinAvail(key)?.Status == PinAvailability.StatusState ? "This output's pin can't change while it is in use" : null);
         byte right = Vm.GetOutputPinR(slot);
         Func<byte, string>? title = pwm ? p => p == currentPin ? $"GPIO {p}/{right}" : $"GPIO {p}/{p ^ 1}" : null;

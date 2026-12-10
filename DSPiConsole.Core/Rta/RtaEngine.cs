@@ -11,6 +11,10 @@ public interface IRtaTransport
     byte[]? RtaGet(ushort command, ushort value, int length);
     /// <summary>A SET; an empty payload is an action (START, STOP, RESET).</summary>
     bool RtaSet(ushort command, ushort value, byte[] data);
+    /// <summary>GET_BANDS_ALL can be sent on the current link. It is a USB-only
+    /// bulk read: over Wi-Fi the bands are read per channel (MEAS.RTA_BANDS,
+    /// which telemetry answers) from the first tick, not after failures.</summary>
+    bool RtaBandsAllUsable => true;
 }
 
 /// <summary>Who chose the configuration the device holds. The last console to
@@ -607,7 +611,8 @@ public sealed class RtaEngine
         var frames = new Dictionary<byte, RtaBandFrame>();
         bool several = System.Numerics.BitOperations.PopCount(want.ChannelMask) > 1;
         bool bandsAllFailed = false;
-        if (several && !_bandsAllUnavailable)
+        bool allUsable = _transport.RtaBandsAllUsable;
+        if (several && !_bandsAllUnavailable && allUsable)
         {
             var d = _transport.RtaGet(RtaWire.BandsAll, 0, bandFrameSize * 16);
             if (d != null)
@@ -617,7 +622,7 @@ public sealed class RtaEngine
             }
             else bandsAllFailed = true;
         }
-        if (!several || _bandsAllUnavailable || bandsAllFailed)
+        if (!several || _bandsAllUnavailable || bandsAllFailed || !allUsable)
         {
             for (uint mask = want.ChannelMask; mask != 0; mask &= mask - 1)
             {

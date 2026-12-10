@@ -106,6 +106,7 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
             case nameof(MainViewModel.AdatInputPin):
             case nameof(MainViewModel.AdatInputSupported):
             case nameof(MainViewModel.AdatInputClockMode):
+            case nameof(MainViewModel.IsOverWifi):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
             case nameof(MainViewModel.AdatInputStatus):
@@ -210,13 +211,14 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
         _suppress = true;
         try
         {
-            string? locked = Vm.PinMapUnavailableReason;
             if (Vm.AdatSupported)
-                PinPicker.Bind(OutPinCombo, Vm.PinChoices(PinAvailKey.AdatTx, Vm.AdatPin), Vm.AdatPin, locked);
+                PinPicker.Bind(OutPinCombo, Vm.PinChoices(PinAvailKey.AdatTx, Vm.AdatPin), Vm.AdatPin,
+                    Vm.PinEditUnavailableReason(PinFunction.AdatTx));
             if (Vm.AdatInputSupported)
             {
                 int? rx = Vm.AdatInputPin == MainViewModel.AdatInputPinUnset ? null : Vm.AdatInputPin;
-                PinPicker.Bind(InPinCombo, Vm.PinChoices(PinAvailKey.AdatRx, rx), rx ?? PinPicker.NoPin, locked, "(Not set)");
+                PinPicker.Bind(InPinCombo, Vm.PinChoices(PinAvailKey.AdatRx, rx), rx ?? PinPicker.NoPin,
+                    Vm.PinEditUnavailableReason(PinFunction.AdatRx), "(Not set)");
             }
         }
         finally { _suppress = false; }

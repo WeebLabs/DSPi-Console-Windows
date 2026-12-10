@@ -38,6 +38,10 @@
             </ComboBox>
         </controls:SettingsCard>
 
+        <!-- Over Wi-Fi every MCK write is wired-only: one caption heads the MCK cards. -->
+        <TextBlock x:Name="MckWiredOnlyCaption" FontSize="12" TextWrapping="Wrap" Margin="2,8,2,4"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed"/>
+
         <controls:SettingsCard x:Name="MckEnableCard" Header="Master Clock (MCK)"
                                Description="Clock reference for external DACs, generated at the sample rate times the multiplier below.">
             <ToggleSwitch x:Name="MckToggle" OnContent="On" OffContent="Off"

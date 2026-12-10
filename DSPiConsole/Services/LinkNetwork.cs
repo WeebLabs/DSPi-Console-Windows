@@ -3,6 +3,7 @@ using DSPiConsole.Core.Link.Hub;
 using DSPiConsole.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Transport;
+using DSPiConsole.Usb.Transport.Wifi;
 using Microsoft.UI.Dispatching;
 
 namespace DSPiConsole.Services;
@@ -27,6 +28,11 @@ public sealed class LinkNetwork : IDisposable
     /// <summary>The hub's server and advertisement ("Share Devices on This Network").</summary>
     public LinkSharing Sharing { get; }
 
+    /// <summary>Wi-Fi devices on the network (radio builds): DISCOVER rounds and DNS-SD.</summary>
+    public WifiDiscovery WifiDiscovery { get; }
+    /// <summary>One Wi-Fi path per adopted (or open-mode) device, for the composite's routes and failover.</summary>
+    public WifiLinkCoordinator WifiLinks { get; }
+
     /// <summary>The name this PC gives hubs (hello, pairing): the computer's name.</summary>
     public static string ClientName => Environment.MachineName;
 
@@ -45,6 +51,42 @@ public sealed class LinkNetwork : IDisposable
         Browser = new LinkHubBrowser(new WindowsDnsSdBrowser()) { OwnHubId = Auth.HubId.ToString() };
         Browser.HubsChanged += (_, hubs) => Transport.UpdateHubs(hubs);
         Transport.HubUnreachable += (_, hubId) => Browser.Reresolve(hubId);
+
+        WifiDiscovery = WifiDiscovery.CreateDefault();
+        WifiLinks = WifiLinkCoordinator.CreateDefault(WifiDeviceRecords.Shared, WifiTokenStore.Shared, WifiClientIdentity.Current());
+        WifiLinks.Follow(WifiDiscovery);
+        Transport.AttachWifi(WifiLinks);
+        // The first adoption starts discovery; forgetting the last may stop it.
+        WifiDeviceRecords.Shared.Changed += (_, _) => ApplyWifiDiscoveryRule();
+    }
+
+    private bool _started;
+
+    /// <summary>Nothing goes on the network for Wi-Fi until a device has been
+    /// adopted on this PC or Find Hubs Automatically is on (which also lists
+    /// open-mode DSPi units), as on the Mac. A device held over Wi-Fi stays
+    /// connected when discovery stops.</summary>
+    private void ApplyWifiDiscoveryRule()
+    {
+        if (!_started) return;
+        bool wanted = WifiDeviceRecords.Shared.All.Count > 0 || AppSettings.Instance.LinkLookForHubs;
+        if (wanted)
+        {
+            WifiDiscovery.KnownAddresses = WifiDeviceRecords.Shared.All
+                .Where(r => r.LastHost != null)
+                .Select(r => new WifiAddress(r.LastHost!, r.Port))
+                .ToList();
+            if (!WifiDiscovery.IsRunning)
+            {
+                LinkLog.Write("wifi: discovery on");
+                WifiDiscovery.Start();
+            }
+        }
+        else if (WifiDiscovery.IsRunning)
+        {
+            LinkLog.Write("wifi: discovery off");
+            WifiDiscovery.Stop();
+        }
     }
 
     /// <summary>True on a thread with a dispatcher (a window's UI thread): a
@@ -58,12 +100,14 @@ public sealed class LinkNetwork : IDisposable
         var s = AppSettings.Instance;
         Browser.Enabled = s.LinkLookForHubs;
         Browser.SetManual(s.LinkManualHubs ?? new List<string>());
+        ApplyWifiDiscoveryRule();
     }
 
     /// <summary>Called once the main window can show dialogs.</summary>
     public void Start(Func<LinkPairingRequest, Task<string?>> pairingPrompt)
     {
         Transport.PairingPrompt = pairingPrompt;
+        _started = true;
         ApplySettings();
         var s = AppSettings.Instance;
         LinkLog.Write($"app: launch; find hubs {(s.LinkLookForHubs ? "on" : "off")}, {s.LinkManualHubs?.Count ?? 0} hub(s) by address" +
@@ -127,10 +171,15 @@ public sealed class LinkNetwork : IDisposable
     {
         try { Sharing.Dispose(); }
         catch (Exception ex) { LinkLog.Write($"hub: stopping sharing at exit threw {ex.GetType().Name}"); }
+        // BYE to a device held over Wi-Fi, so the next Console connects with no prompt.
+        try { Transport.ReleaseWifiForQuit(); }
+        catch (Exception ex) { LinkLog.Write($"wifi: release at exit threw {ex.GetType().Name}"); }
     }
 
     public void Dispose()
     {
+        WifiDiscovery.Dispose();
+        WifiLinks.Dispose();
         Browser.Dispose();
         Sharing.Dispose();
         Hub.Dispose();

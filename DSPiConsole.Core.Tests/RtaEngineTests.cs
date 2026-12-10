@@ -17,6 +17,8 @@ public class RtaEngineTests
         public bool Stall;
         /// <summary>Answer GET_BANDS_ALL with ERROR, as a bridge does (spec 9.2).</summary>
         public bool NoBandsAll;
+        /// <summary>The link can't carry GET_BANDS_ALL (this PC's Wi-Fi).</summary>
+        public bool RtaBandsAllUsable { get; set; } = true;
         public byte[]? Bins = BinFrameBytes(nBins: 512, channel: 0);
         public byte[] Status = LiveStatus(0xFFFF);
         public Func<byte, byte[]>? Bands;
@@ -189,6 +191,27 @@ public class RtaEngineTests
         engine.Subscribe(new RtaRequest(RtaWire.TapOutput, 0b101));
         engine.Tick();
         Assert.Equal(4, device.Count(RtaWire.BandsAll));
+    }
+
+    /// <summary>Over Wi-Fi GET_BANDS_ALL is USB only: the bands are read per
+    /// channel (MEAS.RTA_BANDS, which telemetry answers) from the first tick,
+    /// and the bulk read comes back as soon as the link is USB again.</summary>
+    [Fact]
+    public void OverWifiEachChannelIsReadOnItsOwnFromTheStart()
+    {
+        var (engine, device) = Make();
+        device.RtaBandsAllUsable = false;
+        engine.Subscribe(new RtaRequest(RtaWire.TapOutput, 0b101));
+        engine.Tick();
+        engine.Tick();
+        Assert.Equal(0, device.Count(RtaWire.BandsAll));
+        Assert.Equal(4, device.Count(RtaWire.Bands));
+        Assert.Equal(new byte[] { 0, 2 }, engine.Snapshot.Frames.Keys.OrderBy(k => k));
+
+        device.RtaBandsAllUsable = true;   // back on USB, same connection
+        engine.Tick();
+        Assert.Equal(1, device.Count(RtaWire.BandsAll));
+        Assert.Equal(4, device.Count(RtaWire.Bands));
     }
 
     /// <summary>A LOCKED answer or a timeout fails every read alike: that is

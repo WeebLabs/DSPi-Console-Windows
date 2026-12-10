@@ -60,15 +60,16 @@ public partial class MainViewModel
     /// holding the bit proves it knows it.</summary>
     public bool BluetoothAutoSwitchSupported => _csCaps?.CapsVersion >= 23 || _btStored?.AutoSwitch == true;
 
-    /// <summary>Writes need local USB; over a hub the values show read-only.</summary>
-    public bool BluetoothWritable => IsDeviceConnected && !_device.IsRemote;
+    /// <summary>Writes need local USB; over a hub or this PC's Wi-Fi the values show read-only.</summary>
+    public bool BluetoothWritable => IsDeviceConnected && !_device.IsRemote && !_device.IsOverWifi;
 
     public bool BluetoothIsInputSource => ActiveInputSource == InputSource.Bluetooth;
 
     /// <summary>The firmware keeps the sink on while it is the source (VC_ERR_STATE).</summary>
     public bool BluetoothSinkHeld => BluetoothIsInputSource && _btStored?.Sink == true;
 
-    public bool BluetoothLocked => !BluetoothWritable || BluetoothBusy || BluetoothForgetting;
+    /// <summary>A Wireless action (the wireless reset clears Bluetooth too) also locks it.</summary>
+    public bool BluetoothLocked => !BluetoothWritable || BluetoothBusy || BluetoothForgetting || WirelessBusy;
 
     /// <summary>Read the switches and the live state. Blocks: call off the UI
     /// thread. <paramref name="discardEdits"/> drops unapplied edits (after a

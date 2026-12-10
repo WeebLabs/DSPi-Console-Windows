@@ -338,6 +338,7 @@ public partial class MainViewModel
     {
         FetchOutputLatency(probe: true);
         FetchBluetooth();   // unapplied edits survive; another device drops them
+        FetchWireless();
         FetchInputSourceNames();
         FetchDeviceName();
     }
@@ -361,6 +362,7 @@ public partial class MainViewModel
         DeviceNameSupported = false;
         DeviceName = "";
         ResetBluetooth();
+        ResetWireless();
     }
 
     /// <summary>Hook the device's name events; called once from the constructor.
@@ -369,6 +371,8 @@ public partial class MainViewModel
     private void SubscribeDeviceGlobals()
     {
         SubscribeBluetooth();
+        SubscribeWireless();
+        SubscribeWifiLink();
         _device.InputSourceNameNotified += (_, n) => _dispatcher.TryEnqueue(() =>
         {
             if (n.SourceId < 0 || n.SourceId >= _inputSourceNames.Length) return;

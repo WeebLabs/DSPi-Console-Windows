@@ -131,7 +131,7 @@ public sealed partial class DacHwMuteControl : UserControl
                 // From the board's DAC_MUTE_PIN_AVAIL, after a "No Pin" row.
                 PinPicker.Bind(PinCombo, _vm.PinChoices(PinAvailKey.DacMute,
                         cfg.Pin == DacHwMuteConfig.PinNone ? null : cfg.Pin, willUse: cfg.Enabled),
-                    cfg.Pin, _vm.PinMapUnavailableReason, "No Pin (disabled)");
+                    cfg.Pin, _vm.PinEditUnavailableReason(PinFunction.DacMute), "No Pin (disabled)");
                 HoldMsSlider.Value = cfg.HoldMs;
                 ReleaseMsSlider.Value = cfg.ReleaseMs;
                 UpdateHoldText(cfg.HoldMs);

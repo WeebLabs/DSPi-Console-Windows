@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -100,6 +101,7 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
             case nameof(MainViewModel.InputI2sSupported):
             // Set on the I2S page, but it greys out everything here.
             case nameof(MainViewModel.I2sSlaveActive):
+            case nameof(MainViewModel.IsOverWifi):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
         }
@@ -140,8 +142,15 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
 
         RateCombo.IsEnabled = !slave;
 
+        // Over Wi-Fi the MCK writes are wired-only: disabled up front, with one
+        // caption heading the MCK cards.
+        bool mckWritable = Vm.CanWrite(VC.CLOCK.MCK_ENABLE);
+        MckWiredOnlyCaption.Text = Wireless.WiredOnlySectionCaption;
+        MckWiredOnlyCaption.Visibility = mckWritable ? Visibility.Collapsed : Visibility.Visible;
+
         MckToggle.IsOn = Vm.MckEnabled;
-        MckToggle.IsEnabled = !slave;
+        MckToggle.IsEnabled = !slave && mckWritable;
+        ToolTipService.SetToolTip(MckToggle, Vm.WiredOnlyReason(VC.CLOCK.MCK_ENABLE));
         // The board refuses to re-route a clock it is driving (STATE), and an
         // off MCK whose stored pin is held can't start until it is freed.
         MckPinCard.Description = Vm.MckEnabled
@@ -152,7 +161,8 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
 
         MckMultiplierCombo.SelectedIndex = Vm.MckMultiplier == 256 ? 1 : 0;
         bool highRate = Vm.SampleRateHz >= 96000;
-        MckMultiplierCombo.IsEnabled = !highRate && !slave;
+        MckMultiplierCombo.IsEnabled = !highRate && !slave && Vm.CanWrite(VC.CLOCK.MCK_MULTIPLIER);
+        ToolTipService.SetToolTip(MckMultiplierCombo, Vm.WiredOnlyReason(VC.CLOCK.MCK_MULTIPLIER));
         MckMultiplierCard.Description = highRate
             ? $"Locked to 128× at {Vm.SampleRateHz / 1000.0:F1} kHz."
             : "Use 256× for DACs that require higher MCK rates.";
@@ -165,7 +175,7 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
     {
         if (Vm == null) return;
         var avail = Vm.PinAvail(PinAvailKey.Mck);
-        string? locked = Vm.PinMapUnavailableReason
+        string? locked = Vm.PinEditUnavailableReason(PinFunction.Mck)
             ?? (Vm.I2sSlaveActive ? "An external master owns the clock in I2S slave mode" : null)
             ?? (Vm.MckEnabled || avail?.Status == PinAvailability.StatusState ? "Turn MCK off to change its pin" : null);
         PinPicker.Bind(MckPinCombo, Vm.PinChoices(PinAvailKey.Mck, Vm.MckPin), Vm.MckPin, locked);
