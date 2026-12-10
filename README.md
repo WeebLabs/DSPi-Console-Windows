@@ -387,6 +387,12 @@ S/PDIF, I2S and ADAT, and the settings window provides a page for each:
   enable state along with its EQ and crossover bands, every matrix crosspoint, and the physical I/O wiring. Volume
   levels and I/O configuration are separate options when importing, disabled by default, and anything the
   connected device cannot accept is reported rather than discarded silently.
+- **Device backups.** Everything a board stores can be saved to a `.dspibackup` file from Export > Device Backup
+  and restored from Import > Device Backup: every stored preset, the startup preset and preset modes, unsaved
+  changes, device and input names, output latency, Control Surfaces, the UART and I2C control interfaces and the
+  wireless settings. A backup from newer firmware restores onto older firmware, applying what the installed
+  firmware provides and listing the rest. The Wi-Fi password and Bluetooth pairings cannot be read from the board
+  and are not included.
 - **Filter files.** Filter sets can be imported and exported in the DSPi multi-channel text format or in Room EQ
   Wizard (REW) format, which allows a measured room correction to be applied directly. A channel selection dialog
   determines the channels to which an imported file is applied.

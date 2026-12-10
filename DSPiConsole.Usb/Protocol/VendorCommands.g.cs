@@ -597,7 +597,7 @@ public static class VC
         public static readonly VendorCommand BUS_STATS = new(0x0D12);
         /// <summary>Power-cycle the radio and boot it again. SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand RESTART = new(0x0D13);
-        /// <summary>u8 1 no radio fitted (plain Pico; the radio stays off and RADIO.STATUS error is NO_RADIO 17), 0 radio assumed present; u8 0; u16 GPIO 29 ADC mean with GPIO 25 low and the pull-down on, the same with the pull-up on, the plain-board threshold (counts, 3.3 V full scale 4095; no radio when the pull-down mean is above it). GET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>u8 1 no radio fitted (plain Pico; the radio stays off and RADIO.STATUS error is NO_RADIO 17), 0 radio assumed present; u8 ID check flags (1 ran: the ADC saw the plain-board divider, 2 the radio answered its test register, which overrules the ADC); u16 GPIO 29 ADC mean with GPIO 25 low and the pull-down on, the same with the pull-up on, the plain-board threshold (counts, 3.3 V full scale 4095; no radio when the pull-down mean is above it). GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand PRESENCE = new(0x0D14);
         /// <summary>GET stored network: u8 length, SSID[32]. SET stages a new SSID (1 to 32 bytes) for WIFI_COMMIT. GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand WIFI_SSID = new(0x0D20);

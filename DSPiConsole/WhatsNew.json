@@ -11,6 +11,7 @@
       "A DSPi with a radio can play audio from a phone, tablet or computer as a Bluetooth speaker. Turn it on under Settings > Connectivity > Bluetooth, pair your device, then choose Bluetooth as the input source.",
       "Settings > Connectivity > Bluetooth also shows whether audio is playing, controls whether the DSPi can be found and connected to, and can forget every pairing.",
       "An output can play its stereo pair as PWM on two pins, with no S/PDIF or I2S hardware. Under Settings > System > Main Outputs, choose PWM (Low), PWM (Med) or PWM (High) as its type. PWM needs a latency target of 3 ms or more.",
+      "Export > Device Backup saves everything the board stores to one file: every preset, the startup preset, names, Control Surfaces, control interfaces and wireless settings. Import > Device Backup restores it, and skips anything the installed firmware does not have. The board switches through its presets while a backup runs, so pause playback first.",
       "Control Surfaces can show the Bluetooth track playing on a display page and control playback, and long text on a display scrolls at a speed you choose.",
       "Settings has a new Connectivity group holding Wi-Fi, Bluetooth and DSPi Link. Globals is now General > Device, Background is now General > App and also holds the preset save button option, and External Mute Control has moved to System."
     ]
