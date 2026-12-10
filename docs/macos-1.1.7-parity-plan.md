@@ -655,7 +655,8 @@ Settings and features
 - Not done (optional, beyond the Mac): now-playing and transport UI (BT_NOW_PLAYING, BT_REMOTE, event 0x14).
 - [x] P9 UDP transport, discovery, adoption, failover, single controller, telemetry, wired-only gating, Wireless page, reset
 - [ ] P9 hub sharing of a Wi-Fi board (`link: "wifi"`, waits on the 9.1.2 owner decisions)
-- [ ] P9 in-app and board check (Pico W on the user's network; ask first)
+- [x] P9 in-app and board check (Pico W, 2026-12-10: the user reports everything works)
+- [ ] P9 follow-up: the user is changing the firmware to drop WIRED_ONLY from the input pins, clocks, MCK, UART/I2C and CS bindings (no radio pin is selectable, the 0ae2558 argument). Then re-vendor the registry, and consider gating on the board-reported PAGE_COMMANDS flags instead of the compiled registry (`WiredOnlyGate`).
 
 **P9 status (2026-12-10, uncommitted, audited):** app builds, 1475 tests pass (4 skipped).
 - P9a core, `DSPiConsole.Usb/Transport/Wifi/`: `WifiWire` (A5 framing, DISCOVER 48/64/97 B, HELLO, access problems, `IsRefusedOverWifi` incl. the firmware's bulk rule), `WifiPlatform` (injectable clock and sockets, `WifiEventQueue`: link events never run on the receive thread), `UdpControlLink` (150/300/600/1200 ms resends, disposable polls, HELLO/take/BYE, degraded 4 s / offline 10 s), `WifiTelemetry` (60 ms push cache, 1 s poll fallback), `WifiDeviceLink` (probe, PAGE_COMMANDS, 512 B chunked bulk), `WifiTransport : IDspTransport`, `WifiDiscovery` (DISCOVER rounds + `_dspi._udp`), `WifiClientIdentity`.
