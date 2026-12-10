@@ -80,6 +80,7 @@ public sealed partial class LiveCommandSweepTests
         var band0 = ReadData(VC.FILTER.BAND, bandAddr);
         var lim = new[] { (VC.DYN.LIMITER_ENABLE, oa), (VC.DYN.LIMITER_THRESHOLD, oa), (VC.DYN.LIMITER_RELEASE, oa) };
         var lim0 = lim.Select(k => ReadData(k.Item1, k.Item2)).ToArray();
+        bool idle = false;
         try
         {
             // Start from 0 dB output gain, unmuted, band 9 flat, limiter off.
@@ -97,9 +98,26 @@ public sealed partial class LiveCommandSweepTests
             cfg.Repeat = 0;
             cfg.P1 = 1000;
             // The view model's start: stage the config, then start.
-            d.SetSiggenConfig(cfg);
-            d.SiggenControl(SiggenControl.Start);
+            bool staged = d.SetSiggenConfig(cfg);
+            bool started = d.SiggenControl(SiggenControl.Start);
             Thread.Sleep(500);
+            var running = d.GetSiggenStatus();
+            Log($"  generator config {(staged ? "accepted" : "REFUSED")}, start {(started ? "accepted" : "REFUSED")}, status {(running is { } rs ? $"{rs.State}, {rs.SignalType}, {rs.ElapsedMs} ms, stop reason {rs.StopReason}" : "unread")}");
+            if (!staged || !started) Fail($"the generator did not start (config {(staged ? "ok" : "refused")}, start {(started ? "ok" : "refused")})");
+            // The board renders the generator inside its audio processing, which
+            // runs once per block of input audio: with nothing playing to it
+            // (USB idle, no S/PDIF signal) the generator never advances and
+            // every reading below would be silence. Say so instead.
+            else if (running is { ElapsedMs: 0 })
+            {
+                Thread.Sleep(700);
+                if (d.GetSiggenStatus() is { ElapsedMs: 0 })
+                {
+                    Fail("the board is not processing audio (the generator has not advanced): play something to the DSPi, even silence, then run the audio check again");
+                    idle = true;
+                    return; // the finally restores, then reports
+                }
+            }
             double baseDb = PeakDb(wire, channels);
             Log($"  generator at -50 dBFS: output meter {F1(baseDb)} dBFS");
             // The tone passes the master and user volumes on its way out.
@@ -159,6 +177,7 @@ public sealed partial class LiveCommandSweepTests
             if (mute0 != null) d.SetAndWait(VC.ROUTE.OUTPUT_MUTE, oa, mute0);
             if (band0 != null) d.SetAndWait(VC.FILTER.BAND, bandAddr, band0);
             if (!Same(ReadUntil(VC.STORE.ALL_PARAMS, 0, bulk0, 3), bulk0)) Fail("ALL_PARAMS not back to the start");
+            if (idle) Finish("audio check");
         }
         Finish("audio check");
     }
