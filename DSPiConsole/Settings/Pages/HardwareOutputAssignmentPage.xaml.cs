@@ -434,7 +434,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         ShowStatus(status switch
         {
             PinConfigResult.InvalidPin when pwm => $"Can't switch {output.Name} to PWM: its two pins are not one PWM slice",
-            PinConfigResult.OutputActive when pwm => $"Can't switch {output.Name} to PWM: set the output latency to 3 ms or more in Settings first, at a sample rate PWM supports",
+            PinConfigResult.OutputActive when pwm => $"Can't switch {output.Name} to PWM: set the latency to 3 ms or more under General > Device first, at a sample rate PWM supports",
             _ => I2SError(status, output.Name),
         }, isError: true);
     }

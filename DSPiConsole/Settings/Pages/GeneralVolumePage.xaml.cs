@@ -12,7 +12,7 @@ using Microsoft.UI.Xaml.Shapes;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// General › Globals — device-wide settings that are not part of an individual
+/// General › Device (formerly Globals) — device-wide settings that are not part of an individual
 /// preset's DSP state: master-volume persistence mode, power-on startup
 /// behaviour, and output-config (physical IO) persistence mode. The startup and
 /// output-config sections require preset support and are hidden behind a notice
@@ -466,7 +466,7 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
 
     // ── ISettingsPage ──────────────────────────────────────────────────
     public string Id => "general.globals";
-    public string Title => "Globals";
+    public string Title => "Device";
     public SettingsCategory Category => SettingsCategory.General;
     public string IconGlyph => ""; // Volume
     public int Order => 10;

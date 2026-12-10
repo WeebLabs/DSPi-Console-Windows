@@ -3,14 +3,15 @@
     "version": "1.1.7-beta3",
     "headline": "Wi-Fi control, Bluetooth audio and PWM outputs",
     "items": [
-      "A DSPi on a Pico W or Pico 2 W can be controlled over Wi-Fi. Plug it in once, join it to your network and turn on Wi-Fi Control under Settings > Control > Wireless. From then on it appears in the device list over Wi-Fi, marked with a Wi-Fi symbol.",
+      "A DSPi on a Pico W or Pico 2 W can be controlled over Wi-Fi. Plug it in once, join it to your network and turn on Wi-Fi Control under Settings > Connectivity > Wi-Fi. From then on it appears in the device list over Wi-Fi, marked with a Wi-Fi symbol.",
       "Unplug the cable and Console carries on over Wi-Fi without disconnecting. Plug it back in and Console returns to USB.",
       "Only one computer controls a DSPi over Wi-Fi at a time. If another one has it, Console names it and offers Take Control.",
       "Pin, clock and Control Interfaces settings, factory reset and firmware installs need the USB cable. Over Wi-Fi they are greyed out.",
-      "A DSPi with a radio can play audio from a phone, tablet or computer as a Bluetooth speaker. Turn it on under Settings > System > Bluetooth, pair your device, then choose Bluetooth as the input source.",
-      "Settings > System > Bluetooth also shows whether audio is playing, controls whether the DSPi can be found and connected to, and can forget every pairing.",
+      "A DSPi with a radio can play audio from a phone, tablet or computer as a Bluetooth speaker. Turn it on under Settings > Connectivity > Bluetooth, pair your device, then choose Bluetooth as the input source.",
+      "Settings > Connectivity > Bluetooth also shows whether audio is playing, controls whether the DSPi can be found and connected to, and can forget every pairing.",
       "An output can play its stereo pair as PWM on two pins, with no S/PDIF or I2S hardware. Choose PWM as its type under Settings > System > Main Outputs and pick a quality level. PWM needs a latency target of 3 ms or more.",
-      "Control Surfaces can show the Bluetooth track playing on a display page and control playback, and long text on a display scrolls at a speed you choose."
+      "Control Surfaces can show the Bluetooth track playing on a display page and control playback, and long text on a display scrolls at a speed you choose.",
+      "Settings has a new Connectivity group holding Wi-Fi, Bluetooth and DSPi Link. Globals is now General > Device, Background is now General > App and also holds the preset save button option, and External Mute Control has moved to System."
     ]
   },
   {
@@ -54,16 +55,16 @@
     "version": "1.1.6",
     "headline": "Share your DSPi on the network, and Console now updates itself",
     "items": [
-      "DSPi Link shares the DSPi plugged into this PC with phones, browsers and other Consoles on your local network. Switch it on under Settings > General > Networking. Leave access Open, or require each new client to pair with a six-digit code and choose whether it can only watch, change the sound, or administer the hub.",
+      "DSPi Link shares the DSPi plugged into this PC with phones, browsers and other Consoles on your local network. Switch it on under Settings > Connectivity > DSPi Link. Leave access Open, or require each new client to pair with a six-digit code and choose whether it can only watch, change the sound, or administer the hub.",
       "A browser on the same network can open this PC's address to reach a control page that Console serves itself.",
       "Console finds DSPi devices shared by other computers and ESP32 bridges, and lists them in the device list marked with the hub they are on. Hubs can also be added by address.",
-      "Console can keep running in the notification area as a sharing hub, and can open at login. Turn this on under Settings > General > Background, or choose Minimise to Notification Area from the main menu.",
+      "Console can keep running in the notification area as a sharing hub, and can open at login. Turn this on under Settings > General > App, or choose Minimise to Notification Area from the main menu.",
       "Console checks for new releases and can download, verify and install them in place. Find it under Settings > Software Update, or choose Check for Updates from the Help menu.",
       "When several Consoles watch one device's spectrum analyser, the last one to choose channels drives and the others follow it, with a Take control button, instead of overwriting each other.",
       "Saving a preset, importing a configuration or learning an IR code holds other Consoles off the device until it finishes. A change refused that way says another console is applying changes.",
-      "Settings > General > Globals has a Latency setting. Pick a target from 0.67 ms to 8 ms. The 0.67 and 1 ms options suit S/PDIF, I2S and ADAT inputs, and run as 2 ms on USB.",
+      "Settings > General > Device has a Latency setting. Pick a target from 0.67 ms to 8 ms. The 0.67 and 1 ms options suit S/PDIF, I2S and ADAT inputs, and run as 2 ms on USB.",
       "Stats has an Output Ring Health section showing the fill target, underruns, the lowest fill and the worst input gaps, so you can tell whether a latency setting holds up. Buffer fill is shown in fine steps.",
-      "Give the board its own name under Settings > General > Globals, and rename its input sources there or by right-clicking the source picker. The device list and DSPi Link hubs show the names.",
+      "Give the board its own name under Settings > General > Device, and rename its input sources there or by right-clicking the source picker. The device list and DSPi Link hubs show the names.",
       "Control Surfaces can save the active preset and set the target latency. The Input & Presets family is now called Device, and display pages choose their parameter from a menu grouped by family.",
       "Filter files now use the same format as DSPi Console for macOS, and importing one reports any filters it could not apply. The AutoEQ database can be rebuilt from GitHub.",
       "The sidebar can be resized by dragging its edge, and a double-click puts it back. I2S data pins on unused pairs are listed under Unused pairs, and external mute offers hold and release times.",

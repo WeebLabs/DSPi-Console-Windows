@@ -18,7 +18,7 @@ public static class Bluetooth
 
     public const string InputSourceHoldsMessage =
         "Bluetooth is the input source. Choose another source before turning this input off.";
-    public const string SourceOffMessage = "Bluetooth input is off. Turn it on in Settings > Inputs.";
+    public const string SourceOffMessage = "Bluetooth input is off. Turn it on in Settings > Connectivity > Bluetooth.";
     public const string EnableCaption =
         "Lets Bluetooth devices play audio to this DSPi. Turn it on, then choose Bluetooth as the input source.";
     public const string AutoSwitchDetail =
@@ -49,7 +49,7 @@ public static class Bluetooth
     /// null when it can (or the source is not Bluetooth).</summary>
     public static string? SourceSkip(int source, bool selectable, bool supported) =>
         source != InputSource || selectable ? null
-        : supported ? "Input source Bluetooth (the Bluetooth input is off; turn it on in Settings > Inputs)"
+        : supported ? "Input source Bluetooth (the Bluetooth input is off; turn it on in Settings > Connectivity > Bluetooth)"
         : "Input source Bluetooth (this device has no Bluetooth input)";
 }
 

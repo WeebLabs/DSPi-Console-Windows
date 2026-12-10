@@ -158,7 +158,7 @@ public sealed class GettingStartedView : UserControl
             Stage.Board => StepBody(BoardTitle, BoardBlurb, BoardCard()),
             _ => StepBody("You are set up",
                 "Your Pico is running the DSPi firmware, and the console is ready whenever it is plugged in. A few places worth knowing about:",
-                InfoRow("", "Choose which outputs your build uses, and the pins that carry them, in Settings under Hardware."),
+                InfoRow("", "Choose which outputs your build uses, and the pins that carry them, in Settings > System > Main Outputs."),
                 InfoRow("", "Pick the DSPi as the output device in Windows Sound settings to hear your computer through it."),
                 InfoRow("", "Click an input or output in the sidebar to edit its filters."),
                 InfoRow("", "Help in the menu holds release notes and links, and this wizard can be run again.")),

@@ -11,7 +11,7 @@ using Microsoft.UI.Xaml.Media;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Settings › Networking (DSPi Link): sharing this PC's board as a hub (its
+/// Settings › Connectivity › DSPi Link (formerly General › Networking): sharing this PC's board as a hub (its
 /// name, access, port and paired clients; NetworkingPage.Hub.cs), then
 /// finding other hubs (computers and bridges sharing DSPi devices), the hubs
 /// found or added, and adding one by address. Port of the macOS Console's
@@ -20,10 +20,10 @@ namespace DSPiConsole.Settings.Pages;
 public sealed class NetworkingPage : ISettingsPage
 {
     public string Id => "general.networking";
-    public string Title => "Networking";
-    public SettingsCategory Category => SettingsCategory.General;
+    public string Title => "DSPi Link";
+    public SettingsCategory Category => SettingsCategory.Connectivity;
     public string IconGlyph => ((char)0xE968).ToString(); // Network
-    public int Order => 40;
+    public int Order => 30;
     public bool IsAvailable(MainViewModel vm) => true;
     public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new NetworkingPanel();
 }

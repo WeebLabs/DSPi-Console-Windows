@@ -12,7 +12,7 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Settings › Bluetooth: the Bluetooth input on radio builds (firmware 1.1.7).
+/// Settings › Connectivity › Bluetooth: the Bluetooth input on radio builds (firmware 1.1.7).
 /// Port of the macOS Console's BluetoothInputSection (Mac 73767e5, ff1180d,
 /// 891880c, 5b3fab0), which the Mac shows on its Inputs page after ADAT; on
 /// Windows each input has its own page, so it sits beside ADAT. Edits are
@@ -22,9 +22,9 @@ public sealed class HardwareBluetoothPage : ISettingsPage
 {
     public string Id => "hardware.bluetooth";
     public string Title => "Bluetooth";
-    public SettingsCategory Category => SettingsCategory.System;
+    public SettingsCategory Category => SettingsCategory.Connectivity;
     public string IconGlyph => ""; // Bluetooth
-    public int Order => 25;
+    public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => vm.BluetoothInputSupported;
     public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new BluetoothPanel(vm);
 }

@@ -11,7 +11,7 @@ using Microsoft.UI.Xaml.Media;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// The hub half of Settings › Networking (L3): "Share Devices on This
+/// The hub half of Settings › Connectivity › DSPi Link (L3): "Share Devices on This
 /// Network" with its status line, the Windows Firewall and network-profile
 /// warnings, This Hub (name, access, port) and, with Require Pairing, the
 /// paired clients and the pairing code. Live state is refreshed in place;

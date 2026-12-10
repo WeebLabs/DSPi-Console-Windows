@@ -126,7 +126,7 @@ public sealed class StatsWindow : Window
         var rows = new List<FrameworkElement>
         {
             Info("Fill Target", $"{h.TargetFrames} frames ({OutputLatency.FormatMs(h.TargetUs)})",
-                "How full the output rings are kept, set by Latency in Settings › Globals"),
+                "How full the output rings are kept, set by Latency in Settings › General › Device"),
             Info("Underrun Episodes", h.UnderrunEpisodes.ToString(),
                 "Times the outputs ran dry while a source owed audio. A host that pauses its stream does not count.",
                 h.UnderrunEpisodes > 0 ? Red : null),

@@ -7,7 +7,7 @@
     xmlns:controls="using:CommunityToolkit.WinUI.Controls">
 
     <!--
-        Globals — device-wide settings that are NOT part of an individual
+        General › Device (formerly Globals) — device-wide settings that are NOT part of an individual
         preset's DSP state:
           • Master volume persistence mode (always available).
           • Power-on startup behaviour (requires preset support).

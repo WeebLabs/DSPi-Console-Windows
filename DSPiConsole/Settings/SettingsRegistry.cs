@@ -40,9 +40,8 @@ internal static class SettingsRegistry
         var pages = new List<ISettingsPage>();
 
         // ── General ────────────────────────────────────────────────
-        TryAdd<GeneralVolumePage>(pages);
-        TryAdd<NetworkingPage>(pages);
-        TryAdd<BackgroundPage>(pages);
+        TryAdd<GeneralVolumePage>(pages);      // Device
+        TryAdd<BackgroundPage>(pages);         // App
 
         // ── Graphing ───────────────────────────────────────────────
         TryAdd<GraphingStylePage>(pages);
@@ -50,27 +49,26 @@ internal static class SettingsRegistry
         TryAdd<GraphingGridLabelsPage>(pages);
         TryAdd<GraphingSpectrumPage>(pages);
 
-        // ── System ─────────────────────────────────────────────────
+        // ── System (the board's wiring) ────────────────────────────
         TryAdd<HardwareOverviewPage>(pages);
         TryAdd<HardwareOutputAssignmentPage>(pages);
         TryAdd<HardwareMasterClockPage>(pages);
         TryAdd<HardwareAdatPage>(pages);
-        TryAdd<HardwareBluetoothPage>(pages);
         TryAdd<HardwareI2SPage>(pages);
         TryAdd<HardwareSpdifInputPage>(pages);
+        TryAdd<HardwareDacMutePage>(pages);    // External Mute Control
+
+        // ── Connectivity ───────────────────────────────────────────
+        TryAdd<ControlWirelessPage>(pages);    // Wi-Fi
+        TryAdd<HardwareBluetoothPage>(pages);
+        TryAdd<NetworkingPage>(pages);         // DSPi Link
 
         // ── Control ────────────────────────────────────────────────
         TryAdd<ControlMacrosPage>(pages);
-        TryAdd<ControlAuxPage>(pages);
         TryAdd<ControlGroupsPage>(pages);
         TryAdd<ControlSurfacesPage>(pages);
         TryAdd<HardwareControlInterfacesPage>(pages);
-        TryAdd<ControlWirelessPage>(pages);
-        TryAdd<HardwareDacMutePage>(pages);
-
-        // ── Presets ────────────────────────────────────────────────
-        // Startup + output-config (Inclusion) moved to General › Globals.
-        TryAdd<PresetsUIPage>(pages);
+        TryAdd<ControlAuxPage>(pages);
 
         // ── Advanced ───────────────────────────────────────────────
         TryAdd<AdvancedDebugPage>(pages);

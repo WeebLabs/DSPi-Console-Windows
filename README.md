@@ -465,19 +465,21 @@ to adjust it, or right-click to reset it to its default.
 
 The settings window is organised into sections:
 
-- **General > Globals.** Determines whether master volume is stored globally or per preset, whether the device
-  loads its default preset or the last used preset at startup, and whether the output configuration travels with
-  presets or is saved independently.
-- **General > Networking and Background.** Share this PC's DSPi on the network, find devices other hubs share, and
-  keep Console running in the notification area. See [DSPi Link](#dspi-link).
+- **General > Device.** The board's name, its latency target and its input source names; whether master volume is
+  stored globally or per preset, whether the device loads its default preset or the last used preset at startup,
+  and whether the output configuration travels with presets or is saved independently.
+- **General > App.** How Console behaves on this PC: the preset save button beside the preset selector, and
+  keeping Console running in the notification area or opening it at login.
 - **Graphing > Style, Scale and Grid & Labels.** Control the appearance of the frequency response plot, including
   its frequency and amplitude ranges, gridlines, labels, and whether inactive channels are drawn as dotted traces.
-- **System.** Covers output pin assignment, the master clock, and the ADAT, I2S and S/PDIF interfaces, as
-  described above.
+- **System.** Covers output pin assignment, the master clock, the ADAT, I2S and S/PDIF interfaces, and external
+  mute control, as described above.
+- **Connectivity > Wi-Fi, Bluetooth and DSPi Link.** Join the device to a Wi-Fi network and control it over Wi-Fi,
+  receive audio over Bluetooth, and share this PC's DSPi on the network or find devices other hubs share. See
+  [DSPi Link](#dspi-link).
 - **Control > Macros, Channel Groups and Control Surfaces.** Build sequences of delayed parameter changes, name
   sets of channels that one control drives together, and bind physical controls and an IR remote to DSP
-  parameters. Also covers the UART and I2C control interfaces and external mute control.
-- **Presets > UI.** Determines how presets are presented in the main window.
+  parameters. Also covers the UART and I2C control interfaces and auxiliary outputs.
 - **Advanced > Debug.** Provides diagnostic options intended for development and for investigating unexpected
   behaviour.
 - **About.** Shows the application version, the platform and the Firmware version reported by the connected device.
@@ -510,7 +512,7 @@ away from home, use a VPN such as Tailscale or WireGuard.
 ### Sharing a DSPi from this PC
 
 1. Plug the DSPi into this PC.
-2. Open **Settings > General > Networking**.
+2. Open **Settings > Connectivity > DSPi Link**.
 3. Turn on **Share Devices on This Network**. The status line shows the address clients can use, such as
    `192.168.1.53:11915 · No clients connected`.
 4. Under **This hub**, give the hub a **Name**. Clients see it after each device's name, for example
@@ -521,7 +523,7 @@ away from home, use a VPN such as Tailscale or WireGuard.
    - **Require Pairing**. Each new client must enter a six-digit code before it can connect. See
      [Pairing a client](#pairing-a-client).
 
-Windows has two checks of its own, and the Networking page warns about each one:
+Windows has two checks of its own, and the DSPi Link page warns about each one:
 
 - **Windows Firewall.** The first time another device connects, Windows may ask whether DSPi Console may accept
   connections. Choose **Allow**. If the page says the firewall is blocking other computers, click **Allow in
@@ -530,7 +532,7 @@ Windows has two checks of its own, and the Networking page warns about each one:
   studio network, click **Open Network Settings** and set it to **Private**.
 
 Clients stay connected only while this PC is awake and Console is running. To keep sharing without the main
-window open, use **Settings > General > Background**:
+window open, use **Settings > General > App**:
 
 - **Show in the notification area** puts an icon in the notification area, filled while sharing. Closing the main
   window then hides Console there instead of quitting, and sharing carries on. **Minimise to Notification Area**
@@ -549,7 +551,7 @@ icon out of the overflow.
 When the hub requires pairing, a client asks for a code the first time it connects. The code proves the client is
 yours; after that, the client remembers its pairing and connects without asking again.
 
-1. On the hub PC, open **Settings > General > Networking** and click **Pair a New Client** under **Paired
+1. On the hub PC, open **Settings > Connectivity > DSPi Link** and click **Pair a New Client** under **Paired
    clients**. A six-digit code appears. It lasts two minutes. **Allow a New Client...** on the notification icon
    does the same and shows the code in a notification.
 2. On the client, choose the shared device. Console shows **Pair with** followed by the hub's name. Type the code
@@ -572,7 +574,7 @@ has not paired.
 
 ### Using a shared DSPi from this PC
 
-1. Open **Settings > General > Networking**.
+1. Open **Settings > Connectivity > DSPi Link**.
 2. Under **Other hubs**, turn on **Find hubs automatically**. Every hub Console finds is listed.
 3. Shared devices appear in the device list at the bottom of the main window, named with the hub they are on,
    for example **DSPi via Studio Mac**.
@@ -598,7 +600,7 @@ from the computer it is plugged into.
 
 Open the hub's address in a browser on the same network, with `http://` in front:
 
-- For a PC or Mac hub, use the address on the status line in its Networking settings, such as
+- For a PC or Mac hub, use the address on the status line on its DSPi Link settings page, such as
   `http://192.168.1.53:11915`.
 - For an ESP32 bridge, use the address its setup page showed, such as `http://dspi-bridge-1b34.local:11915`.
 
@@ -619,7 +621,7 @@ because the DSPi accepts them only over USB.
 | Problem | What to try |
 |---|---|
 | A hub does not appear under **Other hubs** | Make sure both are on the same network. A guest network, a separate VLAN or "client isolation" on the access point hides hubs from each other. If this PC's network is marked Public, set it to Private. You can also add the hub by its IP address. |
-| Other devices see this PC's hub but cannot connect | Windows Firewall is blocking them. Click **Allow in Windows Firewall** on the Networking page. |
+| Other devices see this PC's hub but cannot connect | Windows Firewall is blocking them. Click **Allow in Windows Firewall** on the DSPi Link page. |
 | **Share Devices on This Network** says the port is in use or reserved | Another program has port 11915, or Windows has reserved it. Choose another **Port** under **This hub**. |
 | Pairing failed | A PC or Mac hub's code lasts two minutes. Click **Pair a New Client** for a fresh one. For a bridge, use the PIN you chose when setting it up. |
 | Clients keep disconnecting | The hub went to sleep, or Console quit. Turn on **Keep this PC awake while sharing**, and **Show in the notification area** so closing the window does not quit Console. |

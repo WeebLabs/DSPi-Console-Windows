@@ -233,7 +233,7 @@ public sealed record WirelessFailure(WirelessErrorKind Kind, WifiJoinReason Join
 public static class Wireless
 {
     // ── Page copy ──
-    public const string PageTitle = "Wireless";
+    public const string PageTitle = "Wi-Fi";
     public const string NetworkSection = "Wi-Fi Network";
     public const string ControlSection = "Wi-Fi Control";
     public const string OverWifiBanner =

@@ -351,7 +351,7 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     // ── ISettingsPage ──────────────────────────────────────────────────
     public string Id => "hardware.dac-mute";
     public string Title => "External Mute Control";
-    public SettingsCategory Category => SettingsCategory.Control;
+    public SettingsCategory Category => SettingsCategory.System;
     public string IconGlyph => ""; // Mute
     public int Order => 50;
     // V10+ feature — hide the sidebar entry entirely on older firmware.

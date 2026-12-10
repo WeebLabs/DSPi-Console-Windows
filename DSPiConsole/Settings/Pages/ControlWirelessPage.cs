@@ -12,11 +12,11 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Settings › Wireless: the device's Wi-Fi network, Wi-Fi control and the
+/// Settings › Connectivity › Wi-Fi: the device's Wi-Fi network, Wi-Fi control and the
 /// wireless reset, on radio builds (firmware 1.1.7). Port of the macOS
 /// Console's WirelessSettingsView (Mac 34ebb84..5b3fab0); shape and copy from
 /// Mac Documentation/wifi_device_ux_shape.md sections 2.1 and 3. Bluetooth is
-/// an input, on Settings › Bluetooth; the reset here clears it too. Every
+/// an input, on Settings › Connectivity › Bluetooth; the reset here clears it too. Every
 /// control acts at once over local USB, confirming the destructive ones.
 /// Refreshes in place.
 /// </summary>
@@ -24,9 +24,9 @@ public sealed class ControlWirelessPage : ISettingsPage
 {
     public string Id => "control.wireless";
     public string Title => Wireless.PageTitle;
-    public SettingsCategory Category => SettingsCategory.Control;
+    public SettingsCategory Category => SettingsCategory.Connectivity;
     public string IconGlyph => ""; // Wifi
-    public int Order => 45;   // after Control Interfaces
+    public int Order => 10;
     public bool IsAvailable(MainViewModel vm) => vm.WirelessSupported;
     public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new WirelessPanel(vm);
 }

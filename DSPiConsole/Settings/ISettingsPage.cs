@@ -70,8 +70,8 @@ public enum SettingsCategory
     General,
     Graphing,
     System,
+    Connectivity,
     Control,
-    Presets,
     Advanced,
     About,
 }
@@ -95,8 +95,8 @@ public static class SettingsCategoryInfo
         SettingsCategory.General  => ("General",  ""),  // Settings (gear)
         SettingsCategory.Graphing => ("Graphing", ""),  // BarChart4
         SettingsCategory.System   => ("System",   ""),  // USB
+        SettingsCategory.Connectivity => ("Connectivity", ""),  // Network
         SettingsCategory.Control  => ("Control",  ""),  // Sliders
-        SettingsCategory.Presets  => ("Presets",  ""),  // Save
         SettingsCategory.Advanced => ("Advanced", ""),  // DeveloperTools
         SettingsCategory.About    => ("About",    ""),  // Info
         _ => (cat.ToString(), ""),

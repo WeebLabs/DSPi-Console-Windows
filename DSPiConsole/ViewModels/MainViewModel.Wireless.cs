@@ -10,7 +10,7 @@ using DSPiConsole.Usb.Transport.Wifi;
 namespace DSPiConsole.ViewModels;
 
 /// <summary>
-/// Settings > Wireless on radio builds (firmware 1.1.7; Mac 34ebb84, b311366,
+/// Settings > Connectivity > Wi-Fi on radio builds (firmware 1.1.7; Mac 34ebb84, b311366,
 /// 50eb397, 4e95378, 5b3fab0): the device's Wi-Fi network, Wi-Fi control
 /// (adoption: a random 8-byte token set over USB and kept per serial in
 /// <see cref="WifiTokenStore"/>) and the wireless reset. Gated on RADIO.PRESENCE,

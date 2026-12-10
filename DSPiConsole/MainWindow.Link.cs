@@ -192,7 +192,7 @@ public sealed partial class MainWindow
         {
             Text = fixedPin
                 ? $"Enter the PIN set on {request.HubName}."
-                : $"Enter the PIN shown on {request.HubName}. To get one, allow a new client in its Networking settings.",
+                : $"Enter the PIN shown on {request.HubName}. To get one, allow a new client in its DSPi Link settings.",
             TextWrapping = TextWrapping.Wrap,
         });
         body.Children.Add(box);
