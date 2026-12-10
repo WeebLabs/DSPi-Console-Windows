@@ -467,13 +467,13 @@ public sealed class UsbTransport : IDspTransport
                     if (opened != null)
                     {
                         // Already found our match — discard remaining clones.
-                        try { dev.Close(); } catch { }
+                        Discard(dev);
                         continue;
                     }
 
                     if (!dev.TryOpen())
                     {
-                        try { dev.Close(); } catch { }
+                        Discard(dev);
                         continue;
                     }
 
@@ -482,7 +482,7 @@ public sealed class UsbTransport : IDspTransport
                     {
                         if (!ConfigureAndClaim(dev))
                         {
-                            try { dev.Close(); } catch { }
+                            Discard(dev);
                             continue;
                         }
                         claimed = true;
@@ -498,14 +498,14 @@ public sealed class UsbTransport : IDspTransport
                         else
                         {
                             try { dev.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                            try { dev.Close(); } catch { }
+                            Discard(dev);
                         }
                     }
                     catch
                     {
                         if (claimed)
                             try { dev.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                        try { dev.Close(); } catch { }
+                        Discard(dev);
                     }
                 }
 
@@ -522,7 +522,7 @@ public sealed class UsbTransport : IDspTransport
                 if (protocol == VendorProtocolState.Unknown)
                 {
                     try { opened.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                    try { opened.Close(); } catch { }
+                    Discard(opened);
                     SetError("The DSPi is not answering");
                     return;
                 }
@@ -554,7 +554,7 @@ public sealed class UsbTransport : IDspTransport
                 {
                     if (_interfaceClaimed)
                         try { _device.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                    try { _device.Close(); } catch { }
+                    Discard(_device);
                 }
                 _device = null;
                 _interfaceClaimed = false;
@@ -600,6 +600,16 @@ public sealed class UsbTransport : IDspTransport
         }
     }
 
+    /// <summary>Closes a device clone and releases it now. A clone left for the
+    /// finalizer unrefs its device after the context may be gone (a second
+    /// transport in one process, as the live sweep makes), which crashes the
+    /// process in libusb.</summary>
+    private static void Discard(IUsbDevice device)
+    {
+        try { device.Close(); } catch { }
+        try { device.Dispose(); } catch { }
+    }
+
     private void HandleDisconnect()
     {
         StopNotifyListener();
@@ -610,7 +620,7 @@ public sealed class UsbTransport : IDspTransport
         {
             if (_interfaceClaimed)
                 try { _device.ReleaseInterface(VendorInterfaceNumber); } catch { }
-            try { _device.Close(); } catch { }
+            Discard(_device);
         }
         _device = null;
         _interfaceClaimed = false;

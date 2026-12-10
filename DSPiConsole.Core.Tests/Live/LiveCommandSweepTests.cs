@@ -237,7 +237,10 @@ public sealed partial class LiveCommandSweepTests
         {
             var status = Read(info.Command, (ushort)n, out _);
             if (status == LinkStatus.Ok) { n++; continue; }
-            if (status != LinkStatus.VcAddress)
+            // RADIO.AIRPLAY_STREAM's wValue is a selector (0 this session, 1 every
+            // session, commands.md 17a), so the firmware answers past it with VALUE.
+            bool selector = info.Command.Id == VC.RADIO.AIRPLAY_STREAM.Id && status == LinkStatus.VcValue;
+            if (status != LinkStatus.VcAddress && !selector)
                 Fail($"{Name(info.Command)} @{n}: first refusal is {status}, expected VcAddress");
             break;
         }
@@ -343,7 +346,7 @@ public sealed partial class LiveCommandSweepTests
             // were put back above and the flag stays as it was.
             if (csDirtyBefore == false && ReadData(VC.CS.STATUS) is { Length: > 3 } now && now[3] != 0)
             {
-                var status = _d.Set(VC.CS.REVERT);
+                var status = _d.SetAndWait(VC.CS.REVERT);
                 if (status != LinkStatus.Ok) Fail($"CS.REVERT to clear the dirty flag: {status}");
                 Settle();
             }
@@ -365,7 +368,7 @@ public sealed partial class LiveCommandSweepTests
             }
             if (!Same(bulkAfter, bulkBefore))
             {
-                var put = _d.Set(VC.STORE.ALL_PARAMS, 0, bulkBefore);
+                var put = _d.SetAndWait(VC.STORE.ALL_PARAMS, 0, bulkBefore);
                 // The image does not carry device-wide IO in independent mode:
                 // the noted values go back once more on top of it.
                 RestoreJournal();
@@ -406,13 +409,13 @@ public sealed partial class LiveCommandSweepTests
             var status = LinkStatus.Ok;
             for (int step = 0; step < m.Steps.Length; step++)
             {
-                var s = _d.Set(VC.CS.MACRO_STEP, (ushort)(step << 8 | addr), m.Steps[step].ToBytes());
+                var s = _d.SetAndWait(VC.CS.MACRO_STEP, (ushort)(step << 8 | addr), m.Steps[step].ToBytes());
                 if (s != LinkStatus.Ok) status = s;
             }
-            var h = _d.Set(VC.CS.MACRO_HEADER, addr, m.HeaderToBytes());
+            var h = _d.SetAndWait(VC.CS.MACRO_HEADER, addr, m.HeaderToBytes());
             return h != LinkStatus.Ok ? h : status;
         }
-        return _d.Set(c, addr, value);
+        return _d.SetAndWait(c, addr, value);
     }
 
     /// <summary>Puts every noted value that differs back, newest first, in up to
@@ -581,8 +584,16 @@ public sealed partial class LiveCommandSweepTests
                     Fail($"{Name(c)} @{Addr(addr)}: no value to write back");
                     continue;
                 }
+                if (c.Id == VC.MEAS.SIGGEN_CONFIG.Id && SiggenConfig.FromBytes(before) is { IsUnconfigured: true })
+                {
+                    // Never set up: no output selected, which the board rightly
+                    // refuses as a SET, so it cannot be written back (the app
+                    // fills in defaults first). Nothing to prove here.
+                    Log($"  {Name(c)}: never configured on this board (no output selected), not written");
+                    continue;
+                }
                 Note(c, addr, before);
-                var status = _d.Set(c, addr, before);
+                var status = _d.SetAndWait(c, addr, before);
                 if (status != LinkStatus.Ok)
                 {
                     allOK = false;
@@ -696,7 +707,7 @@ public sealed partial class LiveCommandSweepTests
             // every path out (a refusal that changed the value, an exception).
             if (!Same(ReadData(cmd, c.Address), before))
             {
-                var restoreStatus = _d.Set(cmd, c.Address, before);
+                var restoreStatus = _d.SetAndWait(cmd, c.Address, before);
                 var restored = ReadUntil(cmd, c.Address, before);
                 if (restoreStatus != LinkStatus.Ok || !Same(restored, before))
                 {
@@ -705,9 +716,9 @@ public sealed partial class LiveCommandSweepTests
                 }
             }
             if (c.Neighbour is { } n2 && neighbourBefore != null && !Same(ReadData(cmd, n2), neighbourBefore))
-                _d.Set(cmd, n2, neighbourBefore);
+                _d.SetAndWait(cmd, n2, neighbourBefore);
             for (int i = 0; i < c.RestoreAfter.Length; i++)
-                if (extras[i] is { } value) _d.Set(c.RestoreAfter[i].Command, c.RestoreAfter[i].Address, value);
+                if (extras[i] is { } value) _d.SetAndWait(c.RestoreAfter[i].Command, c.RestoreAfter[i].Address, value);
             for (int i = 0; i < c.RestoreAfter.Length; i++)
             {
                 if (extras[i] is not { } value) continue;
@@ -1048,7 +1059,14 @@ public sealed partial class LiveCommandSweepTests
         // Struct-valued writes: the expected bytes are the board's own record
         // with one field edited here by offset, and the app decodes, edits and
         // re-encodes the record itself.
-        if (ReadData(VC.MEAS.SIGGEN_CONFIG) is { } siggenRaw && SiggenConfig.FromBytes(siggenRaw) is { } siggen)
+        // Never configured (no output selected): a level edit keeps the empty
+        // mask, which the board refuses, and a configured record could not be
+        // put back to the empty one, so there is nothing safe to test.
+        var siggenRaw = ReadData(VC.MEAS.SIGGEN_CONFIG);
+        var siggen = siggenRaw != null ? SiggenConfig.FromBytes(siggenRaw) : null;
+        if (siggen is { IsUnconfigured: true })
+            Log("  SetSiggenConfig: skipped, the signal generator was never configured on this board");
+        else if (siggenRaw != null && siggen != null)
         {
             var levels = new[] { -33f, -36f };
             cases.Add(new("SetSiggenConfig", VC.MEAS.SIGGEN_CONFIG, levels.Select(l => Edited(siggenRaw, 8, F32(l))).ToArray(),
@@ -1303,7 +1321,7 @@ public sealed partial class LiveCommandSweepTests
         void Act(VendorCommand c, byte[]? data = null, Func<bool>? check = null, string what = "")
         {
             if (!Implemented(c, set: true)) { Log($"  {Name(c)}: not in this build"); return; }
-            var status = _d.Set(c, 0, data ?? Array.Empty<byte>());
+            var status = _d.SetAndWait(c, 0, data ?? Array.Empty<byte>());
             Settle();
             if (status != LinkStatus.Ok) { Fail($"{Name(c)} refused: {status}"); return; }
             if (check != null && !check()) { Fail($"{Name(c)} accepted but {what} did not follow"); return; }
@@ -1324,7 +1342,7 @@ public sealed partial class LiveCommandSweepTests
     /// <summary>Writes <paramref name="before"/> back and checks it stuck.</summary>
     private void Restore(VendorCommand c, ushort addr, byte[] before, string label)
     {
-        var status = _d.Set(c, addr, before);
+        var status = _d.SetAndWait(c, addr, before);
         var back = ReadUntil(c, addr, before, 3);
         if (status != LinkStatus.Ok || !Same(back, before))
             Fail($"{label}: restore failed ({status}), reads {Hex(back)}, was {Hex(before)}");

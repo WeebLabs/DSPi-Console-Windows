@@ -160,6 +160,21 @@ public class NetworkTransportTests : IDisposable
         Assert.Equal(new byte[] { 0, 0, 0xA0, 0xC1 }, req.Payload);
     }
 
+    /// <summary>A setter that reports a refusal (a pin in use) needs the board's
+    /// answer, which an ordinary SET over Link never waits for.</summary>
+    [Fact]
+    public async Task AWaitedSetReturnsTheBoardsVerdict()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub);
+        var reply = Task.Run(() => t.ControlOutAndWait(0x10, 0, 0x0A02, [15]));
+        var req = await hub.ExpectAsync<LinkCmdRequest>();
+        Assert.Equal(LinkDirection.Set, req.Direction);
+        Assert.False(reply.IsCompleted);
+        await hub.SendAsync(new LinkCmdResponse(req.Tag, LinkStatus.VcState));
+        Assert.Equal(LinkStatus.VcState, await reply);
+    }
+
     /// <summary>Plan N7: never more in flight than the hub allows; sent in order.</summary>
     [Fact]
     public async Task SendsArePacedToMaxInflight()

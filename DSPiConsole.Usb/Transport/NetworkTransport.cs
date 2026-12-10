@@ -613,6 +613,20 @@ public sealed class NetworkTransport : IDspTransport
         return LinkStatus.Ok;
     }
 
+    /// <summary>A SET that waits for the hub's reply, the board's verdict, for
+    /// the setters that report a refusal (a pin in use, a source not allowed).
+    /// It goes out in order with the unwaited SETs before it. On the UI thread
+    /// the wait is as short as a GET's.</summary>
+    public LinkStatus ControlOutAndWait(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+    {
+        if (BoundHandle is not { } handle || _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
+        if (SendRefusal(index, LinkDirection.Set, data.Length) is { } refused) return refused;
+        var req = new LinkCmdRequest(0, handle, LinkDirection.Set, request, value, index, payload: data.ToArray());
+        var task = Submit(req);
+        if (!task.Wait(_isUiThread() ? UiThreadWait : BackgroundWait)) return LinkStatus.Timeout;
+        return task.Result.Status;
+    }
+
     /// <summary>
     /// Why a request must not go to the hub at all (spec 7.4, 8.2): only a
     /// board whose object says protocol major 1 gets commands (UNSUPPORTED

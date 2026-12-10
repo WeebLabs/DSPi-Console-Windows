@@ -64,6 +64,13 @@ public interface IDspTransport : IDisposable
     /// <summary>A vendor SET (host to device).</summary>
     LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data);
 
+    /// <summary>A vendor SET whose status is the board's own answer, for callers
+    /// that act on a refusal (the Mac's setAndWait). Every transport that already
+    /// waits for the board answers it with <see cref="ControlOut"/>; one that
+    /// sends a SET without waiting (DSPi Link) waits here.</summary>
+    LinkStatus ControlOutAndWait(byte request, ushort value, ushort index, ReadOnlySpan<byte> data) =>
+        ControlOut(request, value, index, data);
+
     /// <summary>A vendor GET (device to host): the bytes the device returned
     /// (possibly fewer than asked) with <see cref="LinkStatus.Ok"/>, or a failure.</summary>
     LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data);

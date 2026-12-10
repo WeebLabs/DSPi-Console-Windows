@@ -166,6 +166,12 @@ internal sealed class LiveBoard : IDisposable
     public void Dispose()
     {
         try { Device.StopMonitoring(); } catch { }
+        // Any device wrapper still waiting for its finalizer must run it while
+        // the libusb context is alive: one run after the context is freed
+        // crashes the test host (0xC0000005 in UnrefDevice), killing a later
+        // test before its restore can run.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
         try { Device.Dispose(); } catch { }
         try { Hub.Dispose(); } catch { }
         try { Directory.Delete(_dir, true); } catch { }

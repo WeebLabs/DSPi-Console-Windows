@@ -82,32 +82,32 @@ public partial class DspDevice
         Get(VC.RADIO.WIFI_ENABLE, 0, 1, out var d) == LinkStatus.Ok && d.Length >= 1 ? d[0] != 0 : null;
 
     /// <summary>RADIO.WIFI_SSID SET: opens (or refreshes) the 10 s stage.</summary>
-    public LinkStatus SetWifiSsid(ReadOnlySpan<byte> ssid) => Set(VC.RADIO.WIFI_SSID, 0, ssid);
+    public LinkStatus SetWifiSsid(ReadOnlySpan<byte> ssid) => SetAndWait(VC.RADIO.WIFI_SSID, 0, ssid);
 
     /// <summary>RADIO.WIFI_PASSPHRASE SET: half 0 is bytes 0 to 31 (and starts
     /// the key over), half 1 bytes 32 to 63. Never readable.</summary>
-    public LinkStatus SetWifiPassphrase(int half, ReadOnlySpan<byte> bytes) => Set(VC.RADIO.WIFI_PASSPHRASE, (ushort)half, bytes);
+    public LinkStatus SetWifiPassphrase(int half, ReadOnlySpan<byte> bytes) => SetAndWait(VC.RADIO.WIFI_PASSPHRASE, (ushort)half, bytes);
 
     /// <summary>RADIO.WIFI_COMMIT: store the staged network and join.</summary>
-    public LinkStatus CommitWifi(WifiSecurity security) => Set(VC.RADIO.WIFI_COMMIT, 0, new[] { (byte)security });
+    public LinkStatus CommitWifi(WifiSecurity security) => SetAndWait(VC.RADIO.WIFI_COMMIT, 0, new[] { (byte)security });
 
     /// <summary>RADIO.WIFI_COUNTRY SET: two letters A to Z; restarts the radio.</summary>
     public LinkStatus SetWifiCountry(string code) =>
         code.Length == 2 && code.All(char.IsAsciiLetterUpper)
-            ? Set(VC.RADIO.WIFI_COUNTRY, 0, Encoding.ASCII.GetBytes(code))
+            ? SetAndWait(VC.RADIO.WIFI_COUNTRY, 0, Encoding.ASCII.GetBytes(code))
             : LinkStatus.VcValue;   // refused here, as the device would
 
     /// <summary>RADIO.WIFI_ENABLE SET (deferred flash write).</summary>
-    public LinkStatus SetWifiJoinEnabled(bool on) => Set(VC.RADIO.WIFI_ENABLE, 0, new[] { (byte)(on ? 1 : 0) });
+    public LinkStatus SetWifiJoinEnabled(bool on) => SetAndWait(VC.RADIO.WIFI_ENABLE, 0, new[] { (byte)(on ? 1 : 0) });
 
     /// <summary>RADIO.CTRL_CONFIG SET: u8 enable bits, u8 0, u16 port.</summary>
     public LinkStatus SetWifiControlConfig(byte bits, ushort port) =>
-        Set(VC.RADIO.CTRL_CONFIG, 0, WifiControlConfig.Payload(bits, port));
+        SetAndWait(VC.RADIO.CTRL_CONFIG, 0, WifiControlConfig.Payload(bits, port));
 
     /// <summary>RADIO.CTRL_TOKEN SET: the 8-byte control token (all zero removes
     /// it). SET only: the device never returns it; CTRL_CONFIG flags bit 0 says
     /// whether one is provisioned.</summary>
-    public LinkStatus SetWifiControlToken(ReadOnlySpan<byte> token) => Set(VC.RADIO.CTRL_TOKEN, 0, token);
+    public LinkStatus SetWifiControlToken(ReadOnlySpan<byte> token) => SetAndWait(VC.RADIO.CTRL_TOKEN, 0, token);
 
     // ── Sequences ──
 

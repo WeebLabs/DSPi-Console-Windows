@@ -152,12 +152,12 @@ public sealed partial class LiveCommandSweepTests
         finally
         {
             d.SiggenControl(SiggenControl.StopNow);
-            d.Set(VC.MEAS.SIGGEN_CONFIG, 0, siggen0);
+            d.SetAndWait(VC.MEAS.SIGGEN_CONFIG, 0, siggen0);
             for (int i = 0; i < lim.Length; i++)
-                if (lim0[i] is { } v) d.Set(lim[i].Item1, lim[i].Item2, v);
-            if (gain0 != null) d.Set(VC.ROUTE.OUTPUT_GAIN, oa, gain0);
-            if (mute0 != null) d.Set(VC.ROUTE.OUTPUT_MUTE, oa, mute0);
-            if (band0 != null) d.Set(VC.FILTER.BAND, bandAddr, band0);
+                if (lim0[i] is { } v) d.SetAndWait(lim[i].Item1, lim[i].Item2, v);
+            if (gain0 != null) d.SetAndWait(VC.ROUTE.OUTPUT_GAIN, oa, gain0);
+            if (mute0 != null) d.SetAndWait(VC.ROUTE.OUTPUT_MUTE, oa, mute0);
+            if (band0 != null) d.SetAndWait(VC.FILTER.BAND, bandAddr, band0);
             if (!Same(ReadUntil(VC.STORE.ALL_PARAMS, 0, bulk0, 3), bulk0)) Fail("ALL_PARAMS not back to the start");
         }
         Finish("audio check");

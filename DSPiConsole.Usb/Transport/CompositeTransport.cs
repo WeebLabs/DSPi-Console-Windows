@@ -652,6 +652,12 @@ public sealed partial class CompositeTransport : IDspTransport
         return Active.ControlOut(request, value, index, data);
     }
 
+    public LinkStatus ControlOutAndWait(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+    {
+        if (VendorGate.CommandId(request, index) == VC.SYS.ENTER_BOOTLOADER.Id) HoldOffFailover(TimeSpan.FromMinutes(2));
+        return Active.ControlOutAndWait(request, value, index, data);
+    }
+
     public LinkStatus ControlIn(byte request, ushort value, ushort index, int length, out byte[] data) =>
         Active.ControlIn(request, value, index, length, out data);
 

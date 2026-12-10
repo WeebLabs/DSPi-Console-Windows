@@ -681,9 +681,11 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// which tells the user and has the view model re-read the device. Call
     /// <see cref="Set"/> to handle the status yourself.
     /// </summary>
-    private bool ControlTransferOut(VendorCommand command, ushort value = 0, byte[]? data = null)
+    private bool ControlTransferOut(VendorCommand command, ushort value = 0, byte[]? data = null, bool wait = false)
     {
-        var status = Set(command, value, data ?? Array.Empty<byte>());
+        var status = wait
+            ? SetAndWait(command, value, data ?? Array.Empty<byte>())
+            : Set(command, value, data ?? Array.Empty<byte>());
         if (status == LinkStatus.Ok) return true;
         DeviceRefusal.Post(new VendorRefusal(command, value, status));
         return false;
@@ -1358,10 +1360,10 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     /// <summary>Store the Bluetooth switches. The caller words a refusal (the
     /// firmware refuses turning the sink off while it is the source: VC_ERR_STATE).</summary>
-    public LinkStatus SetBluetoothConfig(byte raw) => Set(VC.RADIO.BT_CONFIG, 0, new[] { raw });
+    public LinkStatus SetBluetoothConfig(byte raw) => SetAndWait(VC.RADIO.BT_CONFIG, 0, new[] { raw });
 
     /// <summary>RADIO.WIFI_FORGET with a scope (2 = every Bluetooth pairing).</summary>
-    public LinkStatus ForgetWireless(byte scope) => Set(VC.RADIO.WIFI_FORGET, 0, new[] { scope });
+    public LinkStatus ForgetWireless(byte scope) => SetAndWait(VC.RADIO.WIFI_FORGET, 0, new[] { scope });
 
     /// <summary>RADIO.WIFI_STATUS byte 3 bit 2: a radio settings flash write is
     /// still queued. Null when not answered.</summary>
@@ -1370,7 +1372,7 @@ public partial class DspDevice : ObservableObject, IDisposable
 
     /// <summary>INPUT.SOURCE with the device's verdict, for a source whose
     /// refusal the caller words (Bluetooth switched off meanwhile).</summary>
-    public LinkStatus SetInputSourceStatus(InputSource source) => Set(VC.INPUT.SOURCE, 0, new[] { (byte)source });
+    public LinkStatus SetInputSourceStatus(InputSource source) => SetAndWait(VC.INPUT.SOURCE, 0, new[] { (byte)source });
 
     /// <summary>INPUT.SPDIF_RX_BITSTREAM_STATUS: what the S/PDIF receiver sees.</summary>
     public SpdifBitstreamStatus? GetBitstreamStatus() =>
@@ -1457,7 +1459,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>Set the I2S clock mode (0x88; 0=master, 1=slave). Deferred fire-and-
     /// forget OUT; confirm via GetI2SClockMode / the slave status. False on failure.</summary>
     public bool SetI2SClockMode(byte mode) =>
-        ControlTransferOut(VC.CLOCK.I2S_CLOCK_MODE, 0, new[] { (byte)(mode == 1 ? 1 : 0) });
+        ControlTransferOut(VC.CLOCK.I2S_CLOCK_MODE, 0, new[] { (byte)(mode == 1 ? 1 : 0) }, wait: true);
 
     /// <summary>Live I2S clock mode (0x89). Null on transfer failure / unsupported.</summary>
     public byte? GetI2SClockMode()
@@ -2263,14 +2265,14 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// deferred write (poll key 0xFF).</summary>
     public byte CsSave()
     {
-        if (Set(VC.CS.SAVE) != LinkStatus.Ok) return 0xFF;
+        if (SetAndWait(VC.CS.SAVE) != LinkStatus.Ok) return 0xFF;
         return PollCsDeferred(CsLimits.LastSlotSave);
     }
 
     /// <summary>Discard the live preview and re-apply the stored config (0x9E).</summary>
     public byte CsRevert()
     {
-        if (Set(VC.CS.REVERT) != LinkStatus.Ok) return 0xFF;
+        if (SetAndWait(VC.CS.REVERT) != LinkStatus.Ok) return 0xFF;
         return PollCsDeferred(CsLimits.LastSlotSave);
     }
 
@@ -2340,7 +2342,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// firmware STALLed (bad index or step count), with the reason left in the
     /// status packet.</summary>
     public bool CsMacroFire(int idx) =>
-        Set(VC.CS.MACRO_FIRE, (ushort)(idx & 0xFF)) == LinkStatus.Ok;
+        SetAndWait(VC.CS.MACRO_FIRE, (ushort)(idx & 0xFF)) == LinkStatus.Ok;
 
     /// <summary>Cancel the running macro (0x25 wValue 0xFFFF). Remaining steps are
     /// dropped; anything already dispatched stands.</summary>
@@ -2404,7 +2406,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>Arm IR learn (0x8F wValue=1). False if the firmware STALLs (no live
     /// IR receiver → CS_STATUS_NO_IR).</summary>
     public bool CsIrLearnArm() =>
-        Set(VC.CS.IR_LEARN_ARM) == LinkStatus.Ok;
+        SetAndWait(VC.CS.IR_LEARN_ARM) == LinkStatus.Ok;
 
     /// <summary>Cancel IR learn (0x8F wValue=0).</summary>
     public void CsIrLearnCancel() =>
@@ -2449,7 +2451,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     {
         // 1.1.7 refuses a bad baud or pin at once and leaves XPORT.STATUS alone,
         // so the status read below would report the previous apply.
-        if (CtrlIfaceRefusal(Set(VC.XPORT.UART_CONFIG, 0, config.ToBytes())) is { } refused)
+        if (CtrlIfaceRefusal(SetAndWait(VC.XPORT.UART_CONFIG, 0, config.ToBytes())) is { } refused)
             return refused;
         System.Threading.Thread.Sleep(250); // deferred apply + ~45 ms flash blackout
         var st = GetCtrlIfaceStatus();
@@ -2460,7 +2462,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// apply; outcome read back via 0xF9 (I2cLastStatus).</summary>
     public byte SetI2cCtrlConfig(I2cCtrlConfig config)
     {
-        if (CtrlIfaceRefusal(Set(VC.XPORT.I2C_CONFIG, 0, config.ToBytes())) is { } refused)
+        if (CtrlIfaceRefusal(SetAndWait(VC.XPORT.I2C_CONFIG, 0, config.ToBytes())) is { } refused)
             return refused;
         System.Threading.Thread.Sleep(250);
         var st = GetCtrlIfaceStatus();
@@ -2807,7 +2809,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// and applied when I2S is (or becomes) the active input source.
     /// </summary>
     public bool SetInputRate(uint hz) =>
-        ControlTransferOut(VC.INPUT.I2S_RX_RATE, 0, BitConverter.GetBytes(hz));
+        ControlTransferOut(VC.INPUT.I2S_RX_RATE, 0, BitConverter.GetBytes(hz), wait: true);
 
     /// <summary>
     /// Get the input rate state (V12+): returns (currentPipelineHz, selectedI2sHz).
@@ -2924,7 +2926,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// </summary>
     public bool ResetBufferStats()
     {
-        return Set(VC.SYS.STATS_RESET, 0, [1]) == LinkStatus.Ok;
+        return SetAndWait(VC.SYS.STATS_RESET, 0, [1]) == LinkStatus.Ok;
     }
 
     #endregion

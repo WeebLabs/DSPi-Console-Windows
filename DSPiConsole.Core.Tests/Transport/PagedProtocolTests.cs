@@ -196,6 +196,15 @@ public class PagedProtocolTests
             return Answer(false, request, value, index).Item1;
         }
 
+        /// <summary>The SETs sent through the waiting path, by command id.</summary>
+        public readonly List<ushort> Waited = new();
+
+        public LinkStatus ControlOutAndWait(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
+        {
+            Waited.Add((ushort)((index & 0xFF00) | request));
+            return ControlOut(request, value, index, data);
+        }
+
         public void Start() { }
         public void Stop() { }
         public void SelectDevice(DSPiDeviceInfo device) { }
@@ -234,6 +243,28 @@ public class PagedProtocolTests
         var (device, fake) = Make();
         Assert.Equal(LinkStatus.Ok, device.Set(VC.ROUTE.OUTPUT_GAIN, 1, BitConverter.GetBytes(-6.0f)));
         Assert.Equal((false, (byte)0x21, (ushort)1, (ushort)0x0502, 4), fake.Sent.Single());
+    }
+
+    /// <summary>A setter that reports the board's refusal must have the board's
+    /// answer: over DSPi Link an ordinary SET is not waited for, so these take
+    /// the waiting path (the Mac's setAndWait), and the refusal comes back.</summary>
+    [Fact]
+    public void ASetterThatReportsARefusalWaitsForTheBoard()
+    {
+        var (device, fake) = Make();
+        fake.Answer = (get, _, _, _) => (get ? LinkStatus.Ok : LinkStatus.VcState, new byte[4]);
+        Assert.NotEqual(PinConfigResult.Success, device.SetMckPin(15));
+        Assert.Contains(VC.CLOCK.MCK_PIN.Id, fake.Waited);
+        Assert.NotEqual(LinkStatus.Ok, device.SetInputSourceStatus(InputSource.Spdif));
+        Assert.Contains(VC.INPUT.SOURCE.Id, fake.Waited);
+    }
+
+    [Fact]
+    public void AnOrdinarySetIsNotWaitedFor()
+    {
+        var (device, fake) = Make();
+        device.Set(VC.ROUTE.OUTPUT_GAIN, 1, BitConverter.GetBytes(-6.0f));
+        Assert.Empty(fake.Waited);
     }
 
     [Theory]

@@ -229,7 +229,7 @@ public sealed partial class LiveCommandSweepTests
         var status = LinkStatus.VcBusy;
         for (int attempt = 0; attempt < 50; attempt++)
         {
-            status = _d.Set(c, 0, payload);
+            status = _d.SetAndWait(c, 0, payload);
             if (status is not (LinkStatus.VcBusy or LinkStatus.Busy)) break;
             Thread.Sleep(100);
         }
@@ -261,11 +261,11 @@ public sealed partial class LiveCommandSweepTests
     {
         if (Same(ReadData(VC.ROUTE.MASTER_VOLUME_SAVED), saved)) return;
         var live = ReadData(VC.ROUTE.MASTER_VOLUME);
-        _d.Set(VC.ROUTE.MASTER_VOLUME, 0, saved);
+        _d.SetAndWait(VC.ROUTE.MASTER_VOLUME, 0, saved);
         ReadUntil(VC.ROUTE.MASTER_VOLUME, 0, saved);
-        _d.Set(VC.ROUTE.MASTER_VOLUME_SAVE);
+        _d.SetAndWait(VC.ROUTE.MASTER_VOLUME_SAVE);
         ReadUntil(VC.ROUTE.MASTER_VOLUME_SAVED, 0, saved, 3);
-        if (live != null) _d.Set(VC.ROUTE.MASTER_VOLUME, 0, live);
+        if (live != null) _d.SetAndWait(VC.ROUTE.MASTER_VOLUME, 0, live);
     }
 
     /// <summary>Writes back every backed-up settable record that differs, in
@@ -314,7 +314,7 @@ public sealed partial class LiveCommandSweepTests
         Log("");
         Log("== Restore");
         if (Implemented(VC.MEAS.SIGGEN_STOP_NOW, set: true)) _d.SiggenControl(SiggenControl.StopNow);
-        if (Implemented(VC.CS.IR_LEARN_CANCEL, set: true)) _d.Set(VC.CS.IR_LEARN_CANCEL);
+        if (Implemented(VC.CS.IR_LEARN_CANCEL, set: true)) _d.SetAndWait(VC.CS.IR_LEARN_CANCEL);
         if (b.Scratch >= 0 && (b.Occupied & (1 << b.Scratch)) == 0 && (Occupied(Directory_()) & (1 << b.Scratch)) != 0)
         {
             byte del = _d.DeletePreset(b.Scratch);
@@ -331,7 +331,7 @@ public sealed partial class LiveCommandSweepTests
         }
         if (b.Image is { } image && !Same(ReadData(VC.STORE.ALL_PARAMS), image))
         {
-            var put = _d.Set(VC.STORE.ALL_PARAMS, 0, image);
+            var put = _d.SetAndWait(VC.STORE.ALL_PARAMS, 0, image);
             ReadUntil(VC.STORE.ALL_PARAMS, 0, image, 3);
             Log($"  starting image written back ({put})");
         }
@@ -675,7 +675,7 @@ public sealed partial class LiveCommandSweepTests
         Log("== Control Surfaces actions");
         if (backup.CsClean && ReadData(VC.CS.SLOT_NAME, 3) is { } slotName)
         {
-            d.Set(VC.CS.SLOT_NAME, 3, Name32("Sweep Preview"));
+            d.SetAndWait(VC.CS.SLOT_NAME, 3, Name32("Sweep Preview"));
             ReadUntil(VC.CS.SLOT_NAME, 3, Name32("Sweep Preview"));
             byte status = d.CsRevert();
             var back = ReadUntil(VC.CS.SLOT_NAME, 3, slotName, 3);
@@ -695,9 +695,9 @@ public sealed partial class LiveCommandSweepTests
         if (d.CsIrLearnArm())
         {
             _flashOK.Add(VC.CS.IR_LEARN_ARM.Id);
-            if (d.Set(VC.CS.IR_LEARN_CANCEL) != LinkStatus.Ok) Fail("IR learn cancel");
+            if (d.SetAndWait(VC.CS.IR_LEARN_CANCEL) != LinkStatus.Ok) Fail("IR learn cancel");
         }
-        else if (d.GetCsStatus()?.LastStatus == CsStatus.NoIr || d.Set(VC.CS.IR_LEARN_ARM) == LinkStatus.VcState)
+        else if (d.GetCsStatus()?.LastStatus == CsStatus.NoIr || d.SetAndWait(VC.CS.IR_LEARN_ARM) == LinkStatus.VcState)
         {
             _flashOK.Add(VC.CS.IR_LEARN_ARM.Id);
             Log("  CS.IR_LEARN_ARM: no IR receiver configured, refused as documented");
@@ -767,7 +767,7 @@ public sealed partial class LiveCommandSweepTests
                 else
                 {
                     byte[]? marker = markers ? F32(Marker(F32At(refSaved))) : null;
-                    if (marker != null) { d.Set(VC.DYN.LOUDNESS_REF, 0, marker); ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker); }
+                    if (marker != null) { d.SetAndWait(VC.DYN.LOUDNESS_REF, 0, marker); ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker); }
                     var beforeReset = ReadData(VC.STORE.ALL_PARAMS);
                     status = d.FactoryReset();
                     bool applied = marker != null ? WaitChanged(VC.DYN.LOUDNESS_REF, marker)
@@ -788,7 +788,7 @@ public sealed partial class LiveCommandSweepTests
                 }
 
                 byte[]? marker2 = markers ? F32(Marker(F32At(refSaved), F32At(ReadData(VC.DYN.LOUDNESS_REF)))) : null;
-                if (marker2 != null) { d.Set(VC.DYN.LOUDNESS_REF, 0, marker2); ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker2); }
+                if (marker2 != null) { d.SetAndWait(VC.DYN.LOUDNESS_REF, 0, marker2); ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker2); }
                 status = d.LoadPreset(scratch);
                 bool loaded = marker2 != null ? Same(ReadUntil(VC.DYN.LOUDNESS_REF, 0, refSaved!, 5), refSaved) && WaitActive(scratch)
                     : WaitActive(scratch);
@@ -818,7 +818,7 @@ public sealed partial class LiveCommandSweepTests
         // The whole image back. Over USB the hub sends it as ALL_PARAMS_CHUNK
         // SETs (WinUSB caps a control transfer at 4 KB), as the app's own
         // whole-image writes go.
-        var put = d.Set(VC.STORE.ALL_PARAMS, 0, bulk0);
+        var put = d.SetAndWait(VC.STORE.ALL_PARAMS, 0, bulk0);
         if (put == LinkStatus.Ok && Same(ReadUntil(VC.STORE.ALL_PARAMS, 0, bulk0, 3), bulk0)) _flashOK.Add(VC.STORE.ALL_PARAMS.Id);
         else Fail($"STORE.ALL_PARAMS SET of the starting image: {put}");
         // In independent IO mode the image carries no pins, limiter, AC-3 or

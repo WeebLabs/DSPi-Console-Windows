@@ -163,22 +163,37 @@ public partial class DspDevice
     /// the board is not paged, the command has no SET, the payload length is not
     /// one the registry allows, or the board does not implement it.
     /// </summary>
-    public LinkStatus Set(VendorCommand command, ushort wValue = 0, ReadOnlySpan<byte> payload = default)
+    public LinkStatus Set(VendorCommand command, ushort wValue = 0, ReadOnlySpan<byte> payload = default) =>
+        Set(command, wValue, payload, wait: false);
+
+    /// <summary>
+    /// <see cref="Set"/> for a caller that acts on the status (a setter that
+    /// reports a refusal): over DSPi Link, where an ordinary SET is not waited
+    /// for, this one waits for the board's answer. The Mac's setAndWait.
+    /// </summary>
+    public LinkStatus SetAndWait(VendorCommand command, ushort wValue = 0, ReadOnlySpan<byte> payload = default) =>
+        Set(command, wValue, payload, wait: true);
+
+    private LinkStatus Set(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload, bool wait)
     {
         if (Precheck(command, get: false, payload.Length) is { } refused) return refused;
         long sequence = BeginWrite(command, wValue);
         if (IsBandWrite(command)) return SetBand(command, wValue, payload, sequence);
-        var status = _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
+        var status = Send(command, wValue, payload, wait);
         foreach (var delay in RetryDelays)
         {
             if (!status.IsRetryable()) break;
             Pause(delay);
             // A newer write to this control has gone out: it carries the intent.
             if (!IsLatestWrite(command, wValue, sequence)) return LinkStatus.Ok;
-            status = _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
+            status = Send(command, wValue, payload, wait);
         }
         return status;
     }
+
+    private LinkStatus Send(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload, bool wait) => wait
+        ? _transport.ControlOutAndWait(command.Number, wValue, command.WIndex(VendorIndex), payload)
+        : _transport.ControlOut(command.Number, wValue, command.WIndex(VendorIndex), payload);
 
     /// <summary>A band write, resent on a retryable status within the band budget
     /// (see <see cref="BandRetryDelay"/>).</summary>
@@ -255,7 +270,7 @@ public partial class DspDevice
     /// </summary>
     private byte Action(VendorCommand command, ushort wValue, ReadOnlySpan<byte> payload,
         LegacyStatusFamily family, byte failure, IReadOnlyDictionary<LinkStatus, byte>? overrides = null) =>
-        LegacyStatus.From(Set(command, wValue, payload), family, failure, overrides);
+        LegacyStatus.From(SetAndWait(command, wValue, payload), family, failure, overrides);
 
     private byte Action(VendorCommand command, ushort wValue, byte value,
         LegacyStatusFamily family, byte failure, IReadOnlyDictionary<LinkStatus, byte>? overrides = null) =>
