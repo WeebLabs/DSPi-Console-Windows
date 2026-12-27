@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-27
+
+### Firmware v1.1.7
+- Device settings save themselves; every settings page has Undo and Save Now, and presets hold only the sound
+- Tone Controls, channel links, automations, the number of outputs in use, Erase Device, Undo Save of a preset, and the volume and preset at power-on
+- AirPlay and VBAN inputs, automatic switching to a wireless input, and control over Bluetooth Low Energy (tested against a simulated board only)
+- A lost USB cable is a disconnection; a wireless link after it is a new connection
+- Bundles the v1.1.7 firmware images
+
+### Fixes
+- AutoEQ sets the level of the channels it is applied to, not always inputs 1 and 2
+- A restored device backup keeps every channel link, and a preset without an ADAT input pin stays without one
+- Reconnecting many times no longer slows the app down or stops it closing
+- A new control starts on free pins; a refused external mute takes one Undo
+- Labels, help texts and messages are shorter and in plain language
+
 ## 2026-10-03
 
 ### Graph

@@ -512,7 +512,7 @@ Mac 34ebb84, b311366, 50eb397, 4e95378, 5b3fab0. Copy the UX in Mac `Documentati
 - A device is adopted over USB: `RADIO.CTRL_TOKEN` (8 B, never shown), stored per serial (DPAPI, like `LinkTokenStore`).
 - `CTRL_CONFIG`: UDP enable, open mode, port (default 43715).
 
-**Routes and failover** in `CompositeTransport`/`LinkHub`
+**Routes and failover** in `CompositeTransport`/`LinkHub` (replaced in v1.1.7 final, P8 of `v1.1.7-final-parity-plan.md`: a dropped USB cable is a disconnection, and a wireless link after it is a new connection)
 - One entry per serial. Route order: USB, then this PC's Wi-Fi, then a hub. A device held by another controller ranks its own Wi-Fi entry after hubs.
 - **USB wins.** Wi-Fi takes over within 2 s of an unplug, with the same handle and no disconnect, and USB takes back when it returns.
 - 4 s notices: "USB disconnected. Continuing over Wi-Fi." and "Back on USB."

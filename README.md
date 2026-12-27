@@ -5,8 +5,9 @@ DSP Firmware that turns a Raspberry Pi Pico (RP2040) or Pico 2 (RP2350) into a c
 interface with an onboard signal processor.
 
 DSPi Console provides complete control over the device: parametric equalisation, active crossovers, routing, time
-alignment, loudness compensation, headphone crossfeed, dynamics processing, bass enhancement, stereo upmixing,
-physical control surfaces and hardware configuration, all applied live over USB and requiring no reflashing.
+alignment, tone controls, loudness compensation, headphone crossfeed, dynamics processing, bass enhancement, stereo
+upmixing, physical control surfaces, automations and hardware configuration, all applied live over USB or Wi-Fi and
+requiring no reflashing.
 
 ![Screenshot](Images/screenshot.png)
 
@@ -87,7 +88,7 @@ Console releases on [this repository's releases page](https://github.com/WeebLab
 Console carries the Firmware of its own version and installs it for you. Use this for a new board, or whenever
 Console reports that the device's Firmware does not match it.
 
-1. Open **File > Update Firmware**.
+1. Open **Update Firmware** from the menu.
 2. If the device is already running DSPi and Console can see it, click **Update Firmware**: the device restarts
    into its bootloader on its own. For a new board, hold the BOOTSEL button while connecting it to USB.
 3. Console finds the board, writes the Firmware for its chip (RP2040 or RP2350), waits for it to restart, and
@@ -134,11 +135,10 @@ controls sit alongside the matrix, and channels can be renamed to reflect their 
 Firmware compensates automatically for the differing latencies of its output paths, so the
 values you enter correspond to acoustic delay.
 
-**Save your work.** Adjustments are applied to the device immediately, but they reside in volatile memory until
-you save them. Press Ctrl+S, or use **File > Save Preset**, to commit the current configuration to one of the
-device's ten preset slots so that it survives a power cycle. An asterisk beside the preset selector indicates
-unsaved changes. **File > Revert Preset** discards them and reloads the stored version, and **File > Factory
-Reset** returns the device to its defaults.
+**Save your work.** Changes to the sound are heard at once, but they are lost at power-off until you save them.
+Pins, inputs, controls and the other device settings need no saving: the device stores them by itself. Press Ctrl+S, or choose **Save Preset** from the menu, to store them in one of the device's ten presets. An asterisk
+beside the preset selector indicates unsaved changes. **Revert to Saved** discards them, **Reset Sound** returns the
+sound to its defaults, and **Erase Device** clears the presets, the device settings or the wireless settings.
 
 ---
 
@@ -243,8 +243,8 @@ it is reducing gain. Click the icon to switch the limiter on or off; right-click
 - **Copy to all outputs** gives every output this one's settings, leaving the groups alone; **All outputs** links
   every stereo pair, unlinks them all, or switches every limiter off.
 
-While any limiter is on, every output is delayed by 32 samples. The limiter settings follow the same persistence
-setting as the output pins: saved with the preset, or kept device-wide and saved with Save Output Config.
+While any limiter is on, every output is delayed by 32 samples. The limiters belong to the device, which stores them
+by itself; loading a preset does not change them.
 
 ### Matrix mixer
 
@@ -255,6 +255,16 @@ setting as the output pins: saved with the preset, or kept device-wide and saved
   the control surface binding targets.
 - A safety interlock warns before you enable outputs that contend for the same hardware resource.
 - Disabled output columns are dimmed and inert, making the reason for a silent channel immediately apparent.
+
+### Channel links
+
+Any input or output channels can be linked, so that a change to one is made to all of them. The link button on a
+channel's page chooses the channels, the settings and filter bands they share, and whether existing differences in
+level are kept. Hold Alt to change one linked channel alone.
+
+### Tone controls
+
+Bass, middle and treble, with a graph of their effect and a choice of the outputs they apply to (Ctrl+Shift+E).
 
 ### Loudness compensation
 
@@ -317,6 +327,11 @@ Valve-style harmonic colour, supply sag and a tube amplifier's output stage (fir
 
 The window remembers which mode it was left in.
 
+### Stereo spatializer
+
+**Width** widens or narrows the stereo image, on speakers or headphones. **Crosstalk Cancellation** lets a pair of
+speakers place sound beyond their own positions. The effect runs on the output pairs you choose.
+
 ### Stereo upmixer
 
 The upmixer derives centre and surround channels from a stereo source on RP2350 devices. Centre and surround
@@ -344,24 +359,30 @@ momentary, trigger, or one of the LED indicator behaviours. Parameters include v
 input source, the processing blocks, per-output gain and delay, individual filter parameters, and CPU load. A
 dimmable LED can also carry a brightness limit, which scales its whole range rather than clipping the top of it,
 so a panel of mismatched indicators can be evened out. Infrared remotes are handled by a learning mode that
-captures NEC, RC5 and RC6 codes directly from the handset, and a learned key can drive a channel group as well as
-a single channel. Channel targets are presented using your own channel names. Control surfaces, channel groups
-and macros are edited under Settings > Control.
+captures NEC, RC5 and RC6 codes directly from the handset. One control can act on any set of channels, which are
+presented using your own channel names. Control surfaces are edited under Settings > Control.
 
 A display is wired to a pair of I2C pins and shows what the device is doing. Whatever a control can drive, a page
-can show, including channel groups. The panel can rest on one page, cycle a chosen set of them, or cycle
+can show. The panel can rest on one page, cycle a chosen set of them, or cycle
 everything the device has, and whatever it is resting on, a parameter that just changed pops up for a moment
 before it returns. Pages carry the value in large text or behind a level bar on the panels that can draw one, and
 each of the two lines is placed left, centre or right. With a button and an encoder the panel also becomes a
 front-panel editor: one control browses pages, another arms editing, and the first then adjusts whatever is on
 screen until the editing timeout disarms it again.
 
+### Automations
+
+An automation is a list of actions with waits between them. It can be started from Console, by a control, or by
+itself when something on the device changes, and conditions can limit when it runs. Automations are edited under
+Settings > Control and run on the device, without a computer.
+
 ### Input sources and hardware configuration
 
-The device is not limited to USB. Depending on your hardware and Firmware, the input source selector offers USB,
-S/PDIF, I2S and ADAT, and the settings window provides a page for each:
+The device is not limited to USB. Depending on your hardware, it also receives S/PDIF, I2S and ADAT, and on a
+Pico W or Pico 2 W also Bluetooth, AirPlay and VBAN. The source selector offers the inputs that are switched on,
+and the settings window provides a page for each. AC-3 and DTS on the S/PDIF input are decoded on RP2350 devices.
 
-- **Main Outputs** assigns a GPIO pin to each output, with duplicate detection and conflict warnings.
+- **Main Outputs** sets how many outputs are in use, the type of each (S/PDIF, I2S or PWM) and its GPIO pin.
 - **Master Clock** holds what every interface shares: the default sample rate the device generates as clock master,
   and the master clock supplied to external DACs, with the pin it is generated on and its multiplier.
 - **ADAT** configures both directions of the optical link on RP2350 devices: the eight-channel output and the
@@ -379,8 +400,8 @@ S/PDIF, I2S and ADAT, and the settings window provides a page for each:
 ### Presets and files
 
 - **Device presets.** Ten slots on the device, each with a user-defined name. Save with Ctrl+S, revert to the
-  stored version, or choose which slot loads at startup. Master volume and the physical output configuration can
-  each be stored globally or as part of each preset, according to your preference.
+  stored version, or choose which slot loads at startup. Each preset can also bring back its input, its listening
+  volume, its master volume and its own wiring.
 - **Preset files.** The entire device configuration can be exported to a `.dspipreset` file, which may then be
   imported at a later date or onto another device. A preset file carries the input preamps, volumes, input source,
   loudness, crossfeed, volume leveller, psychoacoustic bass, upmixer, every channel's name, delay, gain, mute and
@@ -397,7 +418,7 @@ S/PDIF, I2S and ADAT, and the settings window provides a page for each:
   Wizard (REW) format, which allows a measured room correction to be applied directly. A channel selection dialog
   determines the channels to which an imported file is applied.
 - **AutoEQ.** Search the AutoEQ database of over a thousand headphone measurements and apply a profile together
-  with its recommended preamp adjustment in a single step. Frequently used models can be kept in a favourites
+  with its recommended level adjustment to any inputs or outputs in a single step. Frequently used models can be kept in a favourites
   menu, and the bundled database can be refreshed from within the application.
 
 ### Spectrum analyser
@@ -422,7 +443,7 @@ audio time the analyser is using.
 The analyser runs only while something on screen shows it, and stops on the device as soon as nothing does.
 
 Settings › Graphing › Spectrum Analyser sets how strongly the spectrum is drawn on the graph, the peak hold and the
-smoothing between device frames, the scale's floor and ceiling, and the device's transform size, averaging and peak
+smoothing between device frames, the lowest and highest level shown, and the device's transform size, averaging and peak
 decay. The DSPi forgets those three at every power cycle, so Console remembers them and sends them whenever the
 analyser starts. A larger transform resolves finer detail but refreshes each channel less often.
 
@@ -448,11 +469,13 @@ analyser starts. A larger transform resolves finer detail but refreshes each cha
 | Ctrl+Shift+B | Browse AutoEQ profiles |
 | Ctrl+Shift+M | Matrix mixer |
 | Ctrl+Shift+L | Loudness compensation |
+| Ctrl+Shift+E | Tone controls |
 | Ctrl+Shift+X | Crossfeed |
 | Ctrl+Shift+P | Psychoacoustic bass |
 | Ctrl+Shift+S | Subharmonic synthesizer |
 | Ctrl+Shift+D | Tube modeller |
 | Ctrl+Shift+U | Stereo upmixer |
+| Ctrl+Shift+R | Stereo spatializer |
 | Ctrl+Shift+V | Volume leveller |
 | Ctrl+Shift+A | Spectrum analyser |
 | Ctrl+Shift+G | Test signal generator |
@@ -460,7 +483,7 @@ analyser starts. A larger transform resolves finer detail but refreshes each cha
 | Ctrl+Shift+I | Interrupt monitor |
 | Alt+F4 | Close the window (quits, or hides it in the notification area when that is on) |
 
-The tool-window letters match DSPi Console for macOS. Preset files are imported and exported from the File menu.
+The tool-window letters match DSPi Console for macOS. Preset files are imported and exported from the Import and Export menus.
 
 Numeric fields throughout the application share the same conventions: type a value directly, hold Ctrl and scroll
 to adjust it, or right-click to reset it to its default.
@@ -471,27 +494,26 @@ to adjust it, or right-click to reset it to its default.
 
 The settings window is organised into sections:
 
-- **General > Device.** The board's name, its latency target and its input source names; whether master volume is
-  stored globally or per preset, whether the device loads its default preset or the last used preset at startup,
-  and whether the output configuration travels with presets or is saved independently.
+- **General > Device.** The board's name, the delay between its input and output, and its input source names; the
+  preset and the volume it starts with; and when it stores its settings.
 - **General > App.** How Console behaves on this PC: the preset save button beside the preset selector, and
   keeping Console running in the notification area or opening it at login.
 - **Graphing > Style, Scale and Grid & Labels.** Control the appearance of the frequency response plot, including
   its frequency and amplitude ranges, gridlines, labels, and whether inactive channels are drawn as dotted traces.
 - **System.** Covers output pin assignment, the master clock, the ADAT, I2S and S/PDIF interfaces, and external
-  mute control, as described above.
-- **Connectivity > Wi-Fi, Bluetooth and DSPi Link.** Join the device to a Wi-Fi network and control it over Wi-Fi,
-  receive audio over Bluetooth, and share this PC's DSPi on the network or find devices other hubs share. See
+  mute control, as described above, with an overview of every pin.
+- **Connectivity > Wi-Fi, Wi-Fi Inputs, Bluetooth and DSPi Link.** Join the device to a Wi-Fi network and control it over Wi-Fi,
+  receive audio over Bluetooth, AirPlay and VBAN, and share this PC's DSPi on the network or find devices other hubs share. See
   [DSPi Link](#dspi-link).
-- **Control > Macros, Channel Groups and Control Surfaces.** Build sequences of delayed parameter changes, name
-  sets of channels that one control drives together, and bind physical controls and an IR remote to DSP
-  parameters. Also covers the UART and I2C control interfaces and auxiliary outputs.
+- **Control > Automations and Control Surfaces.** Build lists of actions that run by hand or by themselves, and
+  bind physical controls and an IR remote to DSP parameters. Also covers the UART and I2C control interfaces and auxiliary outputs.
 - **Advanced > Debug.** Provides diagnostic options intended for development and for investigating unexpected
   behaviour.
 - **About.** Shows the application version, the platform and the Firmware version reported by the connected device.
 
-Settings that must be written to the device are staged rather than applied piecemeal. The settings window shows a
-count of pending device changes, which you may then either save to the device's flash or discard.
+Changes take effect at once, and the device stores them by itself a few seconds later. The foot of each device page
+shows whether anything is still waiting to be stored; **Save Now** stores it at once and **Undo** puts back the last
+change.
 
 ---
 
@@ -645,14 +667,14 @@ Windows uses for playback.
 
 **Controls or entire windows are missing.** Console hides any feature for which the connected device's Firmware
 does not report support. This is almost always a version mismatch: confirm that the Firmware version matches the
-Console version, including any beta or hotfix suffix. **File > Update Firmware** installs the matching version.
+Console version, including any beta or hotfix suffix. **Update Firmware** in the menu installs the matching version.
 
 **The device is not detected at all.** Verify that the cable carries data, that the device enumerates as a USB
 audio interface in the Windows sound settings, and that Firmware has finished flashing (a board left in
 bootloader mode presents itself as a removable drive rather than an audio device).
 
-**Changes are lost after a power cycle.** Adjustments are applied live but are not persistent until saved. Press
-Ctrl+S to write the current configuration to a preset slot.
+**The sound is not what you left after a power cycle.** Changes to the sound are not kept until you save them. Press
+Ctrl+S to save them to the current preset.
 
 ---
 
