@@ -407,8 +407,8 @@ public class PagedProtocolTests
     [InlineData(LinkStatus.VcBlocked, "available over USB only")]
     [InlineData(LinkStatus.VcBusy, "the device stayed busy")]
     [InlineData(LinkStatus.Timeout, "no answer in time; it may not have been applied")]
-    [InlineData(LinkStatus.Denied, "not permitted for this console")]
-    [InlineData((LinkStatus)0x30, "status 0x30")]
+    [InlineData(LinkStatus.Denied, "this Console does not have permission to change it")]
+    [InlineData((LinkStatus)0x30, "unknown reason (code 0x30)")]
     public void ARefusalIsWordedForTheUser(LinkStatus status, string reason)
     {
         var refusal = new VendorRefusal(VC.FILTER.BAND, 0x0102, status);

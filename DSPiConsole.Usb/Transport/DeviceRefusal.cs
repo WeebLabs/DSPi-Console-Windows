@@ -26,7 +26,7 @@ public readonly record struct VendorRefusal(VendorCommand Command, ushort WValue
         LinkStatus.VcPinInUse => "that pin is already in use",
         LinkStatus.VcBusy or LinkStatus.Busy or LinkStatus.BulkLocked => "the device stayed busy",
         LinkStatus.RateLimited => "the hub was overloaded",
-        LinkStatus.Denied => "this Console is only allowed to look, not to change settings",
+        LinkStatus.Denied => "this Console does not have permission to change it",
         LinkStatus.Unsupported => "not supported by this hub",
         LinkStatus.TooLarge or LinkStatus.Oversize => "too large for this connection",
         LinkStatus.Blocked => "not allowed over this connection",
