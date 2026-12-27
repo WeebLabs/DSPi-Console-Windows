@@ -108,12 +108,12 @@ public sealed partial class ControlSurfacesPanel
 
     private StackPanel BuildEventOptions(int idx, TriggerEditor e)
     {
-        e.StartOn = Choice(new[] { (false, "any one trigger happens"), (true, "all triggers are true at once") }, false, all =>
+        e.StartOn = Choice(new[] { (false, "Any one trigger happens"), (true, "All triggers are true at once") }, false, all =>
         {
             _triggerDrafts[idx].SetFlag(CsAutoFlags.AllEvents, all);
             RefreshMacroIndicators();
         }, 200);
-        e.StartOnRow = Row("Run when", e.StartOn);
+        e.StartOnRow = Row("Start the automation when", e.StartOn);
 
         const float unit = (float)CsLimits.TriggerDelayUnitSeconds, longest = ushort.MaxValue * unit;
         e.MustLast = new ValueField("s", 0, v => { _triggerDrafts[idx].HoldOffSeconds = v; RefreshMacroIndicators(); }, 0, longest, 0.1f, 2);
@@ -129,8 +129,8 @@ public sealed partial class ControlSurfacesPanel
             Children =
             {
                 e.StartOnRow,
-                SentenceRow("Run", e.MustLast, "after a trigger begins, if it is still true then"),
-                SentenceRow("Can run again", e.ResetAfter, "after the trigger ends"),
+                SentenceRow("Wait before starting", e.MustLast, "Starts only if the trigger is still true by then."),
+                SentenceRow("Time before it can run again", e.ResetAfter, "Counted from when the trigger ends."),
                 e.AtPowerOn, e.ByItself,
             },
         };
@@ -282,7 +282,7 @@ public sealed partial class ControlSurfacesPanel
             var function = NounMenuButton(CsNounInfo.WatchableNouns(_vm.CsNounDescs), CsType.Led, term.Noun,
                 noun => ChangeTermNoun(idx, part, index, noun), categories: CsNounInfo.AutomationCategories);
             NameFunctionButton(function, isEvent ? "What this trigger waits for." : "What this condition reads.");
-            card.Rows.Children.Add(Row(isEvent ? "When" : "Only if", function));
+            card.Rows.Children.Add(Row(isEvent ? "What to watch" : "What to check", function));
             if (focusFunction) FocusSoon(function);
 
             card.RequireAll = FlagBox("Every chosen channel must match", "Otherwise one matching channel is enough.",
@@ -295,7 +295,7 @@ public sealed partial class ControlSurfacesPanel
             if (_vm.CsNounDescFor(term.Noun) is { } nd)
             {
                 if (nd.IsTargeted) card.Rows.Children.Add(BuildTargetRows(TermTargets(idx, part, index), nd));
-                card.Rows.Children.Add(ComparisonRow(term, nd));
+                card.Rows.Children.Add(ComparisonRow(term, nd, isEvent ? "Start when it is" : "Run only if it is"));
             }
             card.Rows.Children.Add(card.RequireAll);
         }
@@ -315,14 +315,14 @@ public sealed partial class ControlSurfacesPanel
     }
 
     /// <summary>A state, a selection, or a threshold.</summary>
-    private FrameworkElement ComparisonRow(CsAutoTerm term, CsNounDesc nd)
+    private FrameworkElement ComparisonRow(CsAutoTerm term, CsNounDesc nd, string label)
     {
         if (nd.Kind == CsKind.Bool)
         {
             var state = Choice(new[] { (true, CsNounInfo.BoolLabel(term.Noun, true)), (false, CsNounInfo.BoolLabel(term.Noun, false)) },
                 term.State, on => { term.State = on; RefreshMacroIndicators(); });
             ToolTipService.SetToolTip(state, "The state that counts.");
-            return Row("Is", state);
+            return Row(label, state);
         }
 
         bool list = nd.Kind == CsKind.Enum;
@@ -339,7 +339,7 @@ public sealed partial class ControlSurfacesPanel
         }
         else value = NumberOf(nd, term.Value, Keep);
         if (value is ValueField field) field.AccessibleName = name;
-        var row = Row("Is", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { op, value } });
+        var row = Row(label, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { op, value } });
         ToolTipService.SetToolTip(value, list ? "The selection that counts." : $"From {RangeText(nd)}.");
         return row;
     }

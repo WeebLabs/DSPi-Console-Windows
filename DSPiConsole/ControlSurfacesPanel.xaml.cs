@@ -2303,14 +2303,19 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out var b) && b is Brush br
             ? br : new SolidColorBrush(Color.FromArgb(255, 150, 150, 150));
 
-    private static Grid Row(string label, FrameworkElement control)
+    /// <summary>The automations page says what each value is for, so its labels need
+    /// more room than the controls'.</summary>
+    private double LabelWidth => _section == CsSection.Macros ? 190 : 120;
+
+    private Grid Row(string label, FrameworkElement control)
     {
         var g = new Grid { ColumnSpacing = 12 };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(LabelWidth) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var lbl = new TextBlock
         {
             Text = label, VerticalAlignment = VerticalAlignment.Center, FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
         };
         Grid.SetColumn(lbl, 0);
         g.Children.Add(lbl);

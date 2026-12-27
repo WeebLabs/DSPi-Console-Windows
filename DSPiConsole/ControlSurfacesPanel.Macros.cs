@@ -429,7 +429,7 @@ public sealed partial class ControlSurfacesPanel
             var function = NounMenuButton(MacroStepNouns(), CsType.Button, draft.Noun, noun => ChangeStepNoun(macro, step, noun),
                 categories: CsNounInfo.AutomationCategories);
             NameFunctionButton(function, "The setting this action changes.");
-            rows.Children.Add(Row("Change", function));
+            rows.Children.Add(Row("What this action changes", function));
             if (focusFunction) FocusSoon(function);
 
             var operands = card.Actions[step].Operands = new StackPanel { Spacing = 8 };
@@ -445,7 +445,7 @@ public sealed partial class ControlSurfacesPanel
                         PopulateStepOperands(operands, draft, nd);
                     }, 160);
                     ToolTipService.SetToolTip(operation, "What happens to the setting.");
-                    rows.Children.Add(Row("How", operation));
+                    rows.Children.Add(Row("What to do", operation));
                 }
                 if (nd.IsTargeted) rows.Children.Add(BuildTargetRows(StepTargets(macro, step), nd));
                 rows.Children.Add(operands);
@@ -454,7 +454,7 @@ public sealed partial class ControlSurfacesPanel
 
             var wait = new ValueField("s", (float)draft.PreDelaySeconds, v => { draft.PreDelaySeconds = v; RefreshMacroIndicators(); },
                 0, (float)(ushort.MaxValue * CsLimits.MacroDelayUnitSeconds), 0.1f, 2);
-            rows.Children.Add(SentenceRow("Wait", wait, "before this action"));
+            rows.Children.Add(Row("Wait before this action", wait));
         }
         finally { _building = wasBuilding; }
         RefreshMacroIndicators();
@@ -463,8 +463,8 @@ public sealed partial class ControlSurfacesPanel
     /// <summary>A list is stepped through, not turned up.</summary>
     private static string OperationName(CsAction a, CsNounDesc nd) => a switch
     {
-        CsAction.Inc when nd.Kind == CsKind.Enum => "Next",
-        CsAction.Dec when nd.Kind == CsKind.Enum => "Previous",
+        CsAction.Inc when nd.Kind == CsKind.Enum => "Select the next one",
+        CsAction.Dec when nd.Kind == CsKind.Enum => "Select the previous one",
         _ => ActionName(a),
     };
 
@@ -523,7 +523,7 @@ public sealed partial class ControlSurfacesPanel
                     v => { draft.Step = CsWire.EncodeStep(v, nd.Unit); RefreshMacroIndicators(); },
                     0, (float)CsWire.DecodeStep(short.MaxValue, nd.Unit), (float)(octaves ? usual : CsWire.FieldStep(nd.Unit)), octaves ? 3 : CsWire.Decimals(nd.Unit));
                 ToolTipService.SetToolTip(field, octaves ? "How much it changes each time, in octaves." : "How much it changes each time.");
-                return Row("Change by", field);
+                return Row("Amount to change it by", field);
             }
             case CsAction.Inc or CsAction.Dec when nd.Kind == CsKind.Enum:
                 return FlagBox("Start over after the last one", "Going past either end carries on from the other.", draft.Flags.HasFlag(CsFlags.Wrap), on =>
@@ -573,8 +573,8 @@ public sealed partial class ControlSurfacesPanel
     }
 
     /// <summary>A time with the words that say what it is the time of, so the row
-    /// reads as a sentence.</summary>
-    private static FrameworkElement SentenceRow(string label, ValueField field, string after)
+    /// needs no tooltip.</summary>
+    private FrameworkElement SentenceRow(string label, ValueField field, string after)
     {
         field.AccessibleName = $"{label}, {after}";
         return Row(label, new StackPanel
