@@ -2,6 +2,7 @@ using System.Globalization;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Models;
 using DSPiConsole.Services;
+using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -68,6 +69,13 @@ public sealed partial class MainWindow
         }
 
         if (!await ConfirmDeviceBackupAsync()) return;
+
+        // Reading the presets loads each one, which would lose a sound that is
+        // in none of them. Settled here, before a file is chosen.
+        var unsaved = await ResolveUnsavedSoundAsync("Nothing was backed up.");
+        if (unsaved == UnsavedAction.Cancel) return;
+        if (unsaved == UnsavedAction.Discard && (ViewModel.PresetsDirty || ViewModel.HasAutomaticChanges)
+            && !await LoadPresetReportingAsync(ViewModel.ActivePreset)) return;
 
         // Where to save comes first, so a cancelled picker costs nothing.
         if (await PickFileToSaveAsync(SuggestedBackupFileName(), "DSPi Device Backup", DeviceBackupService.FileExtension) is not { } file) return;
@@ -137,22 +145,12 @@ public sealed partial class MainWindow
     private async Task<bool> ConfirmDeviceBackupAsync()
     {
         var panel = new StackPanel { Spacing = 12 };
-        void Paragraph(string text, bool secondary = false)
-        {
-            var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
-            if (secondary) block.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-            panel.Children.Add(block);
-        }
+        void Paragraph(string text) =>
+            panel.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
 
-        Paragraph("A device backup saves everything this device stores to one file: every stored preset, "
-                  + "the startup preset, the device's names and settings, and its Control Surfaces, "
-                  + "control interface and wireless settings.");
-        Paragraph("To read the stored presets, the device switches to each one in turn for a moment, so the "
-                  + "sound will change briefly while the backup runs. Pause playback or turn the amplifier "
-                  + "down first.");
-        Paragraph("When it finishes, the device is back on the preset it is on now.");
-        Paragraph("Not included: the Wi-Fi password and Bluetooth pairings, which cannot be read from the device.",
-                  secondary: true);
+        Paragraph("Saves every preset and all settings of this device to one file. "
+                  + "Wi-Fi passwords and Bluetooth pairings cannot be included.");
+        Paragraph("The sound changes briefly while it runs, so pause playback or turn the amplifier down first.");
 
         var dialog = new ContentDialog
         {
@@ -168,19 +166,13 @@ public sealed partial class MainWindow
 
     private async Task ShowDeviceBackupSavedAsync(DeviceBackupDocument doc, string fileName, string? putBackProblem)
     {
-        var sections = new List<string>();
-        if (putBackProblem != null)
-            sections.Add($"The backup was saved, but the device may not be back on its previous preset.\n\n{putBackProblem}");
-        else
-            sections.Add($"Device backup saved to \"{fileName}\".");
-
         int presets = doc.Presets?.Count ?? 0;
-        string count = presets == 1 ? "1 stored preset" : $"{presets} stored presets";
-        sections.Add($"{count} backed up.");
+        var sections = new List<string> { $"Device backup saved to \"{fileName}\", with {Presets(presets)}." };
+        if (putBackProblem != null) sections.Add(putBackProblem);
 
         var warnings = doc.Meta.Warnings ?? new List<string>();
         if (warnings.Count > 0)
-            sections.Add(BulletList("Not everything could be read:", warnings));
+            sections.Add(BulletList("Not in the backup, because it could not be read:", warnings));
 
         var text = string.Join("\n\n", sections);
         if (putBackProblem == null && warnings.Count == 0)
@@ -297,8 +289,8 @@ public sealed partial class MainWindow
         panel.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Text = "Restoring replaces the presets and settings on the connected device with the ones ticked below. "
-                   + "The sound will change while it runs, so pause playback or turn the amplifier down first.",
+            Text = "Replaces what is ticked below with the contents of the backup. "
+                   + "The sound changes while it runs, so pause playback or turn the amplifier down first.",
         });
 
         await ViewModel.SettleUnsavedStateAsync();
@@ -428,31 +420,26 @@ public sealed partial class MainWindow
         else if (report.Cancelled)
             sections.Add((report.PutBackIncomplete
                               ? "The restore was cancelled, but not everything could be put back. "
-                              : "The restore was cancelled. The device's own settings are back as they were. ")
+                              : "The restore was cancelled. The device's settings are back as they were. ")
                          + PresetsKept(report));
         else if (report.AbortReason != null && !report.WroteAnything)
-            sections.Add($"{report.AbortReason}\n\nNothing had been written to the device yet.");
+            sections.Add($"{report.AbortReason}\n\nNothing was changed.");
         else if (report.AbortReason != null)
             sections.Add($"{report.AbortReason}\n\n"
-                         + (report.PutBackIncomplete ? "Not everything could be put back. " : "The device goes back to its own earlier settings. ")
+                         + (report.PutBackIncomplete ? "Not everything could be put back. " : "The device goes back to its earlier settings. ")
                          + PresetsKept(report)
                          + (report.StaysMuted ? $"\n\n{DeviceBackupService.StaysMutedText}" : ""));
         else if (report.Completed)
-            sections.Add("Device backup restored.");
+            sections.Add((report.PresetsRestored.Count > 0
+                              ? $"Device backup restored, with {Presets(report.PresetsRestored.Count)}."
+                              : "Device backup restored.")
+                         + (report.PresetsRemoved.Count > 0
+                              ? $" Removed {Presets(report.PresetsRemoved.Count)} that the backup did not have: {string.Join(", ", report.PresetsRemoved)}."
+                              : ""));
 
-        if (report.PresetsRestored.Count > 0)
-            sections.Add(report.PresetsRestored.Count == 1
-                ? $"Restored 1 preset: {report.PresetsRestored[0]}."
-                : $"Restored {report.PresetsRestored.Count} presets: {string.Join(", ", report.PresetsRestored)}.");
-        if (report.PresetsRemoved.Count > 0)
-            sections.Add(report.PresetsRemoved.Count == 1
-                ? $"Removed 1 preset that was not in the backup: {report.PresetsRemoved[0]}."
-                : $"Removed {report.PresetsRemoved.Count} presets that were not in the backup: {string.Join(", ", report.PresetsRemoved)}.");
-
-        var skipped = report.PresetSkips.Concat(report.Skipped).ToList();
-        if (skipped.Count > 0) sections.Add(BulletList("Skipped:", skipped));
-        if (report.Failed.Count > 0) sections.Add(BulletList("The device did not accept:", report.Failed));
-        if (report.Notes.Count > 0) sections.Add(BulletList("Notes:", report.Notes));
+        var missing = report.Failed.Concat(report.PresetSkips).Concat(report.Skipped).ToList();
+        if (missing.Count > 0) sections.Add(BulletList("Not restored:", missing));
+        sections.AddRange(report.Notes);
 
         // Anything skipped, refused or cut short isn't a success, so don't
         // put a "Success" heading over it.
@@ -467,8 +454,10 @@ public sealed partial class MainWindow
     /// <summary>A preset is stored as it is restored, so an early end keeps those.</summary>
     private static string PresetsKept(DeviceBackupRestoreReport report) =>
         report.PresetsRestored.Count + report.PresetsRemoved.Count == 0
-            ? "No preset had been changed yet."
-            : "The presets already restored or removed stay that way. Restore again to finish.";
+            ? "No preset was changed."
+            : $"{Presets(report.PresetsRestored.Count + report.PresetsRemoved.Count)} had already been changed. Restore again to finish.";
+
+    private static string Presets(int n) => n == 1 ? "1 preset" : $"{n} presets";
 
     // ── Shared ──
 

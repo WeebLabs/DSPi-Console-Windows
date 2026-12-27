@@ -403,10 +403,13 @@ public static partial class DeviceBackupService
         EnsureConnected(vm);
 
         var skipped = new List<string>();
-        var writes = DeviceBackupWirelessPlan.Build(wireless, target, link, skipped, part);
+        var needsKey = new List<string>();
+        var writes = DeviceBackupWirelessPlan.Build(wireless, target, link, skipped, part, needsKey);
         foreach (var line in skipped) report.Skip(line);
-        if (target.RadioPresent && part != DeviceBackupWirelessPart.Inputs)
-            report.Note(DeviceBackupWirelessPlan.SecretsNote(wireless.Ssid));
+        if (target.RadioPresent && part != DeviceBackupWirelessPart.Inputs
+            && (needsKey.Count > 0 || !string.IsNullOrEmpty(wireless.Ssid)
+                && string.IsNullOrEmpty(await Task.Run(device.GetWifiSsid, ct))))
+            report.Note(DeviceBackupWirelessPlan.SetUpAgain);
 
         foreach (var write in writes)
         {

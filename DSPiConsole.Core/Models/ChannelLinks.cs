@@ -244,6 +244,11 @@ public sealed class ChannelLinkTable : IEquatable<ChannelLinkTable>
         return writes;
     }
 
+    /// <summary>Every record, for when what the device holds is not known for certain.</summary>
+    public static List<(int Index, ChannelLink Link)> AllWrites(ChannelLinkTable to) =>
+        Enumerable.Range(0, Count).Select(i => (i, ChannelLink.None))
+            .Concat(to.Active.Select(i => (i, to[i]))).ToList();
+
     /// <summary>Input pairs used to be linked by this app and remembered per device; this
     /// moves that choice into the table. A pair that has drifted apart stays unlinked,
     /// so nothing the user hears changes.</summary>

@@ -510,7 +510,7 @@ public sealed class PresetIoBlock
     public bool AdatEnabled { get; set; }
     public byte AdatPin { get; set; }
     public bool AdatInputEnabled { get; set; }
-    public byte AdatInputPin { get; set; }
+    public byte AdatInputPin { get; set; } = PinIO.AdatInputPinUnset;
     public byte AdatInputClockMode { get; set; }
 
     public PresetDacHwMuteBlock? DacHwMute { get; set; }

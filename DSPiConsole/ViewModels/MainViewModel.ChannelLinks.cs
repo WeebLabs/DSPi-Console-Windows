@@ -161,17 +161,19 @@ public partial class MainViewModel
     /// <summary>Stores <paramref name="table"/> on the device, freeing settings before
     /// anything claims them. <paramref name="match"/> then copies that channel's shared
     /// settings to the rest of its link. UI thread; the writes follow on their own queue,
-    /// and the task tells whether the device took them all.</summary>
-    public Task<bool> SetChannelLinks(ChannelLinkTable table, (int Index, int From)? match = null)
+    /// and the task tells whether the device took them all. <paramref name="whole"/> sends
+    /// every record: in the middle of an import or restore a read from before the last
+    /// write can still arrive, so the table shown here may not be the device's.</summary>
+    public Task<bool> SetChannelLinks(ChannelLinkTable table, (int Index, int From)? match = null, bool whole = false)
     {
         var old = ChannelLinks;
-        if (table == old && match == null) return Task.FromResult(true);
+        if (table == old && match == null && !whole) return Task.FromResult(true);
         ChannelLinks = table;
         if (match is { } m) CopyLinkedSettings(table[m.Index], m.From);
         ChannelLinksChanged?.Invoke();
         if (match != null) FiltersChanged?.Invoke(this, EventArgs.Empty);
 
-        var writes = ChannelLinkTable.Writes(old, table);
+        var writes = whole ? ChannelLinkTable.AllWrites(table) : ChannelLinkTable.Writes(old, table);
         ulong generation = _device.Generation;
         lock (_linkQueueLock)
         {

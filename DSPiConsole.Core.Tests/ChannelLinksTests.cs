@@ -118,6 +118,15 @@ public class ChannelLinksTests
                     device = device.With(i, l);
                 }
                 Assert.Equal(to, device);
+
+                // Sent whole, it lands whatever the device held.
+                device = from;
+                foreach (var (i, l) in ChannelLinkTable.AllWrites(to))
+                {
+                    Assert.True(!l.IsActive || device.Conflicts(l, i).Links.Count == 0);
+                    device = device.With(i, l);
+                }
+                Assert.Equal(to, device);
             }
         // A rename does not clear the link first.
         Assert.Single(ChannelLinkTable.Writes(Table(a), Table(a with { Name = "Mains" })));

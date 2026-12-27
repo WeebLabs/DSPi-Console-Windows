@@ -1645,11 +1645,9 @@ public static class DeviceBackupWirelessPlan
     public static string JoinSwitch(bool on) => $"\"{Wireless.JoinSwitchTitle}\" switched {(on ? "on" : "off")}";
     public const string ControlSettings = "Settings for control over Wi-Fi and Bluetooth";
 
-    /// <summary>The one remark every wireless restore carries.</summary>
-    public static string SecretsNote(string? ssid) =>
-        "Wi-Fi passwords, the access key for wireless control and Bluetooth pairings are not part of a backup. "
-        + "If this device no longer has them, set them up again in Settings > Connectivity"
-        + (string.IsNullOrEmpty(ssid) ? "." : $" (the backup's Wi-Fi network was \"{ssid}\").");
+    /// <summary>Said when the device has lost what a backup cannot hold.</summary>
+    public const string SetUpAgain =
+        "Wi-Fi and Bluetooth need setting up again in Settings > Connectivity, because a backup cannot hold passwords or pairings.";
 
     /// <summary>
     /// What to write and what to report. Only settings that differ from the
@@ -1664,10 +1662,12 @@ public static class DeviceBackupWirelessPlan
     /// The device keeps its current input switched on, so turning that one off
     /// waits for the last part, by when the presets have chosen the backup's
     /// input. A board without a radio is reported by the inputs part only.
+    /// <paramref name="needsKey"/> gets the control switches left off because the
+    /// device has no access key.
     /// </summary>
     public static IReadOnlyList<DeviceBackupWirelessWrite> Build(
         DeviceBackupWireless backup, DeviceBackupWirelessTarget target, DeviceBackupLink link, List<string> skipped,
-        DeviceBackupWirelessPart part = DeviceBackupWirelessPart.All)
+        DeviceBackupWirelessPart part = DeviceBackupWirelessPart.All, List<string>? needsKey = null)
     {
         var writes = new List<DeviceBackupWirelessWrite>();
         bool inputs = part != DeviceBackupWirelessPart.Network;
@@ -1727,15 +1727,14 @@ public static class DeviceBackupWirelessPlan
                 // Control without a token answers nobody, unless open mode needs none.
                 if ((bits & WifiControlConfig.OpenBit) == 0 && target.Control is { TokenProvisioned: false })
                 {
-                    void LeaveOff(bool? wanted, byte bit, string title, string page)
+                    void LeaveOff(bool? wanted, byte bit, string title)
                     {
                         if (wanted != true || (bits & bit) == 0) return;
                         bits = (byte)(bits & ~bit);
-                        skipped.Add($"\"{title}\" (this device has no access key; turn the switch on in "
-                                    + $"Settings > Connectivity > {page}, which creates one)");
+                        needsKey?.Add(title);
                     }
-                    LeaveOff(control.Udp, WifiControlConfig.UdpBit, Wireless.ControlTitle, "Wi-Fi");
-                    LeaveOff(control.Ble, WifiControlConfig.BleBit, Wireless.BluetoothControlTitle, "Bluetooth");
+                    LeaveOff(control.Udp, WifiControlConfig.UdpBit, Wireless.ControlTitle);
+                    LeaveOff(control.Ble, WifiControlConfig.BleBit, Wireless.BluetoothControlTitle);
                 }
                 if (target.Control == null || bits != current || port != target.Control.StoredPort)
                     writes.Add(new(DeviceBackupWirelessWriteKind.Control, ControlBits: bits, Port: port));

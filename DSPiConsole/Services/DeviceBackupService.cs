@@ -383,7 +383,7 @@ public static partial class DeviceBackupService
                 DefaultSlot = dir.StartupSlot,
                 LatencyId = vm.OutputLatencySupported ? vm.OutputLatencyStatus.RequestedId : (byte)0,
             };
-            NoteProvenance(doc, vm, report);
+            NoteIncompleteBackup(doc, report);
 
             var steps = DeviceBackupPlan.Build(doc, options, target, report);
             int totalWeight = Math.Max(1, steps.Sum(s => s.Weight));
@@ -429,8 +429,6 @@ public static partial class DeviceBackupService
             {
                 if (await vm.LoadPresetSettledAsync(run.ActiveSlot, timing.SourceSettle, quiet.Renew) != PresetResult.Ok)
                     report.PutBackFailed("The preset that was active could not be loaded again");
-                else if (!report.Completed)
-                    report.Note($"Preset {run.ActiveSlot + 1} was selected again.");
             }
             // The run moved these for each preset.
             var keep = PresetRecall.None;
@@ -457,7 +455,7 @@ public static partial class DeviceBackupService
         }
         if (report.WroteAnything) vm.ForgetSettingsHistory();
         if (!report.Completed && run.WirelessWritten)
-            report.Note("Wireless settings that were already restored stay that way.");
+            report.Note("Some wireless settings were already restored.");
         DeviceRefusal.Refused -= onRefused;
         // Filters are tried again, and reported by name when that fails too.
         lock (refusals)
@@ -516,8 +514,7 @@ public static partial class DeviceBackupService
                 }
                 run.SoundReplaced = false;
                 if (doc.Presets?.Any(p => p.Slot == slot && p.Document != null) != true && vm.IsPresetOccupied(slot))
-                    report.Note($"The backup's active preset slot {slot + 1} was empty, but this device has a preset there; "
-                                + "it was selected.");
+                    report.Note($"Preset {slot + 1} is now selected. It was on this device already and is not in the backup.");
                 break;
             }
 
@@ -562,7 +559,7 @@ public static partial class DeviceBackupService
         var source = options.Presets && doc.Presets is { Count: > 0 } ? InputSource.Usb : vm.ActiveInputSource;
         var applied = await PresetFileService.ApplyLockedAsync(
             doc.Hardware!.AsDocument(doc.Meta.Platform, (byte)source), vm,
-            new PresetApplyOptions { AudioProcessing = false, HardwareIo = true }, null);
+            new PresetApplyOptions { AudioProcessing = false, HardwareIo = true, Restoring = true }, null);
         foreach (var s in applied.Skipped) report.Skip($"Inputs and outputs: {s}");
         foreach (var s in applied.NotWritten) report.Fail($"Inputs and outputs: {s} (the device did not take it)");
         await vm.QuiesceAsync(timing.WriteSettle, ct);
@@ -770,19 +767,10 @@ public static partial class DeviceBackupService
             report.Fail($"{preset}: {w} (the device did not take it)");
     }
 
-    /// <summary>Tell the user when the backup came from another board or other
-    /// firmware: the restore goes ahead, but the skips then make sense.</summary>
-    private static void NoteProvenance(DeviceBackupDocument doc, MainViewModel vm, DeviceBackupRestoreReport report)
+    /// <summary>What was missing when the backup was made is missing after a restore too.</summary>
+    private static void NoteIncompleteBackup(DeviceBackupDocument doc, DeviceBackupRestoreReport report)
     {
-        var meta = doc.Meta;
-        if (!string.IsNullOrEmpty(meta.Platform) && !string.IsNullOrEmpty(vm.Platform) && meta.Platform != vm.Platform)
-            report.Note($"The backup is from an {meta.Platform} board and this one is an {vm.Platform}; "
-                        + "outputs and inputs it lacks were left out.");
-        string? firmware = vm.DeviceFirmwareVersion?.ToString();
-        if (!string.IsNullOrEmpty(meta.FirmwareVersion) && firmware != null && meta.FirmwareVersion != firmware)
-            report.Note($"The backup was taken on firmware {meta.FirmwareVersion}; this device runs {firmware}.");
-        if (meta.Warnings is { Count: > 0 } warnings)
-            foreach (var w in warnings) report.Note($"When backed up: {w}");
+        foreach (var w in doc.Meta.Warnings ?? new List<string>()) report.Note($"Not in the backup: {w}");
     }
 
     private static string Describe(DeviceBackupStep step, MainViewModel vm, int presetIndex, int presetCount) => step.Kind switch

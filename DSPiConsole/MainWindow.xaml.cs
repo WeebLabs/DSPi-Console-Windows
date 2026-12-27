@@ -5737,26 +5737,18 @@ public sealed partial class MainWindow : Window
         }
         var lines = new List<string>
         {
-            $"Applied {report.ChannelsApplied} channels, {report.BandsApplied} EQ bands, " +
-            $"{report.CrossoverBandsApplied} crossover bands, {report.CrosspointsApplied} crosspoints.",
+            "The imported sound is playing now. Save it as a preset to keep it."
+            + (options.HardwareIo && ViewModel.WiringIsPresets ? " That saves its pins, inputs and outputs too." : ""),
         };
 
         if (report.MissingChannels.Count > 0)
-            lines.Add($"Not present on this device: {string.Join(", ", report.MissingChannels)}");
+            lines.Add($"Not on this device: {string.Join(", ", report.MissingChannels)}");
 
         foreach (var skipped in report.Skipped)
             lines.Add($"Skipped: {skipped}");
 
         if (report.NotWritten.Count > 0)
-            lines.Add($"The device did not accept: {string.Join(", ", report.NotWritten)}. " +
-                      "Those bands show the imported values but the device kept its own.");
-
-        string note = "The imported sound is live but not yet stored on the device. Save it as a preset to keep it.";
-        if (options.HardwareIo)
-            note += ViewModel.WiringIsPresets
-                ? " Its pins, inputs and outputs went to this preset's own wiring and are saved with it. The other hardware settings are stored on the device automatically."
-                : " The hardware settings are stored on the device automatically.";
-        lines.Add(note);
+            lines.Add($"The device did not accept: {string.Join(", ", report.NotWritten)}.");
 
         // Anything the device refused or couldn't do isn't a success, so don't
         // put a "Success" heading over it.

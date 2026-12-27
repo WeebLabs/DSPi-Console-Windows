@@ -813,11 +813,12 @@ public class DeviceBackupSectionsTests
     {
         var skipped = new List<string>();
         var backup = new DeviceBackupWireless { Control = new DeviceBackupWifiControl { Udp = true, Ble = true } };
-        var writes = DeviceBackupWirelessPlan.Build(backup, Radio(token: false), DeviceBackupLink.Usb, skipped);
+        var needsKey = new List<string>();
+        var writes = DeviceBackupWirelessPlan.Build(backup, Radio(token: false), DeviceBackupLink.Usb, skipped, needsKey: needsKey);
 
         Assert.Empty(writes);
-        Assert.Contains(skipped, l => l.Contains("over Wi-Fi") && l.Contains("no access key"));
-        Assert.Contains(skipped, l => l.Contains("over Bluetooth") && l.Contains("no access key"));
+        Assert.Empty(skipped);
+        Assert.Equal(new[] { Wireless.ControlTitle, Wireless.BluetoothControlTitle }, needsKey);
     }
 
     [Fact]
@@ -970,12 +971,5 @@ public class DeviceBackupSectionsTests
 
         var backup = new DeviceBackupWireless { Control = new DeviceBackupWifiControl { Udp = true, Port = 0 } };
         Assert.Empty(DeviceBackupWirelessPlan.Build(backup, Radio() with { Control = queued }, DeviceBackupLink.Usb, new List<string>()));
-    }
-
-    [Fact]
-    public void TheSecretsNoteNamesTheNetworkAndNoDashes()
-    {
-        Assert.Contains("\"Home\"", DeviceBackupWirelessPlan.SecretsNote("Home"));
-        Assert.DoesNotContain("—", DeviceBackupWirelessPlan.SecretsNote(null));
     }
 }

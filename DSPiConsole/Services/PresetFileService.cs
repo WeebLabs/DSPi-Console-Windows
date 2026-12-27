@@ -34,7 +34,7 @@ public sealed class PresetApplyOptions
     public bool OnlyPresetWiring { get; set; }
 
     /// <summary>The document replaces the sound as a whole, so channel links it says
-    /// nothing about are removed rather than kept.</summary>
+    /// nothing about are removed rather than kept, and so is an ADAT input pin.</summary>
     public bool Restoring { get; set; }
 }
 
@@ -464,7 +464,7 @@ public static class PresetFileService
             // value on to the linked channels. The file's links come last.
             var links = PresetLinkBlock.Table(doc.Global.Links, doc.Global.InputPairLinked, vm.Device.NumInputChannels,
                 vm.ActiveOutputs.Count, options.Restoring ? null : vm.ChannelLinks);
-            if (vm.ChannelLinksSupported) vm.SetChannelLinks(ChannelLinkTable.Empty);
+            if (vm.ChannelLinksSupported) vm.SetChannelLinks(ChannelLinkTable.Empty, whole: true);
             await vm.LinkWritesAsync();
             try
             {
@@ -475,7 +475,7 @@ public static class PresetFileService
             }
             finally
             {
-                if (vm.ChannelLinksSupported) vm.SetChannelLinks(links);
+                if (vm.ChannelLinksSupported) vm.SetChannelLinks(links, whole: true);
             }
             await vm.LinkWritesAsync();
             ApplyMatrix(vm, doc, report, Tick);
@@ -958,7 +958,7 @@ public static class PresetFileService
         // marshal their own change notifications, and the Hardware settings
         // page calls them from a background task for exactly this reason:
         // running the block on the UI thread would freeze the window.
-        await Task.Run(() => ApplyIoPins(vm, io, doc.Meta.Platform, (byte)source, rejections));
+        await Task.Run(() => ApplyIoPins(vm, io, doc.Meta.Platform, (byte)source, options.Restoring, rejections));
         report.Skipped.AddRange(rejections);
 
         // The audio step skipped a source whose input block was off; the blocks
@@ -997,7 +997,7 @@ public static class PresetFileService
     /// was refused part-way). Fields this board lacks stay null and are
     /// reported. Blocks, so call it from a background task.
     /// </summary>
-    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, string? platform, byte inputSource, List<string> rejections)
+    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, string? platform, byte inputSource, bool restoring, List<string> rejections)
     {
         var current = vm.CurrentPinIOConfig();
         var target = new PinIOConfig();
@@ -1068,8 +1068,8 @@ public static class PresetFileService
 
         if (current.AdatInPin != null)
         {
-            // A file without a pin leaves the board's alone.
-            target.AdatInPin = io.AdatInputPin == PinIO.AdatInputPinUnset ? null : io.AdatInputPin;
+            // A preset file without a pin leaves the board's alone; a backup clears it.
+            target.AdatInPin = io.AdatInputPin != PinIO.AdatInputPinUnset || (restoring && !io.AdatInputEnabled) ? io.AdatInputPin : null;
             target.AdatInClockMode = io.AdatInputClockMode;
             target.AdatInEnabled = io.AdatInputEnabled;
         }
