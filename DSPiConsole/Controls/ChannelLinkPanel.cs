@@ -236,7 +236,7 @@ internal sealed class ChannelLinkPanel : UserControl
             if (setting != CsLinkSettings.Eq) return;
             var bands = new MaskChipGrid(MaskChipGrid.AllBits(ChannelLink.ShownBands), b => $"Band {b + 1}",
                 (band, on) => Change(Link().WithBand(band, on), index), stretch: true);
-            bands.Root.Margin = new Thickness(28, 0, 0, 4);
+            bands.Root.Margin = new Thickness(0, 0, 0, 4);
             rows.Children.Add(bands.Root);
             _repaint.Add(() =>
             {
