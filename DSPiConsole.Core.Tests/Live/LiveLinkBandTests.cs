@@ -24,7 +24,7 @@ namespace DSPiConsole.Core.Tests.Live;
 /// changes nothing anyone can hear. Every band is put back over USB at the end.
 /// </para>
 /// </summary>
-[Trait("Category", LiveSweep.Category)]
+[Trait("Category", LiveSweep.Category), Collection(LiveSweep.Category)]
 public sealed class LiveLinkBandTests(ITestOutputHelper output)
 {
     private static readonly int[] Channels = [0, 1];

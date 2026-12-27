@@ -61,7 +61,7 @@ namespace DSPiConsole.Core.Tests.Live;
 ///
 /// <para><c>DSPI_SWEEP_SERIAL</c> picks the board when several are connected.</para>
 /// </summary>
-[Trait("Category", LiveSweep.Category)]
+[Trait("Category", LiveSweep.Category), Collection(LiveSweep.Category)]
 public sealed partial class LiveCommandSweepTests
 {
     private readonly ITestOutputHelper _output;

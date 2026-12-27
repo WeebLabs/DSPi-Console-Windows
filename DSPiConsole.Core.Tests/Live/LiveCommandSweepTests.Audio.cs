@@ -124,6 +124,9 @@ public sealed partial class LiveCommandSweepTests
             double master = F32At(ReadData(VC.ROUTE.MASTER_VOLUME)) ?? 0, user = F32At(ReadData(VC.ROUTE.USER_VOLUME)) ?? 0;
             double expected = -50 + master + user;
             Log($"  expected {F1(expected)} dBFS (-50 with master {F1(master)} dB and user {F1(user)} dB)");
+            // The limiter step needs all of the output gain there is (10 dB).
+            if (master + user < -9.5)
+                Fail("the volumes are too low for this check: set the master and listening volumes to 0 dB, then run it again");
             Plausible("generator reaches the output meter through the volumes", Math.Abs(baseDb - expected) < 3, $"{F1(baseDb)} dBFS, expected {F1(expected)}");
 
             d.SetOutputGain(o, -10);

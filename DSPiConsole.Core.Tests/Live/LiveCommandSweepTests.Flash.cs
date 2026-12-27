@@ -239,7 +239,10 @@ public sealed partial class LiveCommandSweepTests
             All(c);
         var seen = new HashSet<(ushort, ushort)>();
         foreach (var (c, a) in keys)
-            if (seen.Add((c.Id, a)) && ReadData(c, a) is { } data)
+            // A generator never set up since the board started reads as zeros,
+            // which the board takes from nobody: left out, and not tested.
+            if (seen.Add((c.Id, a)) && ReadData(c, a) is { } data
+                && !(c == VC.MEAS.SIGGEN_CONFIG && SiggenConfig.FromBytes(data) is { IsUnconfigured: true }))
                 b.Records.Add((c, a, data));
         return b;
     }
