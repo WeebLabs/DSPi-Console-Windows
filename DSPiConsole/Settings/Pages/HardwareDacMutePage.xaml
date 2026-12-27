@@ -14,7 +14,7 @@
 
         <!-- Pin and polarity come before the switch, so that the right pin is
              chosen by the time the device starts to drive it. -->
-        <controls:SettingsCard x:Name="PinCard" Header="Mute pin"
+        <controls:SettingsCard x:Name="PinCard" Header="Pin that mutes the external device"
                                 Description="Connected to the external device's mute input (XSMT on PCM5102A).">
             <ComboBox x:Name="PinCombo" MinWidth="180"
                       AutomationProperties.Name="Mute pin"
@@ -46,9 +46,8 @@
              actual DAC needs; the dropdown enumerates the useful
              options explicitly. The XAML Tag is parsed as a string at
              the handler — same gotcha as the MCK multiplier combo. -->
-        <controls:SettingsCard x:Name="HoldCard" Header="Mute first for"
-                                Description="How long the external device is muted before its clocks stop.">
-            <ComboBox x:Name="HoldCombo" MinWidth="100" AutomationProperties.Name="Mute first for"
+        <controls:SettingsCard x:Name="HoldCard" Header="How long to mute before the clocks stop">
+            <ComboBox x:Name="HoldCombo" MinWidth="100" AutomationProperties.Name="How long to mute before the clocks stop"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="5 ms"   Tag="5"/>
                 <ComboBoxItem Content="10 ms"  Tag="10"/>
@@ -58,9 +57,8 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="ReleaseCard" Header="Stay muted afterwards for"
-                                Description="How long the external device stays muted once its clocks are running again.">
-            <ComboBox x:Name="ReleaseCombo" MinWidth="100" AutomationProperties.Name="Stay muted afterwards for"
+        <controls:SettingsCard x:Name="ReleaseCard" Header="How long to stay muted after the clocks restart">
+            <ComboBox x:Name="ReleaseCombo" MinWidth="100" AutomationProperties.Name="How long to stay muted after the clocks restart"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="0 ms"   Tag="0"/>
                 <ComboBoxItem Content="5 ms"   Tag="5"/>
@@ -71,7 +69,7 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="TestCard" Header="Test"
+        <controls:SettingsCard x:Name="TestCard" Header="Test the mute connection"
                                 Description="Engages mute for one second to verify connections and settings.">
             <Button x:Name="TestButton"
                     Content="Begin Test"

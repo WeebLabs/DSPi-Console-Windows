@@ -40,8 +40,4 @@ public partial class DspDevice
     /// still queued. Null when not answered.</summary>
     public bool? GetRadioWritePending() =>
         ControlTransferIn(VC.RADIO.WIFI_STATUS, 0, 40) is { Length: >= 4 } r ? (r[3] & 0x04) != 0 : null;
-
-    /// <summary>INPUT.SOURCE with the device's verdict, for a source whose
-    /// refusal the caller words (Bluetooth switched off meanwhile).</summary>
-    public LinkStatus SetInputSourceStatus(InputSource source) => SetAndWait(VC.INPUT.SOURCE, 0, new[] { (byte)source });
 }

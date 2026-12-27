@@ -57,11 +57,20 @@ public class WirelessSourcesTests
     {
         Assert.Equal(new byte[] { 2, 0x09 }, WirelessSources.SetPayload(WirelessSources.Vban, 0x09));
         Assert.Equal(Bluetooth.InputSourceHoldsMessage, WirelessSources.RefusalText(LinkStatus.VcState, 0, turningOff: true));
-        Assert.StartsWith("AirPlay is the input source.", WirelessSources.RefusalText(LinkStatus.VcState, 1, turningOff: true));
+        Assert.StartsWith("AirPlay is the selected input.", WirelessSources.RefusalText(LinkStatus.VcState, 1, turningOff: true));
         Assert.Null(WirelessSources.RefusalText(LinkStatus.VcState, 0, turningOff: false));
-        Assert.Equal("This firmware does not include VBAN.", WirelessSources.RefusalText(LinkStatus.VcUnsupported, 2, false));
-        Assert.Equal("This firmware does not accept that AirPlay setting.", WirelessSources.RefusalText(LinkStatus.VcValue, 1, false));
+        Assert.Equal("This device's firmware does not include the VBAN input.", WirelessSources.RefusalText(LinkStatus.VcUnsupported, 2, false));
+        Assert.Equal("This device's firmware does not accept that setting for the AirPlay input.", WirelessSources.RefusalText(LinkStatus.VcValue, 1, false));
         Assert.Null(WirelessSources.RefusalText(LinkStatus.Timeout, 0, true));
+    }
+
+    [Fact]
+    public void ATypedVbanNameLosesTheSpacesAroundIt()
+    {
+        Assert.Equal("Stage left", VbanStreamName.Typed("  Stage left "));
+        Assert.Equal("", VbanStreamName.Typed("   "));
+        // A backup keeps the name as the device had it.
+        Assert.Equal(" Stage ", VbanStreamName.Sanitize(" Stage "));
     }
 
     [Fact]

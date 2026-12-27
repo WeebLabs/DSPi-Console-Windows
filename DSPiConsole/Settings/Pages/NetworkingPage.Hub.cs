@@ -117,8 +117,8 @@ internal sealed partial class NetworkingPanel
         };
 
         _access = new ComboBox { MinWidth = 180 };
-        _access.Items.Add(new ComboBoxItem { Content = "Open", Tag = LinkAuthMode.None });
-        _access.Items.Add(new ComboBoxItem { Content = "Require Pairing", Tag = LinkAuthMode.Pin });
+        _access.Items.Add(new ComboBoxItem { Content = "Anyone on this network", Tag = LinkAuthMode.None });
+        _access.Items.Add(new ComboBoxItem { Content = "Paired computers only", Tag = LinkAuthMode.Pin });
         _access.SelectionChanged += (_, _) =>
         {
             if (_updatingHub || _access.SelectedItem is not ComboBoxItem { Tag: LinkAuthMode mode }) return;
@@ -143,14 +143,14 @@ internal sealed partial class NetworkingPanel
         _portNote = Footer("Turn sharing off to change the port.", secondary);
 
         root.Children.Add(Section("This hub", top: 20));
-        root.Children.Add(new SettingsCard { Header = "Name", Description = "Other Consoles see this PC as a hub with this name.", Content = _hubName });
+        root.Children.Add(new SettingsCard { Header = "Name of this PC on the network", Description = "Other Consoles list this PC under this name.", Content = _hubName });
         root.Children.Add(new SettingsCard
         {
-            Header = "Access",
-            Description = "Open lets anyone on this network use the shared device. Require Pairing asks each new client for a code shown here.",
+            Header = "Who can use the shared devices",
+            Description = "Either anyone on this network, or only computers that were paired with a code shown here.",
             Content = _access,
         });
-        root.Children.Add(new SettingsCard { Header = "Port", Content = _port });
+        root.Children.Add(new SettingsCard { Header = "Network port used for sharing", Content = _port });
         root.Children.Add(_portNote);
         root.Children.Add(Footer("Sharing works on your local network only. To reach it from elsewhere, use a VPN such as Tailscale. Don't forward the port on your router.", secondary));
 

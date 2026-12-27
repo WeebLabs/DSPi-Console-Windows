@@ -22,6 +22,7 @@ public sealed class HorizontalMeterBar : UserControl
     private readonly DoubleAnimation _clipFadeAnimation;
     private double _currentLevel;
     private double _targetLevel;
+    private double _glideStep;
 
     private const double ClipZoneWidth = 3;
 
@@ -64,6 +65,11 @@ public sealed class HorizontalMeterBar : UserControl
         get => (bool)GetValue(IsMutedProperty);
         set => SetValue(IsMutedProperty, value);
     }
+
+    /// <summary>How often levels arrive, when that is slow enough to see (over
+    /// Bluetooth): the bar then moves evenly from one to the next instead of
+    /// stepping. Zero for the usual attack and decay.</summary>
+    public TimeSpan Glide { get; set; }
 
     public HorizontalMeterBar()
     {
@@ -130,6 +136,8 @@ public sealed class HorizontalMeterBar : UserControl
         if (d is HorizontalMeterBar meter)
         {
             meter._targetLevel = (double)e.NewValue;
+            meter._glideStep = meter.Glide > TimeSpan.Zero
+                ? Math.Abs(meter._targetLevel - meter._currentLevel) * (meter._smoothingTimer.Interval / meter.Glide) : 0;
         }
     }
 
@@ -170,7 +178,11 @@ public sealed class HorizontalMeterBar : UserControl
         // Lerp towards target with different speeds for attack and decay
         double diff = _targetLevel - _currentLevel;
 
-        if (diff > 0)
+        if (Glide > TimeSpan.Zero)
+        {
+            _currentLevel += Math.Clamp(diff, -_glideStep, _glideStep);
+        }
+        else if (diff > 0)
         {
             // Attack (rising) - faster response
             _currentLevel += diff * 0.4;

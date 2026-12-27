@@ -1,7 +1,9 @@
 using DSPiConsole.Controls;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Usb;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace DSPiConsole;
 
@@ -18,6 +20,16 @@ public sealed partial class MainWindow
         ViewModel.InputSourceNamesChanged += RefreshSourceComboBox;
         ViewModel.DeviceNamesChanged += UpdateDeviceSelector;
 
+        // Picking the source already shown changes no selection, but still means
+        // something: the device then keeps a source it had switched to by itself.
+        foreach (var item in SourceComboBox.Items.OfType<ComboBoxItem>())
+            item.AddHandler(UIElement.TappedEvent, new TappedEventHandler(async (_, _) =>
+            {
+                if (byte.TryParse(item.Tag?.ToString(), out var source) && (InputSource)source == ViewModel.ActiveInputSource
+                    && ViewModel.ShownInputSource == ViewModel.ActiveInputSource)
+                    await ViewModel.SetInputSourceAsync((InputSource)source);
+            }), true);
+
         SourceComboBox.RightTapped += (_, e) =>
         {
             var menu = new MenuFlyout();
@@ -32,13 +44,14 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Rename for the selected source, and Use Built-in Name when it
-    /// has a name of its own. Left empty, so no menu opens, when the firmware
-    /// has no source names.</summary>
+    /// has a name of its own. Left empty, so no menu opens, when the source has
+    /// no name to change (AirPlay, VBAN).</summary>
     private void BuildSourceMenu(MenuFlyout menu)
     {
         menu.Items.Clear();
         if (!ViewModel.IsDeviceConnected || !ViewModel.InputSourceNamesSupported) return;
         int source = (int)ViewModel.ActiveInputSource;
+        if (source > DeviceNameText.MaxSourceId) return;
         string builtIn = ViewModel.BuiltInInputSourceTitle(source);
 
         var rename = new MenuFlyoutItem { Text = $"Rename {builtIn}…" };

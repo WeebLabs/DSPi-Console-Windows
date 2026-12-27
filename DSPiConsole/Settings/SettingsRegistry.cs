@@ -61,6 +61,7 @@ internal static class SettingsRegistry
         // ── Connectivity ───────────────────────────────────────────
         TryAdd<ControlWirelessPage>(pages);    // Wi-Fi
         TryAdd<HardwareBluetoothPage>(pages);
+        TryAdd<HardwareWifiInputsPage>(pages);
         TryAdd<NetworkingPage>(pages);         // DSPi Link
 
         // ── Control ────────────────────────────────────────────────

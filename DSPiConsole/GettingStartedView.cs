@@ -273,12 +273,12 @@ public sealed class GettingStartedView : UserControl
             new SolidColorBrush(FirmwareInstallUi.Accent), false,
             "Update this DSPi where it is plugged in",
             $"This DSPi is shared by {_vm.Device.SelectedDeviceInfo?.HubName ?? "another computer"} and is running firmware {DeviceVersion}; this Console pairs with {Bundled}. Firmware installs over USB, so update it from the computer it is plugged into. You can continue setup meanwhile.", 36),
-        // Reached over this PC's Wi-Fi: the bootloader request could only
+        // Reached over this PC's Wi-Fi or Bluetooth: the bootloader request could only
         // travel the radio, so the install waits for USB.
         not FirmwareMatch.Match when !_vm.FirmwareInstallAvailable => FirmwareInstallUi.StateCard(((char)0xE701).ToString(),
             new SolidColorBrush(FirmwareInstallUi.Accent), false,
             "Update this DSPi over USB",
-            $"This DSPi is reached over Wi-Fi and is running firmware {DeviceVersion}; this Console pairs with {Bundled}. {Wireless.FirmwareOverWifiHelp} You can continue setup meanwhile.", 36),
+            $"This DSPi is connected over {(_vm.IsOverBluetooth ? "Bluetooth" : "Wi-Fi")} and runs firmware {DeviceVersion}. This version of DSPi Console comes with firmware {Bundled}. {Wireless.FirmwareOverWifiHelp} You can continue setup meanwhile.", 36),
         FirmwareMatch.Match => FirmwareInstallUi.StateCard("", new SolidColorBrush(FirmwareInstallUi.Green), false,
             $"Firmware {Bundled} already installed",
             "Your DSPi is running the firmware this Console ships, so there is nothing to install. Continue to finish setup.", 36),

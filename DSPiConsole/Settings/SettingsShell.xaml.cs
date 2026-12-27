@@ -183,6 +183,7 @@ public sealed partial class SettingsShell : UserControl
         else if (e.PropertyName == nameof(MainViewModel.ControlInterfacesSupported)
                  || e.PropertyName == nameof(MainViewModel.ControlSurfacesSupported)
                  || e.PropertyName == nameof(MainViewModel.BluetoothInputSupported)
+                 || e.PropertyName == nameof(MainViewModel.WifiInputsSupported)
                  || e.PropertyName == nameof(MainViewModel.WirelessSupported))
         {
             DispatcherQueue.TryEnqueue(RebuildNavMenu);

@@ -113,6 +113,10 @@ public interface IDspTransport : IDisposable
     /// and on any transport that is not this computer's USB.
     /// </summary>
     LinkStatus EnterLegacyBootloader() => LinkStatus.Unsupported;
+
+    /// <summary>The board expected back after a restart or a sleep, on a
+    /// transport that opens boards itself.</summary>
+    ExpectedReturn? Expected => null;
 }
 
 public static class DspTransportExtensions

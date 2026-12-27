@@ -16,9 +16,9 @@
     "version": "1.1.7-beta3",
     "headline": "Wi-Fi control, Bluetooth audio and PWM outputs",
     "items": [
-      "A DSPi on a Pico W or Pico 2 W can be controlled over Wi-Fi. Plug it in once, join it to your network and turn on Wi-Fi Control under Settings > Connectivity > Wi-Fi. From then on it appears in the device list over Wi-Fi, marked with a Wi-Fi symbol.",
+      "A DSPi on a Pico W or Pico 2 W can be controlled over Wi-Fi. Plug it in once, connect it to your network and turn on \"Allow control over Wi-Fi\" under Settings > Connectivity > Wi-Fi. From then on it appears in the device list over Wi-Fi, marked with a Wi-Fi symbol.",
       "Unplug the cable and Console carries on over Wi-Fi without disconnecting. Plug it back in and Console returns to USB.",
-      "Only one computer controls a DSPi over Wi-Fi at a time. If another one has it, Console names it and offers Take Control.",
+      "Only one computer controls a DSPi over Wi-Fi at a time. If another one has it, Console names it and offers to take control.",
       "Over Wi-Fi, every setting can be changed except Control Interfaces, the Wi-Fi and Bluetooth pages, and firmware installs. Those need the USB cable and are greyed out until it is plugged in.",
       "A factory reset keeps the board's Wi-Fi and Bluetooth settings, so a reset sent over Wi-Fi does not cut the connection.",
       "A DSPi with a radio can play audio from a phone, tablet or computer as a Bluetooth speaker. Turn it on under Settings > Connectivity > Bluetooth, pair your device, then choose Bluetooth as the input source.",

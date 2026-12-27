@@ -235,6 +235,74 @@ public class CommandRouterTests
         Assert.Equal(Remote.Id, seen);
     }
 
+    // ── Repeated value writes ──
+
+    private const ushort PresetSave = 0x0210;
+
+    /// <summary>Submits while the device is held on a first read, then lets go
+    /// and returns the answers by tag.</summary>
+    private static Dictionary<ushort, RoutedResult> Behind(FakeHubDevice device, params (LinkCmdRequest Request, RouterSession Session)[] submitted)
+    {
+        device.Gate = new ManualResetEventSlim(false);
+        using var router = new CommandRouter(0, device, Policy);
+        var answers = new System.Collections.Concurrent.ConcurrentDictionary<ushort, RoutedResult>();
+        router.Submit(Get(tag: 900), Local, _ => { });
+        SpinWait.SpinUntil(() => device.Executed.Count == 1, 5000);
+        foreach (var (request, session) in submitted)
+            router.Submit(request, session, r => answers[r.Response.Tag] = r);
+        device.Gate.Set();
+        Assert.True(SpinWait.SpinUntil(() => answers.Count == submitted.Length, 5000));
+        return new(answers);
+    }
+
+    private static ushort[] TagsRun(FakeHubDevice device) => device.Executed.Skip(1).Select(r => r.Tag).ToArray();
+
+    [Fact]
+    public void OnlyTheNewestWaitingWriteOfAValueIsSent()
+    {
+        var device = new FakeHubDevice
+        {
+            Answer = r => new LinkCmdResponse(r.Tag, r.Tag == 3 ? LinkStatus.VcValue : LinkStatus.Ok, Array.Empty<byte>()),
+        };
+        var answers = Behind(device, (Set(tag: 1), Remote), (Set(tag: 2), Remote), (Get(tag: 4), Remote), (Set(tag: 3), Remote));
+        Assert.Equal(new ushort[] { 4, 3 }, TagsRun(device));
+        // The replaced ones answer as the write that replaced them did, each under its own tag.
+        Assert.All(new ushort[] { 1, 2, 3 }, t => Assert.Equal(LinkStatus.VcValue, answers[t].Response.Status));
+        Assert.Equal(LinkStatus.Ok, answers[4].Response.Status);
+    }
+
+    [Fact]
+    public void WritesToOtherAddressesOrFromOtherSessionsAreKept()
+    {
+        var device = new FakeHubDevice();
+        var answers = Behind(device, (Set(tag: 1), Remote), (Set(value: 1, tag: 2), Remote), (Set(tag: 3), Other), (Set(tag: 4), Remote));
+        Assert.Equal(new ushort[] { 2, 3, 4 }, TagsRun(device));
+        Assert.Equal((0, Remote.Id), (answers[1].AttributedTo, answers[4].AttributedTo));
+    }
+
+    /// <summary>A save stores what the writes before it set.</summary>
+    [Fact]
+    public void AWriteIsNotReplacedAcrossAnotherKindOfWrite()
+    {
+        var device = new FakeHubDevice();
+        Behind(device, (Set(tag: 1), Local), (Set(PresetSave, tag: 2), Local), (Set(tag: 3), Local));
+        Assert.Equal(new ushort[] { 1, 2, 3 }, TagsRun(device));
+    }
+
+    [Fact]
+    public void ReplacedWritesCountInFlightUntilAnswered()
+    {
+        var device = new FakeHubDevice { Gate = new ManualResetEventSlim(false) };
+        using var router = new CommandRouter(0, device, Policy) { MaxInflightPerSession = 3 };
+        var answers = new System.Collections.Concurrent.ConcurrentQueue<LinkStatus>();
+        router.Submit(Get(), Local, _ => { });
+        for (ushort i = 0; i < 4; i++) router.Submit(Set(tag: i), Remote, r => answers.Enqueue(r.Response.Status));
+        device.Gate.Set();
+        Assert.True(SpinWait.SpinUntil(() => answers.Count == 4, 5000));
+        Assert.Single(answers, LinkStatus.RateLimited);
+        for (ushort i = 0; i < 3; i++) Assert.Equal(LinkStatus.Ok, Run(router, Set(tag: i), Remote).Response.Status);
+    }
+
     [Fact]
     public void ACommandForAReplacedBoardAnswersNoDevice()
     {
@@ -244,6 +312,7 @@ public class CommandRouterTests
         var queued = new TaskCompletionSource<RoutedResult>();
         router.Submit(Get(), Remote, r => first.TrySetResult(r));
         router.Submit(Set(), Remote, r => queued.TrySetResult(r));
+        SpinWait.SpinUntil(() => device.Executed.Count == 1, 5000);
         device.Generation = 2;   // a switch while the first runs
         device.Gate.Set();
         Assert.Equal(LinkStatus.NoDevice, first.Task.Result.Response.Status);
@@ -260,7 +329,7 @@ public class CommandRouterTests
         for (int i = 0; i < 4; i++)
         {
             var tcs = new TaskCompletionSource<RoutedResult>();
-            router.Submit(Set(), Local, r => tcs.TrySetResult(r));
+            router.Submit(Set(value: (ushort)i), Local, r => tcs.TrySetResult(r));
             results.Add(tcs.Task);
         }
         router.Shutdown();

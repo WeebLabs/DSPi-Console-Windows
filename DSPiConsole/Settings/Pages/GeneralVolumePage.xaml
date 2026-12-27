@@ -19,7 +19,7 @@
 
         <!-- From the device's own option table. -->
         <controls:SettingsCard x:Name="LatencyCard"
-                                Header="Latency"
+                                Header="Delay between input and output"
                                 Visibility="Collapsed">
             <ComboBox x:Name="LatencyCombo"
                       MinWidth="180"
@@ -29,8 +29,8 @@
 
         <StackPanel x:Name="PowerOnSection" Spacing="4" Visibility="Collapsed">
             <TextBlock Text="Power on" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="1,24,0,4"/>
-            <controls:SettingsCard Header="Preset"
-                                    Description="The preset the device starts with.">
+            <controls:SettingsCard Header="Preset loaded when the device starts"
+                                    Description="The last one used, or always the same one.">
                 <ComboBox x:Name="StartupModeCombo" MinWidth="180"
                           AutomationProperties.Name="Preset at power on"
                           SelectionChanged="OnStartupChanged">
@@ -38,14 +38,14 @@
                     <ComboBoxItem Content="Last used"/>
                 </ComboBox>
             </controls:SettingsCard>
-            <controls:SettingsCard x:Name="StartupPresetCard" Header="Startup preset">
+            <controls:SettingsCard x:Name="StartupPresetCard" Header="Preset to start with">
                 <ComboBox x:Name="StartupPresetCombo" MinWidth="180" MaxWidth="260"
                           AutomationProperties.Name="Startup preset"
                           SelectionChanged="OnStartupChanged"/>
             </controls:SettingsCard>
             <controls:SettingsCard x:Name="StartupVolumeModeCard"
-                                    Header="Master volume"
-                                    Description="The master volume the device starts with.">
+                                    Header="Master volume when the device starts"
+                                    Description="The last one used, or always the same one.">
                 <ComboBox x:Name="StartupVolumeModeCombo" MinWidth="180"
                           AutomationProperties.Name="Master volume at power on"
                           SelectionChanged="OnStartupVolumeModeChanged">
@@ -53,12 +53,12 @@
                     <ComboBoxItem Content="Last used"/>
                 </ComboBox>
             </controls:SettingsCard>
-            <controls:SettingsCard x:Name="StartupVolumeCard" Header="Startup volume"/>
+            <controls:SettingsCard x:Name="StartupVolumeCard" Header="Master volume to start with"/>
         </StackPanel>
 
         <StackPanel x:Name="SavingSection" Spacing="4" Visibility="Collapsed">
             <TextBlock Text="Saving" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="1,24,0,4"/>
-            <controls:SettingsCard Header="Save settings">
+            <controls:SettingsCard Header="When changed settings are saved">
                 <ComboBox x:Name="SavePolicyCombo" MinWidth="180"
                           AutomationProperties.Name="Save settings"
                           SelectionChanged="OnSavePolicyChanged">

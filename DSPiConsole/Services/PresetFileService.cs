@@ -764,12 +764,12 @@ public static class PresetFileService
             // Without the hardware IO step the input blocks stay as they are,
             // and the device refuses a source whose block is off.
             var source = (InputSource)g.InputSource;
-            if (vm.ActiveInputSource != source && vm.InputSourceSelectable(source))
+            if (vm.ActiveInputSource == source) { }
+            else if (await vm.CheckInputSourceSelectableAsync(source))
                 await vm.SetInputSourceAsync(source);
-            else if (vm.ActiveInputSource != source
-                     && Bluetooth.SourceSkip((int)source, false, vm.BluetoothInputSupported) is { } btReason)
-                report.Skipped.Add(btReason);   // Bluetooth has no block in the hardware IO step
-            else if (vm.ActiveInputSource != source)
+            else if (WirelessSources.SourceSkip((int)source, vm.InputSourceExists(source)) is { } reason)
+                report.Skipped.Add(reason);   // a wireless source has no block in the hardware IO step
+            else
                 report.Skipped.Add($"Input source {vm.InputSourceTitle((byte)source)} (its input is switched off on this device; "
                                    + "apply Hardware IO too, or turn it on in Settings)");
         }
@@ -963,7 +963,8 @@ public static class PresetFileService
 
         // The audio step skipped a source whose input block was off; the blocks
         // are as the file wants them now, so select it after all.
-        if (vm.InputSourceSupported && vm.ActiveInputSource != source && vm.InputSourceSelectable(source))
+        if (vm.InputSourceSupported && vm.ActiveInputSource != source
+            && await vm.CheckInputSourceSelectableAsync(source))
         {
             await vm.SetInputSourceAsync(source);
             report.Skipped.RemoveAll(s => s.StartsWith("Input source ", StringComparison.Ordinal));

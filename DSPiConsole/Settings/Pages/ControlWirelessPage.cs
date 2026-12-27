@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Threading.Tasks;
 using CommunityToolkit.WinUI.Controls;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Usb.Transport.Ble;
 using DSPiConsole.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -12,11 +13,11 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Settings › Connectivity › Wi-Fi: the device's Wi-Fi network, Wi-Fi control and the
-/// wireless reset, on radio builds (firmware 1.1.7). Port of the macOS
+/// Settings › Connectivity › Wi-Fi: the device's Wi-Fi network, Wi-Fi and Bluetooth control
+/// and the wireless reset, on radio builds (firmware 1.1.7). Port of the macOS
 /// Console's WirelessSettingsView (Mac 34ebb84..5b3fab0); shape and copy from
-/// Mac Documentation/wifi_device_ux_shape.md sections 2.1 and 3. Bluetooth is
-/// an input, on Settings › Connectivity › Bluetooth; the reset here clears it too. Every
+/// Mac Documentation/wifi_device_ux_shape.md sections 2.1 and 3. The Bluetooth
+/// input is on Settings › Connectivity › Bluetooth; the reset here clears it too. Every
 /// control acts at once over local USB, confirming the destructive ones.
 /// Refreshes in place.
 /// </summary>
@@ -42,6 +43,7 @@ internal sealed class WirelessPanel : UserControl
     private static readonly Brush Orange = new SolidColorBrush(OrangeColor);
     private static readonly Brush Red = new SolidColorBrush(RedColor);
     private static readonly Brush Green = new SolidColorBrush(GreenColor);
+    private static readonly FontFamily Numbers = new("Cascadia Code, Consolas");
 
     private readonly Border _banner;
     private readonly TextBlock _bannerText;
@@ -49,25 +51,30 @@ internal sealed class WirelessPanel : UserControl
     // Wi-Fi Network
     private readonly ProgressRing _networkRing = Ring();
     private readonly TextBlock _radioAbsent;
-    private readonly SettingsCard _networkCard, _addressCard, _joinCard;
+    private readonly SettingsCard _networkCard, _addressCard, _countryCard, _joinCard;
     private readonly ProgressRing _joiningRing = Ring(12);
     private readonly TextBlock _networkDetail;
-    private readonly TextBlock _ssidText = new() { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly Button _networkButton = new() { Content = "Choose..." };
-    private readonly TextBlock _addressText = new() { IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _ssidText = new() { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 220, TextWrapping = TextWrapping.Wrap };
+    private readonly Button _networkButton = new();
+    private readonly TextBlock _addressText = new() { IsTextSelectionEnabled = true, FontFamily = Numbers, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _countryText = new() { VerticalAlignment = VerticalAlignment.Center }, _countryDetail;
     private readonly ToggleSwitch _join = Switch();
     private readonly TextBlock _networkError;
     private readonly StackPanel _networkSection = new() { Spacing = 4 };
 
     // Wi-Fi Control
     private readonly ProgressRing _controlRing = Ring();
-    private readonly SettingsCard _controlCard, _openCard, _tokenCard, _portCard;
+    private readonly SettingsCard _controlCard, _bluetoothCard, _openCard, _tokenCard, _portCard;
     private readonly TextBlock _controlWarning;
-    private readonly Border _pill = new() { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _pillText = new() { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-    private readonly ToggleSwitch _control = Switch(), _open = Switch();
+    private readonly Border _pill = Pill(), _bluetoothPill = Pill();
+    private readonly ToggleSwitch _control = Switch(), _bluetooth = Switch(), _open = Switch();
+    // Why this PC can't use its Bluetooth, under the switch that asks for it.
+    private readonly StackPanel _pcBluetooth = new() { Spacing = 2, Margin = new Thickness(2, 0, 2, 0) };
+    private readonly TextBlock _pcBluetoothText;
+    private readonly HyperlinkButton _pcBluetoothSettings = new() { Content = "Open Windows Bluetooth settings", FontSize = 12, Padding = new Thickness(6, 2, 6, 3) };
+    private readonly TextBlock _controlHeader;
     private readonly TextBlock _openCaption, _tokenText, _portText;
-    private readonly Button _tokenButton = new() { Content = "Set Up" };
+    private readonly Button _tokenButton = new();
     private readonly TextBlock _controlError, _controlDone;
     private readonly StackPanel _controlSection = new() { Spacing = 4 };
 
@@ -79,14 +86,16 @@ internal sealed class WirelessPanel : UserControl
 
     private bool _syncing;
 
+    // Reads the device again while it saves or connects (Wireless.FollowUp).
+    private readonly DispatcherTimer _follow = new();
+    private int _followed;
+
     public WirelessPanel(MainViewModel vm)
     {
         _vm = vm;
 
         _bannerText = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-        var bannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        bannerRow.Children.Add(new FontIcon { Glyph = "", FontSize = 14, Foreground = _secondary, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) });
-        bannerRow.Children.Add(_bannerText);
+        var bannerRow = LeadRow(new FontIcon { Glyph = "", FontSize = 14, Foreground = _secondary, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }, _bannerText, 10);
         _banner = new Border
         {
             Child = bannerRow, Padding = new Thickness(14, 10, 14, 10), CornerRadius = new CornerRadius(4),
@@ -98,21 +107,25 @@ internal sealed class WirelessPanel : UserControl
         // ── Wi-Fi Network ──
         _radioAbsent = Caption(Wireless.RadioAbsentText);
         _networkDetail = Caption("");
-        var detail = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        detail.Children.Add(_joiningRing);
-        detail.Children.Add(_networkDetail);
+        var detail = LeadRow(_joiningRing, _networkDetail, 6);
         var networkControl = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         _ssidText.Foreground = _secondary;
         networkControl.Children.Add(_ssidText);
         networkControl.Children.Add(_networkButton);
         _networkCard = new SettingsCard
         {
-            Header = "Network", Description = detail, HeaderIcon = new FontIcon { Glyph = "" }, Content = networkControl,
+            Header = "Wi-Fi network the device uses", Description = detail, HeaderIcon = new FontIcon { Glyph = "" }, Content = networkControl,
         };
         _addressText.Foreground = _secondary;
         _addressCard = new SettingsCard
         {
-            Header = "Address", HeaderIcon = new FontIcon { Glyph = "" }, Content = _addressText,
+            Header = "The device's IP address on this network", HeaderIcon = new FontIcon { Glyph = "" }, Content = _addressText,
+        };
+        _countryDetail = Caption("");
+        _countryText.Foreground = _secondary;
+        _countryCard = new SettingsCard
+        {
+            Header = "Country that sets the Wi-Fi channels", Description = _countryDetail, HeaderIcon = new FontIcon { Glyph = "\uE774" }, Content = _countryText,
         };
         _joinCard = new SettingsCard
         {
@@ -122,6 +135,7 @@ internal sealed class WirelessPanel : UserControl
         _networkError = ErrorLine();
         _networkSection.Children.Add(_networkCard);
         _networkSection.Children.Add(_addressCard);
+        _networkSection.Children.Add(_countryCard);
         _networkSection.Children.Add(_joinCard);
         _networkSection.Children.Add(_networkError);
 
@@ -130,7 +144,6 @@ internal sealed class WirelessPanel : UserControl
         var controlText = new StackPanel { Spacing = 2 };
         controlText.Children.Add(Caption(Wireless.ControlDetail));
         controlText.Children.Add(_controlWarning);
-        _pill.Child = _pillText;
         var controlContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         controlContent.Children.Add(_pill);
         controlContent.Children.Add(_control);
@@ -138,17 +151,29 @@ internal sealed class WirelessPanel : UserControl
         {
             Header = Wireless.ControlTitle, Description = controlText, HeaderIcon = new FontIcon { Glyph = "" }, Content = controlContent,
         };
-        _openCaption = Caption(Wireless.OpenModeCaption);
+        var bluetoothContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        bluetoothContent.Children.Add(_bluetoothPill);
+        bluetoothContent.Children.Add(_bluetooth);
+        _bluetoothCard = new SettingsCard
+        {
+            Header = Wireless.BluetoothControlTitle, Description = Caption(Wireless.BluetoothControlDetail),
+            HeaderIcon = new FontIcon { Glyph = "\uE702" }, Content = bluetoothContent,
+        };
+        _pcBluetoothText = Caption("");
+        _pcBluetoothText.VerticalAlignment = VerticalAlignment.Center;
+        _pcBluetooth.Children.Add(_pcBluetoothText);
+        _pcBluetooth.Children.Add(_pcBluetoothSettings);
+        _openCaption = Caption("");
         _openCard = new SettingsCard
         {
-            Header = Wireless.OpenModeTitle, Description = _openCaption, HeaderIcon = new FontIcon { Glyph = "" }, Content = _open,
+            Description = _openCaption, HeaderIcon = new FontIcon { Glyph = "" }, Content = _open,
         };
         _tokenText = Caption("");
         _tokenCard = new SettingsCard
         {
             Header = Wireless.TokenTitle, Description = _tokenText, HeaderIcon = new FontIcon { Glyph = "" }, Content = _tokenButton,
         };
-        _portText = new TextBlock { Foreground = _secondary, VerticalAlignment = VerticalAlignment.Center };
+        _portText = new TextBlock { FontFamily = Numbers, Foreground = _secondary, VerticalAlignment = VerticalAlignment.Center };
         _portCard = new SettingsCard
         {
             Header = Wireless.PortTitle, Description = Wireless.PortDetail, HeaderIcon = new FontIcon { Glyph = "" }, Content = _portText,
@@ -156,6 +181,8 @@ internal sealed class WirelessPanel : UserControl
         _controlError = ErrorLine();
         _controlDone = DoneLine();
         _controlSection.Children.Add(_controlCard);
+        _controlSection.Children.Add(_bluetoothCard);
+        _controlSection.Children.Add(_pcBluetooth);
         _controlSection.Children.Add(_openCard);
         _controlSection.Children.Add(_tokenCard);
         _controlSection.Children.Add(_portCard);
@@ -176,10 +203,10 @@ internal sealed class WirelessPanel : UserControl
 
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(_banner);
-        root.Children.Add(SectionHeader(Wireless.NetworkSection, "", _networkRing));
+        root.Children.Add(SectionHeader(Wireless.NetworkSection, "", _networkRing, out _));
         root.Children.Add(_radioAbsent);
         root.Children.Add(_networkSection);
-        root.Children.Add(SectionHeader(Wireless.ControlSection, "", _controlRing, top: 12));
+        root.Children.Add(SectionHeader("", "", _controlRing, out _controlHeader, top: 12));
         root.Children.Add(_controlSection);
         root.Children.Add(_resetCard);
         root.Children.Add(_resetError);
@@ -190,6 +217,9 @@ internal sealed class WirelessPanel : UserControl
         _networkButton.Click += async (_, _) => await ShowJoinDialogAsync();
         _join.Toggled += (_, _) => { if (!_syncing) _ = _vm.SetWifiJoinEnabledAsync(_join.IsOn); };
         _control.Toggled += async (_, _) => { if (!_syncing) await ControlToggledAsync(_control.IsOn); };
+        _bluetooth.Toggled += async (_, _) => { if (!_syncing) await BluetoothToggledAsync(_bluetooth.IsOn); };
+        _pcBluetoothSettings.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri(
+            _vm.PcBluetooth == BleAvailability.Denied ? "ms-settings:privacy-radios" : "ms-settings:bluetooth"));
         _open.Toggled += async (_, _) => { if (!_syncing) await OpenToggledAsync(_open.IsOn); };
         _tokenButton.Click += async (_, _) => await TokenClickedAsync();
         _reset.Click += async (_, _) => await ConfirmResetAsync();
@@ -198,9 +228,35 @@ internal sealed class WirelessPanel : UserControl
         {
             _vm.PropertyChanged += OnVmChanged;
             Render();
+            _vm.RefreshPcBluetooth();
             _ = Task.Run(() => _vm.FetchWireless());
         };
-        Unloaded += (_, _) => _vm.PropertyChanged -= OnVmChanged;
+        Unloaded += (_, _) =>
+        {
+            _vm.PropertyChanged -= OnVmChanged;
+            _follow.Stop();
+        };
+        _follow.Tick += (_, _) =>
+        {
+            _follow.Stop();
+            _followed++;
+            _ = Task.Run(() => _vm.FetchWireless());
+        };
+    }
+
+    /// <summary>Books the next read while there is something to wait for. Each
+    /// read renders, which books the one after it.</summary>
+    private void Follow(RadioSnapshot? snap)
+    {
+        if (snap == null || _vm.WirelessBusy || Wireless.FollowUp(snap) is not { } next)
+        {
+            _follow.Stop();
+            _followed = 0;
+            return;
+        }
+        if (_follow.IsEnabled || _followed >= next.Times || !IsLoaded) return;
+        _follow.Interval = next.Every;
+        _follow.Start();
     }
 
     private void OnVmChanged(object? sender, PropertyChangedEventArgs e)
@@ -220,42 +276,56 @@ internal sealed class WirelessPanel : UserControl
 
     private async Task ControlToggledAsync(bool on)
     {
-        if (!on) { await _vm.DisableWifiControlAsync(); return; }
-        if (_vm.WirelessSnapshot?.TokenState == WifiTokenState.SetByAnotherComputer)
-        {
-            // Replacing another computer's token locks it out: ask first.
-            if (await ConfirmAsync(Wireless.RegenerateTitle, Wireless.RegenerateMessage, Wireless.RegenerateAction))
-                await _vm.EnableWifiControlAsync(allowReplace: true);
-            else
-            {
-                _vm.DeclineWifiTokenReplace();
-                Render();
-            }
-            return;
-        }
-        await _vm.EnableWifiControlAsync();
+        if (!on) await _vm.DisableWifiControlAsync();
+        else if (_vm.WirelessSnapshot?.TokenState != WifiTokenState.SetByAnotherComputer) await _vm.EnableWifiControlAsync();
+        else if (await ConfirmReplaceTokenAsync()) await _vm.EnableWifiControlAsync(allowReplace: true);
+    }
+
+    private async Task BluetoothToggledAsync(bool on)
+    {
+        if (!on) await _vm.DisableBluetoothControlAsync();
+        // Open mode needs no token, so another computer's can stay.
+        else if (_vm.WirelessSnapshot is not { TokenState: WifiTokenState.SetByAnotherComputer, OpenMode: false }) await _vm.EnableBluetoothControlAsync();
+        else if (await ConfirmReplaceTokenAsync()) await _vm.EnableBluetoothControlAsync(allowReplace: true);
+    }
+
+    /// <summary>Replacing another computer's token locks it out: ask first.</summary>
+    private async Task<bool> ConfirmReplaceTokenAsync()
+    {
+        if (await ConfirmAsync(Wireless.RegenerateTitle, Wireless.RegenerateMessage, Wireless.RegenerateAction)) return true;
+        _vm.DeclineWifiTokenReplace();
+        Render();
+        return false;
     }
 
     private async Task OpenToggledAsync(bool on)
     {
         // Turning it on asks first; turning it off does not.
         if (!on) { await _vm.SetWifiOpenModeAsync(false); return; }
-        if (await ConfirmAsync(Wireless.OpenModeAlertTitle, Wireless.OpenModeAlertMessage, Wireless.OpenModeAlertAction))
+        var copy = OpenModeText(_vm.WirelessSnapshot);
+        if (await ConfirmAsync(copy.AlertTitle, copy.AlertMessage, Wireless.OpenModeAlertAction))
             await _vm.SetWifiOpenModeAsync(true);
         else Render();
     }
 
+    private static Wireless.OpenModeCopy OpenModeText(RadioSnapshot? snap) =>
+        Wireless.OpenModeText(snap?.ControlEnabled == true, snap?.BluetoothControlEnabled == true);
+
     private async Task TokenClickedAsync()
     {
         if (_vm.WirelessSnapshot is not { } snap) return;
-        if (snap.TokenState == WifiTokenState.NotSet) { await _vm.EnableWifiControlAsync(); return; }
-        if (await ConfirmAsync(Wireless.RegenerateTitle, Wireless.RegenerateMessage, Wireless.RegenerateAction))
+        // With no token set there is nothing to replace, so no question.
+        if (snap.TokenState == WifiTokenState.NotSet
+            || await ConfirmAsync(Wireless.RegenerateTitle, Wireless.RegenerateMessage, Wireless.RegenerateAction))
             await _vm.RegenerateWifiTokenAsync();
     }
 
+    /// <summary>Reaching the device over Bluetooth proves it, without a read.</summary>
+    private bool HasBluetoothControl => _vm.WirelessSnapshot?.BluetoothControlSupported == true || _vm.IsOverBluetooth;
+
     private async Task ConfirmResetAsync()
     {
-        if (await ConfirmAsync(Wireless.ResetAlertTitle, Wireless.ResetAlertMessage, Wireless.ResetAlertAction))
+        if (await ConfirmAsync(Wireless.ResetAlertTitle, Wireless.ResetAlertMessage(HasBluetoothControl), Wireless.ResetAlertAction))
             await _vm.ResetWirelessSettingsAsync();
     }
 
@@ -297,7 +367,9 @@ internal sealed class WirelessPanel : UserControl
         var reason = _vm.WirelessReadOnlyReason;
         bool readOnly = reason != null;
         bool locked = _vm.WirelessLocked;
-        bool reachedOverWifi = snap == null && _vm.WirelessReachedOverWifi;
+        // Nothing read yet, but the link itself proves control over it is on.
+        bool reachedOverBluetooth = snap == null && _vm.IsOverBluetooth;
+        bool reachedOverWifi = snap == null && _vm.WirelessReachedOverWifi && !reachedOverBluetooth;
         var action = _vm.WirelessAction;
         bool absent = _vm.WirelessRadioAbsent;
 
@@ -308,10 +380,13 @@ internal sealed class WirelessPanel : UserControl
         _networkSection.Visibility = _controlSection.Visibility = _resetCard.Visibility = Show(!absent);
         _networkRing.Visibility = Show(action is MainViewModel.WirelessActivity.Joining or MainViewModel.WirelessActivity.ForgettingNetwork
                                            or MainViewModel.WirelessActivity.ChangingJoinSwitch
-                                       || (snap == null && !absent && _vm.WirelessSupported && !reachedOverWifi));
+                                       || (snap == null && !absent && _vm.WirelessSupported && !reachedOverWifi && !reachedOverBluetooth));
         _controlRing.Visibility = Show(action is MainViewModel.WirelessActivity.EnablingControl
                                            or MainViewModel.WirelessActivity.DisablingControl
+                                           or MainViewModel.WirelessActivity.EnablingBluetooth
+                                           or MainViewModel.WirelessActivity.DisablingBluetooth
                                            or MainViewModel.WirelessActivity.ChangingOpenMode);
+        _controlHeader.Text = Wireless.ControlSection(HasBluetoothControl);
 
         // Network
         var ssidForLines = _vm.WirelessJoinSsid ?? snap?.Ssid;
@@ -328,13 +403,19 @@ internal sealed class WirelessPanel : UserControl
             _networkDetail.Text = text;
             _networkDetail.Foreground = Tint(tint);
         }
-        else { _networkDetail.Text = Wireless.NotSet; _networkDetail.Foreground = _secondary; }
+        else { _networkDetail.Text = reachedOverBluetooth ? "" : Wireless.NoNetwork; _networkDetail.Foreground = _secondary; }
         _ssidText.Text = snap?.Ssid ?? "";
         _ssidText.Visibility = Show(snap?.Ssid != null);
         _networkButton.Content = Wireless.NetworkButton(snap?.Ssid, reachedOverWifi);
         _networkButton.IsEnabled = !locked;
-        _addressText.Text = snap?.IpAddress ?? "";
-        _addressCard.Visibility = Show(snap?.IpAddress != null);
+        var address = snap?.IpAddress ?? (_vm.WirelessReachedOverWifi ? _vm.WifiLinkHost : null);
+        _addressText.Text = address ?? "";
+        _addressCard.Visibility = Show(address != null);
+        var country = snap?.Country;
+        _countryCard.Visibility = Show(country != null);
+        _countryText.Text = country?.Text ?? "";
+        _countryDetail.Text = country?.Refused == true ? Wireless.CountryRefusedNote : Wireless.CountryCaption;
+        _countryDetail.Foreground = country?.Refused == true ? Orange : _secondary;
         _join.IsOn = snap?.WifiEnabled ?? reachedOverWifi;
         _joinCard.IsEnabled = !locked && snap != null;
         RenderFailure(_networkError, WirelessArea.Network, ssidForLines);
@@ -342,29 +423,41 @@ internal sealed class WirelessPanel : UserControl
         // Control
         bool enabled = snap?.ControlEnabled ?? reachedOverWifi;
         bool live = snap?.ControlLive ?? reachedOverWifi;
-        var (word, pillTint) = Wireless.Pill(live, enabled);
-        _pillText.Text = word;
-        var pillColor = pillTint switch
-        {
-            WirelessTint.Green => GreenColor,
-            WirelessTint.Orange => OrangeColor,
-            _ => _secondary is SolidColorBrush s ? s.Color : Color.FromArgb(255, 160, 160, 160),
-        };
-        _pillText.Foreground = new SolidColorBrush(pillColor);
-        _pill.Background = new SolidColorBrush(Color.FromArgb(38, pillColor.R, pillColor.G, pillColor.B));
+        RenderPill(_pill, live, enabled);
         var warning = Wireless.ControlWarning(enabled, live, snap?.WifiState ?? WifiJoinState.Off);
         _controlWarning.Visibility = Show(warning != null && snap != null);
         _control.IsOn = enabled;
         _controlCard.IsEnabled = !locked && snap != null;
 
-        _openCard.Visibility = Show(enabled && snap != null);
+        bool bluetooth = snap?.BluetoothControlEnabled ?? reachedOverBluetooth;
+        _bluetoothCard.Visibility = Show(HasBluetoothControl);
+        RenderPill(_bluetoothPill, snap?.BluetoothControlLive ?? reachedOverBluetooth, bluetooth);
+        _bluetooth.IsOn = bluetooth;
+        _bluetoothCard.IsEnabled = !locked && snap != null;
+        var pc = bluetooth ? _vm.PcBluetooth : BleAvailability.Unknown;
+        _pcBluetooth.Visibility = Show(pc is BleAvailability.Off or BleAvailability.Denied or BleAvailability.None);
+        _pcBluetoothText.Text = pc switch
+        {
+            BleAvailability.Off => Wireless.PcBluetoothOff,
+            BleAvailability.Denied => Wireless.PcBluetoothDenied,
+            _ => Wireless.PcBluetoothNone,
+        };
+        _pcBluetoothText.Foreground = pc == BleAvailability.None ? _secondary : Orange;
+        _pcBluetoothSettings.Visibility = Show(pc != BleAvailability.None);
+
+        // One token and one open mode serve both control links.
+        bool anyControl = enabled || bluetooth;
+        var openCopy = OpenModeText(snap);
+        _openCard.Header = openCopy.Title;
+        _openCaption.Text = openCopy.Caption;
+        _openCard.Visibility = Show(anyControl && snap != null);
         _open.IsOn = snap?.OpenMode == true;
         _openCaption.Foreground = snap?.OpenMode == true ? Orange : _secondary;
         _openCard.IsEnabled = !locked;
 
-        var tokenState = snap?.TokenState ?? (reachedOverWifi ? WifiTokenState.SetOnThisPc : WifiTokenState.NotSet);
+        var tokenState = snap?.TokenState ?? (reachedOverWifi || reachedOverBluetooth ? WifiTokenState.SetOnThisPc : WifiTokenState.NotSet);
         var (tokenText, tokenTint) = Wireless.TokenText(tokenState, snap?.OpenMode == true);
-        _tokenCard.Visibility = Show(enabled);
+        _tokenCard.Visibility = Show(anyControl);
         _tokenText.Text = tokenText;
         _tokenText.Foreground = Tint(tokenTint);
         _tokenButton.Content = Wireless.TokenButton(tokenState);
@@ -382,10 +475,26 @@ internal sealed class WirelessPanel : UserControl
         RenderFailure(_resetError, WirelessArea.Reset, ssidForLines);
         RenderDone(_resetDone, WirelessArea.Reset);
 
-        // Over a hub or Wi-Fi every control is off, with the reason on hover.
-        foreach (var card in new[] { _networkCard, _joinCard, _controlCard, _openCard, _tokenCard, _resetCard })
+        // Over a hub, Wi-Fi or Bluetooth every control is off, with the reason on hover.
+        foreach (var card in new[] { _networkCard, _joinCard, _controlCard, _bluetoothCard, _openCard, _tokenCard, _resetCard })
             ToolTipService.SetToolTip(card, readOnly ? Wireless.WiredOnlyHelp : null);
         _syncing = false;
+        Follow(snap);
+    }
+
+    private void RenderPill(Border pill, bool live, bool enabled)
+    {
+        var (word, tint) = Wireless.Pill(live, enabled);
+        var color = tint switch
+        {
+            WirelessTint.Green => GreenColor,
+            WirelessTint.Orange => OrangeColor,
+            _ => _secondary is SolidColorBrush s ? s.Color : Color.FromArgb(255, 160, 160, 160),
+        };
+        var text = (TextBlock)pill.Child;
+        text.Text = word;
+        text.Foreground = new SolidColorBrush(color);
+        pill.Background = new SolidColorBrush(Color.FromArgb(38, color.R, color.G, color.B));
     }
 
     private void RenderFailure(TextBlock line, WirelessArea area, string? ssid)
@@ -423,6 +532,12 @@ internal sealed class WirelessPanel : UserControl
 
     private static Visibility Show(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
 
+    private static Border Pill() => new()
+    {
+        CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+    };
+
     private static ToggleSwitch Switch() => new() { OnContent = "On", OffContent = "Off" };
 
     private static ProgressRing Ring(double size = 16) => new()
@@ -430,16 +545,30 @@ internal sealed class WirelessPanel : UserControl
         Width = size, Height = size, IsActive = true, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
     };
 
-    private FrameworkElement SectionHeader(string title, string glyph, ProgressRing ring, double top = 0)
+    private FrameworkElement SectionHeader(string title, string glyph, ProgressRing ring, out TextBlock text, double top = 0)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(1, top, 0, 4) };
         row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
-        row.Children.Add(new TextBlock
+        text = new TextBlock
         {
             Text = title, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        };
+        row.Children.Add(text);
         row.Children.Add(ring);
+        return row;
+    }
+
+    /// <summary>A symbol before text that wraps, which a horizontal StackPanel would clip.</summary>
+    internal static Grid LeadRow(FrameworkElement lead, FrameworkElement text, double spacing)
+    {
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        lead.Margin = new Thickness(lead.Margin.Left, lead.Margin.Top, spacing, lead.Margin.Bottom);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(lead);
+        row.Children.Add(text);
         return row;
     }
 
@@ -463,7 +592,7 @@ internal sealed class WirelessPanel : UserControl
 }
 
 /// <summary>
-/// Join a Wi-Fi Network. The password lives only in the PasswordBox: passed
+/// The network dialog. The password lives only in the PasswordBox: passed
 /// straight to the device, never stored or prefilled, and cleared when the
 /// dialog closes whatever the outcome. Stays open while joining, with the
 /// progress line, and closes once the device has joined.
@@ -474,7 +603,7 @@ internal sealed class WirelessJoinDialog : ContentDialog
     private readonly TextBox _name = new() { Header = "Network name", PlaceholderText = "ExampleNet" };
     private readonly PasswordBox _password = new() { Header = "Password" };
     private readonly CheckBox _reveal = new() { Content = "Show password" };
-    private readonly ComboBox _security = new() { Header = "Security", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _security = new() { Header = "Wi-Fi security type", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ProgressRing _ring = new() { Width = 14, Height = 14, IsActive = true, Visibility = Visibility.Collapsed };
     private readonly TextBlock _status = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private bool _started;
@@ -492,10 +621,9 @@ internal sealed class WirelessJoinDialog : ContentDialog
         _security.SelectedIndex = 0;
         _name.Text = initialSsid;
 
-        var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, MinHeight = 18 };
-        statusRow.Children.Add(_ring);
-        statusRow.Children.Add(_status);
-        var form = new StackPanel { Spacing = 10, MinWidth = 360 };
+        var statusRow = WirelessPanel.LeadRow(_ring, _status, 6);
+        statusRow.MinHeight = 18;
+        var form = new StackPanel { Spacing = 10, Width = 360 };
         form.Children.Add(_name);
         form.Children.Add(_password);
         form.Children.Add(_reveal);

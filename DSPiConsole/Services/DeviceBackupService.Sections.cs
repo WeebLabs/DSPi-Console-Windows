@@ -459,11 +459,11 @@ public static partial class DeviceBackupService
             DeviceBackupWirelessWriteKind.Source => ($"{WirelessSources.Name(write.Source)} input settings", VC.RADIO.WL_SOURCES,
                 () => device.SetWirelessSource(write.Source, write.Settings),
                 () => device.GetWirelessSources()?.Built(write.Source)?.Stored == write.Settings),
-            DeviceBackupWirelessWriteKind.WifiEnabled => ($"Wi-Fi \"Join This Network\" {(write.On ? "on" : "off")}",
+            DeviceBackupWirelessWriteKind.WifiEnabled => (DeviceBackupWirelessPlan.JoinSwitch(write.On),
                 VC.RADIO.WIFI_ENABLE,
                 () => device.SetWifiJoinEnabled(write.On),
                 () => device.GetWifiJoinEnabled() == write.On),
-            _ => ("Wi-Fi control settings", VC.RADIO.CTRL_CONFIG,
+            _ => (DeviceBackupWirelessPlan.ControlSettings, VC.RADIO.CTRL_CONFIG,
                 () => device.SetWifiControlConfig(write.ControlBits, write.Port),
                 () => device.GetWifiControlConfig() is { } c && c.Bits == write.ControlBits && c.StoredPort == write.Port),
         };
@@ -478,7 +478,7 @@ public static partial class DeviceBackupService
         if (status != LinkStatus.Ok)
         {
             return (status, write.Kind == DeviceBackupWirelessWriteKind.Source && status == LinkStatus.VcState
-                ? $"{step.What} (an input can't be switched off while it is the input source)"
+                ? $"{step.What} (an input can't be switched off while it is the selected input)"
                 : $"{step.What} (the device refused it: {new VendorRefusal(step.Command, 0, status).Reason})");
         }
 

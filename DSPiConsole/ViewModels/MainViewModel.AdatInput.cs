@@ -28,11 +28,6 @@ public partial class MainViewModel
     public byte AdatInputClockMode => _adatInputClockMode;
     public AdatInputStatus? AdatInputStatus => _adatInputStatus;
 
-    /// <summary>ADAT is offerable as an input source only once it's enabled with a
-    /// valid RX pin (matching the firmware / macOS gating).</summary>
-    public bool AdatInputSelectable =>
-        _adatInputSupported && _adatInputEnabled && _adatInputPin != AdatInputPinUnset;
-
     /// <summary>Seed ADAT-input state from a bulk fetch (no device write). Supported
     /// when the board has the ADAT input (RP2350 only).</summary>
     internal void SeedAdatInputFromBulk(BulkParams bp)
@@ -48,7 +43,6 @@ public partial class MainViewModel
             OnPropertyChanged(nameof(AdatInputEnabled));
             OnPropertyChanged(nameof(AdatInputPin));
             OnPropertyChanged(nameof(AdatInputClockMode));
-            OnPropertyChanged(nameof(AdatInputSelectable));
         });
     }
 
@@ -64,7 +58,6 @@ public partial class MainViewModel
             {
                 _adatInputSupported = false;
                 OnPropertyChanged(nameof(AdatInputSupported));
-                OnPropertyChanged(nameof(AdatInputSelectable));
             });
             return;
         }
@@ -85,7 +78,6 @@ public partial class MainViewModel
             OnPropertyChanged(nameof(AdatInputPin));
             OnPropertyChanged(nameof(AdatInputClockMode));
             OnPropertyChanged(nameof(AdatInputStatus));
-            OnPropertyChanged(nameof(AdatInputSelectable));
         });
     }
 
@@ -110,7 +102,6 @@ public partial class MainViewModel
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(AdatInputEnabled));
-                OnPropertyChanged(nameof(AdatInputSelectable));
             });
         }
         return status;
@@ -127,7 +118,6 @@ public partial class MainViewModel
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(AdatInputPin));
-                OnPropertyChanged(nameof(AdatInputSelectable));
             });
         }
         return status;

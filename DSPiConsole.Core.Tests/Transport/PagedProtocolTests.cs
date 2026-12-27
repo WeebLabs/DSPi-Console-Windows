@@ -255,7 +255,7 @@ public class PagedProtocolTests
         fake.Answer = (get, _, _, _) => (get ? LinkStatus.Ok : LinkStatus.VcState, new byte[4]);
         Assert.NotEqual(PinConfigResult.Success, device.SetMckPin(15));
         Assert.Contains(VC.CLOCK.MCK_PIN.Id, fake.Waited);
-        Assert.NotEqual(LinkStatus.Ok, device.SetInputSourceStatus(InputSource.Spdif));
+        Assert.NotEqual(LinkStatus.Ok, device.SetInputSource(InputSource.Spdif));
         Assert.Contains(VC.INPUT.SOURCE.Id, fake.Waited);
     }
 

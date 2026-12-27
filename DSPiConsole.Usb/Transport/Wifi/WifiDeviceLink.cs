@@ -29,8 +29,9 @@ public sealed record WifiIdentifyResult(WifiIdentity? Identity, WifiIdentifyErro
     VendorProtocolInfo? Protocol = null);
 
 /// <summary>
-/// One device over its UDP control port: vendor requests become datagrams,
-/// STORE.ALL_PARAMS moves in 512-byte ALL_PARAMS_CHUNK pieces, wired-only
+/// One device over its control port: vendor requests become datagrams,
+/// STORE.ALL_PARAMS moves in ALL_PARAMS_CHUNK pieces (512 bytes, or 256 over
+/// Bluetooth), wired-only
 /// commands are refused locally with VC_ERR_BLOCKED, display polls are
 /// answered from telemetry pushes or sent once on the disposable lane, and a
 /// keepalive keeps this PC the device's controller. Port of the macOS
@@ -54,13 +55,21 @@ public sealed class WifiDeviceLink : IDisposable
     private IDisposable? _keepalive;
     private WifiIdentity? _identity;
     private (ulong Generation, VendorCommandSet Set)? _commands;
+    /// <summary>The last answer of each display poll (see <see cref="UdpControlTuning.PollFloor"/>).</summary>
+    private readonly Dictionary<(VendorCommand, ushort, ushort), (TimeSpan At, byte[] Data)> _recentPolls = new();
 
     public WifiDeviceLink(string serial, string host, ushort port, byte[]? token, WifiClientIdentity? identity = null,
         UdpControlTuning? tuning = null, WifiSocketFactory? socketFactory = null, IWifiClock? clock = null)
+        : this(serial, new UdpControlLink(host, port, token, identity, tuning, socketFactory, clock), clock)
+    {
+    }
+
+    /// <param name="engine">On the same clock.</param>
+    public WifiDeviceLink(string serial, UdpControlLink engine, IWifiClock? clock = null)
     {
         Serial = serial;
         _clock = clock ?? SystemWifiClock.Instance;
-        Engine = new UdpControlLink(host, port, token, identity, tuning, socketFactory, _clock);
+        Engine = engine;
         Telemetry = new WifiTelemetry(Engine, () => Generation, _clock);
         Engine.OnNotification = packet =>
         {
@@ -112,19 +121,20 @@ public sealed class WifiDeviceLink : IDisposable
     public void Start()
     {
         lock (_lock) { _stopped = false; _started = true; }
-        EnsureEngine();
+        EnsureEngine(again: true);
         UpdateKeepalive();
     }
 
     public void Stop() => Release();
 
-    /// <summary>Stops all traffic, saying BYE first when this PC holds control.</summary>
-    public void Release()
+    /// <summary>Stops all traffic, saying BYE first when this PC holds control.
+    /// The task ends once the BYE has left.</summary>
+    public Task Release()
     {
         lock (_lock) { _stopped = true; _started = false; _keepaliveOutstanding = false; }
         UpdateKeepalive();
         Telemetry.Reset();
-        Engine.Stop();
+        return Engine.Stop();
     }
 
     /// <summary>The next connect takes control from whoever holds it.</summary>
@@ -148,11 +158,11 @@ public sealed class WifiDeviceLink : IDisposable
     }
 
     /// <summary>Opens the engine unless stopped; each fresh start is a new generation.</summary>
-    private bool EnsureEngine()
+    private bool EnsureEngine(bool again = false)
     {
         lock (_lock) if (_stopped) return false;
-        if (Engine.Start())
-            lock (_lock) { _generation++; _commands = null; }
+        if (Engine.Start(again))
+            lock (_lock) { _generation++; _commands = null; _recentPolls.Clear(); }
         return true;
     }
 
@@ -184,6 +194,10 @@ public sealed class WifiDeviceLink : IDisposable
     {
         if (WantsNotifications)
         {
+            // Any answered request keeps the hold, and over Bluetooth each one
+            // takes a turn on the air: skip it if the next tick is soon enough.
+            if (Tuning.OverBluetooth && Engine.TimeSinceLastReply is { } since
+                && since + Tuning.HelloInterval < Tuning.ReclaimAfter) return;
             SendHello();
             return;
         }
@@ -225,8 +239,16 @@ public sealed class WifiDeviceLink : IDisposable
         lock (_lock) stopped = _stopped;
         if (!stopped && Telemetry.Serve(command, request.WValue, request.WLength) is { } pushed)
             return new LinkCmdResponse(request.Tag, LinkStatus.Ok, pushed);
-        return Answer(request, RoundTrip(WifiPacketType.Get, request.BRequest, request.WValue, request.WIndex,
+        var key = (command, request.WValue, request.WLength);
+        if (Tuning.PollFloor > TimeSpan.Zero)
+            lock (_lock)
+                if (!stopped && _recentPolls.TryGetValue(key, out var recent) && _clock.Now - recent.At < Tuning.PollFloor)
+                    return new LinkCmdResponse(request.Tag, LinkStatus.Ok, recent.Data);
+        var answer = Answer(request, RoundTrip(WifiPacketType.Get, request.BRequest, request.WValue, request.WIndex,
             request.WLength, null, UdpDelivery.Disposable));
+        if (Tuning.PollFloor > TimeSpan.Zero && answer.Status == LinkStatus.Ok)
+            lock (_lock) _recentPolls[key] = (_clock.Now, answer.Payload);
+        return answer;
     }
 
     /// <summary>One vendor request, blocking. A SET answers an empty payload on
@@ -245,14 +267,14 @@ public sealed class WifiDeviceLink : IDisposable
                 ? (BulkSet(baseOffset, request.Payload), Array.Empty<byte>())
                 : whole
                     ? ReadAllParamsCore(request.WLength == 0 ? BulkRead.SingleShotLength : request.WLength)
-                    : BulkGet(baseOffset, request.WLength == 0 ? WifiTuning.ChunkSize : request.WLength, restartable: false);
+                    : BulkGet(baseOffset, request.WLength == 0 ? Tuning.ChunkSize : request.WLength, restartable: false);
             return new LinkCmdResponse(request.Tag, status, status == LinkStatus.Ok ? data : Array.Empty<byte>());
         }
         return Answer(request, RoundTrip(isSet ? WifiPacketType.Set : WifiPacketType.Get, request.BRequest, request.WValue,
             request.WIndex, request.WLength, isSet ? request.Payload : null));
     }
 
-    /// <summary>The whole WireBulkParams blob in 512-byte chunks, sized by its
+    /// <summary>The whole WireBulkParams blob in chunks, sized by its
     /// own header; null on failure.</summary>
     public byte[]? ReadAllParams()
     {
@@ -260,7 +282,7 @@ public sealed class WifiDeviceLink : IDisposable
         return status == LinkStatus.Ok && BulkRead.IsComplete(data) ? data : null;
     }
 
-    /// <summary>The whole blob written in 512-byte ALL_PARAMS_CHUNK SETs from offset 0.</summary>
+    /// <summary>The whole blob written in ALL_PARAMS_CHUNK SETs from offset 0.</summary>
     public LinkStatus WriteAllParams(byte[] blob) => blob.Length == 0 ? LinkStatus.Error : BulkSet(0, blob);
 
     private static LinkCmdResponse Answer(LinkCmdRequest request, UdpControlResult r)
@@ -329,10 +351,10 @@ public sealed class WifiDeviceLink : IDisposable
         int total = length;
         while (output.Count < total)
         {
-            int want = Math.Min(WifiTuning.ChunkSize, total - output.Count);
+            int want = Math.Min(Tuning.ChunkSize, total - output.Count);
             var r = Chunk(WifiPacketType.Get, baseOffset + output.Count, want, null);
             if (r.Reply is not { } reply) return (r.Failure, Array.Empty<byte>(), false);
-            if (reply.Status == (byte)LinkStatus.VcState && reply.Sends > 1) return (LinkStatus.VcState, Array.Empty<byte>(), true);
+            if (SessionLapsed(reply)) return (LinkStatus.VcState, Array.Empty<byte>(), true);
             if (reply.Status != 0) return (WifiWire.LinkStatusOf(reply.Status), Array.Empty<byte>(), false);
             output.AddRange(reply.Payload.Take(want));
             if (sizedByHeader && output.Count >= 16 && total == length)
@@ -349,13 +371,26 @@ public sealed class WifiDeviceLink : IDisposable
         return (LinkStatus.Ok, data, false);
     }
 
+    /// <summary>The device ends a chunk session after 500 ms without a request
+    /// for it. Over Bluetooth a resend, or another caller's turn, can take that
+    /// long by itself.</summary>
+    private bool SessionLapsed(UdpControlReply reply) =>
+        reply.Status == (byte)LinkStatus.VcState && (reply.Sends > 1 || Tuning.OverBluetooth);
+
     private LinkStatus BulkSet(int baseOffset, byte[] data)
     {
-        for (int offset = 0; offset < data.Length; offset += WifiTuning.ChunkSize)
+        // Nothing is applied before the last chunk, so a write can start over.
+        int restarts = Tuning.OverBluetooth && baseOffset == 0 ? 2 : 0;
+        for (int offset = 0; offset < data.Length; offset += Tuning.ChunkSize)
         {
-            int n = Math.Min(WifiTuning.ChunkSize, data.Length - offset);
+            int n = Math.Min(Tuning.ChunkSize, data.Length - offset);
             var r = Chunk(WifiPacketType.Set, baseOffset + offset, n, data.AsSpan(offset, n).ToArray());
             if (r.Reply is not { } reply) return r.Failure;
+            if (SessionLapsed(reply) && restarts-- > 0)
+            {
+                offset = -Tuning.ChunkSize;
+                continue;
+            }
             if (reply.Status != 0) return WifiWire.LinkStatusOf(reply.Status);
         }
         return LinkStatus.Ok;

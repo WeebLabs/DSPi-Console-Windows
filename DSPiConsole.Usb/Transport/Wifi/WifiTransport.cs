@@ -1,11 +1,13 @@
 using DSPiConsole.Core.Link;
 using DSPiConsole.Usb.Protocol;
+using DSPiConsole.Usb.Transport.Ble;
 
 namespace DSPiConsole.Usb.Transport.Wifi;
 
 /// <summary>
-/// An <see cref="IDspTransport"/> over one Wi-Fi device: this PC's own UDP
-/// control link to it (<see cref="WifiDeviceLink"/>), for driving the board
+/// An <see cref="IDspTransport"/> over one wireless device: this PC's own
+/// Wi-Fi (UDP) or Bluetooth control link to it (<see cref="WifiDeviceLink"/>;
+/// <see cref="Kind"/> says which), for driving the board
 /// directly rather than through a hub. The probe is SYS.PROTOCOL_INFO, as
 /// over USB; ControlOut and ControlIn become SET and GET with the page from
 /// wIndex's high byte; wired-only requests are refused here with VC_ERR_BLOCKED,
@@ -23,6 +25,8 @@ public sealed class WifiTransport : IDspTransport
 {
     /// <summary>The firmware's PARAM_SRC_UDP: a write that arrived over UDP.</summary>
     public const byte ParamSourceUdp = 10;
+    /// <summary>PARAM_SRC_BLE.</summary>
+    public const byte ParamSourceBle = 11;
     public const byte ParamSourceBulkSet = 2;
 
     private readonly Func<string, byte[]?> _tokenProvider;
@@ -32,7 +36,7 @@ public sealed class WifiTransport : IDspTransport
     private byte[]? _token;
     private bool _identified;
     private bool _markedDown;
-    private bool _raisedConnected;
+    private bool _raisedConnected, _raising;
     private bool _wanted;
     private int _connecting;
     private VendorProtocolState _protocol = VendorProtocolState.Unknown;
@@ -48,19 +52,40 @@ public sealed class WifiTransport : IDspTransport
     public WifiTransport(string serial, string host, ushort port, Func<string, byte[]?> tokenProvider,
         WifiClientIdentity? identity = null, UdpControlTuning? tuning = null,
         WifiSocketFactory? socketFactory = null, IWifiClock? clock = null)
+        : this(serial, tokenProvider, token => new WifiDeviceLink(serial, host, port, token,
+            identity ?? WifiClientIdentity.Current(), tuning, socketFactory, clock))
+    {
+    }
+
+    /// <summary>Over Bluetooth.</summary>
+    /// <param name="makeCarrier">A fresh connection to the device, not yet opened.</param>
+    public static WifiTransport OverBluetooth(string serial, Func<IControlCarrier> makeCarrier, Func<string, byte[]?> tokenProvider,
+        WifiClientIdentity? identity = null, UdpControlTuning? tuning = null, IWifiClock? clock = null) =>
+        new(serial, tokenProvider, token => new WifiDeviceLink(serial,
+            new UdpControlLink(makeCarrier, token, identity ?? WifiClientIdentity.Current(), tuning ?? BleTuning.Link, clock), clock));
+
+    private WifiTransport(string serial, Func<string, byte[]?> tokenProvider, Func<byte[]?, WifiDeviceLink> makeLink)
     {
         Serial = serial;
         _tokenProvider = tokenProvider;
         _token = tokenProvider(serial);
-        Link = new WifiDeviceLink(serial, host, port, _token, identity ?? WifiClientIdentity.Current(), tuning, socketFactory, clock);
-        Device = new DSPiDeviceInfo(serial, $"wifi://{host}:{port}") { Kind = DeviceLinkKind.Wifi };
+        Link = makeLink(_token);
+        Device = new DSPiDeviceInfo(serial, PathFor(Kind, serial, Link.Host, Link.Port)) { Kind = Kind };
         Link.NotificationReceived = OnNotification;
         Link.Engine.LivenessChanged += OnLivenessChanged;
         Link.Engine.AccessProblemChanged += OnAccessProblemChanged;
     }
 
-    // ── Wi-Fi specifics ──
+    /// <summary>The list's DevicePath for a wireless entry.</summary>
+    internal static string PathFor(DeviceLinkKind kind, string serial, string host, ushort port) =>
+        kind == DeviceLinkKind.Bluetooth ? $"ble://{serial}" : $"wifi://{host}:{port}";
 
+    // ── Wireless specifics ──
+
+    /// <summary><see cref="DeviceLinkKind.Wifi"/> or <see cref="DeviceLinkKind.Bluetooth"/>.</summary>
+    public DeviceLinkKind Kind => Link.Tuning.OverBluetooth ? DeviceLinkKind.Bluetooth : DeviceLinkKind.Wifi;
+    private bool IsBluetooth => Link.Tuning.OverBluetooth;
+    /// <summary>Empty over Bluetooth.</summary>
     public string Host => Link.Host;
     public ushort Port => Link.Port;
     /// <summary>"host:port", for the tooltip "Reached over Wi-Fi (ip)".</summary>
@@ -94,13 +119,16 @@ public sealed class WifiTransport : IDspTransport
     }
 
     /// <summary>Says BYE (when this PC holds control) and stops all traffic.
-    /// For quit, device switch, USB takeover and Wi-Fi control turned off.</summary>
-    public void Bye()
+    /// For quit, device switch, a move to another link and control turned off.
+    /// The task ends once the BYE has left.</summary>
+    public Task Bye()
     {
         lock (_lock) _wanted = false;
         Link.WantsNotifications = false;
-        Link.Release();
+        Link.Engine.CancelTake();
+        var closed = Link.Release();
         RefreshConnected();
+        return closed;
     }
 
     // ── IDspTransport ──
@@ -157,13 +185,17 @@ public sealed class WifiTransport : IDspTransport
 
     /// <summary>Starts the link, reads the identity and asks for notifications.
     /// Blocks; one at a time (a second caller returns at once).</summary>
-    public void Connect()
+    public void Connect() => Connect(again: false);
+
+    /// <param name="again">Only if the link has not been let go meanwhile.</param>
+    private void Connect(bool again)
     {
         if (Interlocked.Exchange(ref _connecting, 1) == 1) return;
         try
         {
             lock (_lock)
             {
+                if (again && !_wanted) return;
                 // Not connected now: the identity is read again before Connected
                 // may be raised, so a HELLO answered during the read cannot
                 // report connected on the strength of an earlier identity.
@@ -224,16 +256,39 @@ public sealed class WifiTransport : IDspTransport
         RefreshConnected();
     }
 
-    /// <summary>Raises Connected or Disconnected when <see cref="IsConnected"/> changed.</summary>
+    /// <summary>Raises Connected or Disconnected when <see cref="IsConnected"/>
+    /// changed. One thread at a time does it, holding no lock; for any other
+    /// it looks again when its handlers are done, so nobody waits for them.</summary>
     private void RefreshConnected()
     {
         lock (_raiseLock)
         {
-            bool now = IsConnected;
-            if (now == _raisedConnected) return;
-            _raisedConnected = now;
-            if (now) Connected?.Invoke(this, Device);
-            else Disconnected?.Invoke(this, EventArgs.Empty);
+            if (_raising) return;
+            _raising = true;
+        }
+        while (true)
+        {
+            bool now;
+            lock (_raiseLock)
+            {
+                now = IsConnected;
+                if (now == _raisedConnected)
+                {
+                    _raising = false;
+                    return;
+                }
+                _raisedConnected = now;
+            }
+            try
+            {
+                if (now) Connected?.Invoke(this, Device);
+                else Disconnected?.Invoke(this, EventArgs.Empty);
+            }
+            catch
+            {
+                lock (_raiseLock) _raising = false;
+                throw;
+            }
         }
     }
 
@@ -245,7 +300,7 @@ public sealed class WifiTransport : IDspTransport
             reidentify = liveness == WifiLiveness.Online && _wanted && !_identified && Link.AccessProblem == null
                 && Volatile.Read(ref _connecting) == 0;
         // A device that did not answer the identity read came back: read it now.
-        if (reidentify) _ = Task.Run(() => Connect());
+        if (reidentify) _ = Task.Run(() => Connect(again: true));
         else RefreshConnected();
     }
 
@@ -259,13 +314,13 @@ public sealed class WifiTransport : IDspTransport
 
     private void OnNotification(byte[] packet)
     {
-        try { NotificationReceived?.Invoke(this, new LinkNotification(packet, AttributedOrigin(packet, Session), DateTime.Now)); }
-        catch (Exception ex) { LinkLog.Write($"wifi: notification handler threw {ex.GetType().Name}"); }
+        try { NotificationReceived?.Invoke(this, new LinkNotification(packet, AttributedOrigin(packet, Session, IsBluetooth), DateTime.Now)); }
+        catch (Exception ex) { LinkLog.Write($"link: notification handler threw {ex.GetType().Name}"); }
     }
 
-    /// <summary>Over Wi-Fi our own writes are tagged UDP (or bulk SET); HOST_SET
+    /// <summary>Our own writes are tagged UDP or BLE (or bulk SET); HOST_SET
     /// there means a USB host, not us. Offsets as <see cref="LinkNotifyAttribution"/>.</summary>
-    public static ushort AttributedOrigin(ReadOnlySpan<byte> packet, ushort session)
+    public static ushort AttributedOrigin(ReadOnlySpan<byte> packet, ushort session, bool overBluetooth = false)
     {
         if (packet.Length < 5) return LinkNotification.Unattributed;
         int offset = packet[1] switch
@@ -277,7 +332,8 @@ public sealed class WifiTransport : IDspTransport
             _ => -1,
         };
         if (offset < 0 || packet.Length <= offset) return LinkNotification.Unattributed;
-        return packet[offset] is ParamSourceUdp or ParamSourceBulkSet ? session : LinkNotification.Unattributed;
+        return packet[offset] == (overBluetooth ? ParamSourceBle : ParamSourceUdp) || packet[offset] == ParamSourceBulkSet
+            ? session : LinkNotification.Unattributed;
     }
 
     // ── Transfers ──
@@ -312,13 +368,15 @@ public sealed class WifiTransport : IDspTransport
         Protocol == VendorProtocolState.Paged ? Link.ReadAllParams() : null;
 
     /// <summary>The caller gave up on the link: report it down, then connect
-    /// again (unless the device refused this PC, which waits for a person).</summary>
+    /// again (unless the device refused this PC, which waits for a person).
+    /// Over Bluetooth it is let go, so it advertises again and is found by that.</summary>
     public void MarkDisconnected()
     {
         lock (_lock) _markedDown = true;
         RefreshConnected();
+        if (IsBluetooth) { Bye(); return; }
         if (Link.AccessProblem?.IsTerminal == true) return;
-        _ = Task.Run(() => Connect());
+        _ = Task.Run(() => Connect(again: true));
     }
 
     public void Dispose()

@@ -79,7 +79,9 @@ internal sealed class WifiFakeDevice
         private Action<byte[]>? _handler;
         public int Port { get; }
         public bool Closed { get; private set; }
-        public Client(WifiFakeDevice device, int port) { _device = device; Port = port; }
+        /// <summary>Over Bluetooth: <see cref="Silent"/> does not apply.</summary>
+        public bool Ble { get; }
+        public Client(WifiFakeDevice device, int port, bool ble = false) { _device = device; Port = port; Ble = ble; }
         public void Start(Action<byte[]> handler) => _handler = handler;
         public void Send(byte[] datagram) { if (!Closed) _device.Receive(this, datagram); }
         public void Deliver(byte[] datagram) { if (!Closed) _handler?.Invoke(datagram); }
@@ -162,6 +164,26 @@ internal sealed class WifiFakeDevice
         }
     };
 
+    /// <summary>A Bluetooth central connected.</summary>
+    public Client BleClient()
+    {
+        lock (_lock)
+        {
+            var c = new Client(this, _nextPort++, ble: true);
+            _clients[c.Port] = c;
+            return c;
+        }
+    }
+
+    /// <summary>It disconnected: the device frees its hold at once.</summary>
+    public void BleGone(Client client)
+    {
+        client.Dispose();
+        lock (_lock) if (_holder == client.Port) DropHolder();
+    }
+
+    public bool HeldOverBle { get { lock (_lock) return Held && _clients[_holder!.Value].Ble; } }
+
     public int? HolderPort { get { lock (_lock) return Held ? _holder : null; } }
     public string HolderName { get { lock (_lock) return WifiWire.HolderName(_holderName); } }
     private bool Held => _holder != null && _clock.Now < _peerUntil;
@@ -216,7 +238,7 @@ internal sealed class WifiFakeDevice
             var q = WifiRequest.TryDecode(raw);
             if (q == null) return;
             Log.Add(new Received(from.Port, q, raw));
-            if (Silent || DropRequest?.Invoke(q) == true) return;
+            if ((Silent && !from.Ble) || DropRequest?.Invoke(q) == true) return;
             var reply = Handle(from, q, outgoing);
             if (reply != null && DropReply?.Invoke(q) != true) outgoing.Insert(0, (from, reply));
         }

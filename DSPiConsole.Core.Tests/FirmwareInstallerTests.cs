@@ -64,6 +64,18 @@ public sealed class FirmwareInstallerTests : IDisposable
     }
 
     [Fact]
+    public void AWatcherHoldsNoBoardOnceItStops()
+    {
+        var (installer, locator) = Make();
+        Assert.False(installer.HoldsABoard);
+        locator.Emit(Board());
+        Assert.True(installer.HoldsABoard);
+        Assert.True(FirmwareInstaller.IsAnyActive);
+        installer.StopWatching();
+        Assert.False(installer.HoldsABoard);
+    }
+
+    [Fact]
     public void DriveGetsTimeToAppear()
     {
         var (installer, locator) = Make();

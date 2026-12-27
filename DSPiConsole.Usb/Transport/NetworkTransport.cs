@@ -766,6 +766,9 @@ public sealed class NetworkTransport : IDspTransport
     /// never merged, so it isn't recorded.</summary>
     private readonly Dictionary<(byte, ushort, ushort), (long Seq, Task<LinkCmdResponse> Done)> _newestSet = new();
     private long _seq;
+    /// <summary>The last write that is no mere value (<see cref="Replaceable"/>),
+    /// such as a save: it must find every write before it done. Under _pumpLock.</summary>
+    private long _lastAction;
     /// <summary>Retries waiting to go out again: the pump sends nothing new
     /// meanwhile, so later commands don't overtake them.</summary>
     private int _retrying;
@@ -807,11 +810,15 @@ public sealed class NetworkTransport : IDspTransport
         Interlocked.Increment(ref _unfinished);
         done.Task.ContinueWith(_ => Interlocked.Decrement(ref _unfinished), TaskScheduler.Default);
         long seq = Interlocked.Increment(ref _seq);
-        if (request.Direction == LinkDirection.Set && request.Payload.Length > 0)
+        if (request.Direction == LinkDirection.Set)
             lock (_pumpLock)
             {
-                _newestSet[(request.BRequest, request.WValue, request.WIndex)] = (seq, done.Task);
-                TrackBandRecord(request, done.Task);
+                if (!Replaceable(request)) _lastAction = seq;
+                if (request.Payload.Length > 0)
+                {
+                    _newestSet[(request.BRequest, request.WValue, request.WIndex)] = (seq, done.Task);
+                    TrackBandRecord(request, done.Task);
+                }
             }
         if (!_queue.Writer.TryWrite(new Pending(request, done, seq)))
             done.TrySetResult(new LinkCmdResponse(0, LinkStatus.NoDevice));
@@ -825,19 +832,22 @@ public sealed class NetworkTransport : IDspTransport
     {
         await foreach (var pending in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            // A queued write gives way to a newer one to the same command and
-            // address, and is answered with the newer one's status.
-            if (NewerWrite(pending) is { } newer)
-            {
-                _ = newer.ContinueWith(t => pending.Done.TrySetResult(
-                        t.IsCompletedSuccessfully ? t.Result with { Tag = pending.Request.Tag } : new LinkCmdResponse(pending.Request.Tag, LinkStatus.NoDevice)),
-                    TaskScheduler.Default);
-                continue;
-            }
             int limit = Math.Max(1, _client.Limits?.MaxInflight ?? 8);
+            bool replaced = false;
             while (true)
             {
                 Task freed;
+                // A queued write gives way to a newer one to the same command and
+                // address, also to one that comes while it waits for its turn, and
+                // is answered with the newer one's status.
+                if (Replaceable(pending.Request) && NewerWrite(pending, beforeAction: true) is { } newer)
+                {
+                    _ = newer.ContinueWith(t => pending.Done.TrySetResult(
+                            t.IsCompletedSuccessfully ? t.Result with { Tag = pending.Request.Tag } : new LinkCmdResponse(pending.Request.Tag, LinkStatus.NoDevice)),
+                        TaskScheduler.Default);
+                    replaced = true;
+                    break;
+                }
                 lock (_pumpLock)
                 {
                     if (_inflight < limit && _retrying == 0)
@@ -849,7 +859,7 @@ public sealed class NetworkTransport : IDspTransport
                 }
                 await freed.ConfigureAwait(false);
             }
-            _ = RunAsync(pending);
+            if (!replaced) _ = RunAsync(pending);
         }
     }
 
@@ -917,16 +927,20 @@ public sealed class NetworkTransport : IDspTransport
         }
     }
 
+    private static bool Replaceable(LinkCmdRequest request) =>
+        LinkCommandIds.CoalescesRepeats(request.Direction, request.CommandId, request.Payload.Length);
+
     private bool Superseded(Pending pending) => NewerWrite(pending) != null;
 
     /// <summary>The newer write to the same command and address that replaces
     /// this one, or null.</summary>
-    private Task<LinkCmdResponse>? NewerWrite(Pending pending)
+    /// <param name="beforeAction">Only one with no save or the like since this one.</param>
+    private Task<LinkCmdResponse>? NewerWrite(Pending pending, bool beforeAction = false)
     {
         if (pending.Request.Direction != LinkDirection.Set || pending.Request.Payload.Length == 0) return null;
         lock (_pumpLock)
             return _newestSet.TryGetValue((pending.Request.BRequest, pending.Request.WValue, pending.Request.WIndex), out var newest)
-                   && newest.Seq != pending.Seq ? newest.Done : null;
+                   && newest.Seq != pending.Seq && !(beforeAction && _lastAction > pending.Seq) ? newest.Done : null;
     }
 
     public void Dispose()

@@ -87,12 +87,11 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             case nameof(MainViewModel.InputSourceNamesSupported):
             case nameof(MainViewModel.MultiSpdifSupported):
             case nameof(MainViewModel.InputI2sSupported):
-            // S/PDIF pins and enables (SpdifRxPin doubles as that signal) and
-            // ADAT selectability change which source rows exist and their details.
+            // Which source rows exist, and their details (SpdifRxPin doubles as
+            // the signal for every S/PDIF pin).
             case nameof(MainViewModel.SpdifRxPin):
-            case nameof(MainViewModel.AdatInputSelectable):
-            case nameof(MainViewModel.BluetoothInputSupported):
-            case nameof(MainViewModel.BluetoothInputEnabled):
+            case nameof(MainViewModel.AdatInputPin):
+            case nameof(MainViewModel.InputSourceOptions):
                 DispatcherQueue.TryEnqueue(Refresh);
                 break;
             // A PWM slot bars the options below 3 ms: re-read the table, whose
@@ -282,7 +281,7 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
         SourceNamesSection.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (!supported) return;
 
-        var sources = Vm.InputSourceOptions;
+        var sources = Vm.NameableInputSources;
         string layout = string.Join(",", sources);
         if (layout != _sourceRowsLayout)
         {

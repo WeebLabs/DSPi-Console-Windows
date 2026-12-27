@@ -36,7 +36,7 @@
                 </StackPanel>
             </controls:SettingsCard>
 
-            <controls:SettingsCard x:Name="CountCard" Header="Outputs">
+            <controls:SettingsCard x:Name="CountCard" Header="Number of outputs in use">
                 <controls:SettingsCard.Description>
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="CountText" TextWrapping="Wrap"/>

@@ -1641,9 +1641,13 @@ public sealed record DeviceBackupWirelessTarget
 /// <summary>The radio part of a restore. Pure.</summary>
 public static class DeviceBackupWirelessPlan
 {
+    /// <summary>How the report names the join switch and the control settings.</summary>
+    public static string JoinSwitch(bool on) => $"\"{Wireless.JoinSwitchTitle}\" switched {(on ? "on" : "off")}";
+    public const string ControlSettings = "Settings for control over Wi-Fi and Bluetooth";
+
     /// <summary>The one remark every wireless restore carries.</summary>
     public static string SecretsNote(string? ssid) =>
-        "Wi-Fi passwords, the Wi-Fi control access token and Bluetooth pairings are not part of a backup. "
+        "Wi-Fi passwords, the access key for wireless control and Bluetooth pairings are not part of a backup. "
         + "If this device no longer has them, set them up again in Settings > Connectivity"
         + (string.IsNullOrEmpty(ssid) ? "." : $" (the backup's Wi-Fi network was \"{ssid}\").");
 
@@ -1676,14 +1680,14 @@ public static class DeviceBackupWirelessPlan
 
         string? notHere = link switch
         {
-            DeviceBackupLink.Wifi => "not changed over a Wi-Fi connection, which it could cut off; restore over USB to apply it",
-            DeviceBackupLink.Hub => "radio settings are not changed through a DSPi Link hub; restore over USB to apply it",
+            DeviceBackupLink.Wifi => "not changed, because over Wi-Fi or Bluetooth that could cut off the connection; restore over USB to apply it",
+            DeviceBackupLink.Hub => "wireless settings are not changed through a DSPi Link hub; restore over USB to apply it",
             _ => null,
         };
         string? usbOnly = link switch
         {
             DeviceBackupLink.Usb => null,
-            DeviceBackupLink.Wifi => "the device takes it over USB only; restore over USB to apply it",
+            DeviceBackupLink.Wifi => "the device accepts this over USB only; restore over USB to apply it",
             _ => notHere,
         };
 
@@ -1701,7 +1705,7 @@ public static class DeviceBackupWirelessPlan
 
         if (backup.WifiEnabled is bool join && join != target.WifiEnabled)
         {
-            if (notHere != null) skipped.Add($"Wi-Fi \"Join This Network\" {(join ? "on" : "off")} ({notHere})");
+            if (notHere != null) skipped.Add($"{JoinSwitch(join)} ({notHere})");
             else writes.Add(new(DeviceBackupWirelessWriteKind.WifiEnabled, On: join));
         }
 
@@ -1716,17 +1720,22 @@ public static class DeviceBackupWirelessPlan
             bool differs = target.Control == null || bits != current || port != target.Control.StoredPort;
             if (differs && notHere != null)
             {
-                skipped.Add($"Wi-Fi control settings ({notHere})");
+                skipped.Add($"{ControlSettings} ({notHere})");
             }
             else if (differs)
             {
                 // Control without a token answers nobody, unless open mode needs none.
-                bool udp = (bits & WifiControlConfig.UdpBit) != 0, open = (bits & WifiControlConfig.OpenBit) != 0;
-                if (control.Udp == true && udp && !open && target.Control is { TokenProvisioned: false })
+                if ((bits & WifiControlConfig.OpenBit) == 0 && target.Control is { TokenProvisioned: false })
                 {
-                    bits = (byte)(bits & ~WifiControlConfig.UdpBit);
-                    skipped.Add("Wi-Fi control on (this device has no access token; turn Wi-Fi control on in "
-                                + "Settings > Connectivity > Wi-Fi, which sets one)");
+                    void LeaveOff(bool? wanted, byte bit, string title, string page)
+                    {
+                        if (wanted != true || (bits & bit) == 0) return;
+                        bits = (byte)(bits & ~bit);
+                        skipped.Add($"\"{title}\" (this device has no access key; turn the switch on in "
+                                    + $"Settings > Connectivity > {page}, which creates one)");
+                    }
+                    LeaveOff(control.Udp, WifiControlConfig.UdpBit, Wireless.ControlTitle, "Wi-Fi");
+                    LeaveOff(control.Ble, WifiControlConfig.BleBit, Wireless.BluetoothControlTitle, "Bluetooth");
                 }
                 if (target.Control == null || bits != current || port != target.Control.StoredPort)
                     writes.Add(new(DeviceBackupWirelessWriteKind.Control, ControlBits: bits, Port: port));
@@ -1743,7 +1752,7 @@ public static class DeviceBackupWirelessPlan
         name = VbanStreamName.Sanitize(name);
         if (target.Sources?.Built(WirelessSources.Vban) == null)
         {
-            if (name.Length > 0) skipped.Add("VBAN stream name (not in this firmware)");
+            if (name.Length > 0) skipped.Add("VBAN stream name (this firmware has no VBAN input)");
         }
         else if (name != target.VbanName?.InEffect)
         {
@@ -1772,15 +1781,15 @@ public static class DeviceBackupWirelessPlan
             }
             if (sources.Built(index) is not { } row)
             {
-                if (on) said.Add($"{name} input (not in this firmware)");
+                if (on) said.Add($"{name} input (not included in this firmware)");
                 continue;
             }
 
             byte asked = (byte)(settings & mask);
             if ((asked & WirelessSources.AutoSwitchBit & ~row.WritableBits) != 0)
-                said.Add($"{name} auto switch (not supported by this firmware)");
+                said.Add($"Switching to {name} automatically (not supported by this firmware)");
             if ((asked & ~WirelessSources.AutoSwitchBit & ~row.WritableBits) != 0)
-                said.Add($"{name} settings this firmware does not know were left out");
+                said.Add($"{name} input settings that this firmware does not know were left out");
             byte want = (byte)((asked | (row.InEffect & ~mask)) & row.WritableBits);
             if (want == row.InEffect) continue;
             if (usbOnly != null)
@@ -1815,7 +1824,7 @@ public static class DeviceBackupControlInterfacePlan
         if (link == DeviceBackupLink.Hub)
             return (Decision.Skip, "not changed through a DSPi Link hub; restore over USB to apply it");
         if (!canWrite || link == DeviceBackupLink.Wifi)
-            return (Decision.Skip, "the device takes it over USB only; restore over USB to apply it");
+            return (Decision.Skip, "the device accepts this over USB only; restore over USB to apply it");
         return (Decision.Write, null);
     }
 

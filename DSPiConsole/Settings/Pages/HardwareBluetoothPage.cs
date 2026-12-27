@@ -48,12 +48,12 @@ internal sealed class BluetoothPanel : UserControl
     private readonly TextBlock _statusWord = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly ToggleSwitch _discoverable = Switch(), _connectable = Switch(), _autoSwitch = Switch();
     private readonly SettingsCard _discoverableCard, _connectableCard, _autoSwitchCard, _pairedCard;
-    private readonly Button _forget = new() { Content = "Forget Bluetooth Pairings..." };
+    private readonly Button _forget = new() { Content = "Forget paired devices..." };
     private readonly ProgressRing _forgetRing = new() { Width = 16, Height = 16, IsActive = true };
     private readonly TextBlock _errorLine, _forgottenLine, _applyText;
     private readonly ProgressRing _applyRing = new() { Width = 16, Height = 16, IsActive = true };
-    private readonly Button _revert = new() { Content = "Revert" };
-    private readonly Button _apply = new() { Content = "Apply", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+    private readonly Button _revert = new() { Content = "Discard changes" };
+    private readonly Button _apply = new() { Content = "Apply changes", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
     private bool _syncing;
 
     public BluetoothPanel(MainViewModel vm)
@@ -69,7 +69,7 @@ internal sealed class BluetoothPanel : UserControl
         sinkText.Children.Add(_heldWarning);
         _sinkCard = new SettingsCard
         {
-            Header = "Enable Bluetooth Input", Description = sinkText,
+            Header = "Turn on the Bluetooth input", Description = sinkText,
             HeaderIcon = new FontIcon { Glyph = "" }, Content = _sink,
         };
 
@@ -81,23 +81,23 @@ internal sealed class BluetoothPanel : UserControl
         _statusWord.Foreground = _secondary;
         _statusCard = new SettingsCard
         {
-            Header = "Status", Description = _statusDetail,
+            Header = "Bluetooth input status", Description = _statusDetail,
             HeaderIcon = new FontIcon { Glyph = "" }, Content = pill,
         };
 
         _discoverableCard = new SettingsCard
         {
-            Header = "Discoverable", Description = "Devices nearby can find this DSPi to pair.",
+            Header = "Let new devices find this DSPi", Description = "Nearby phones and other devices can see this DSPi and pair with it.",
             HeaderIcon = new FontIcon { Glyph = "" }, Content = _discoverable,
         };
         _connectableCard = new SettingsCard
         {
-            Header = "Connectable", Description = "Paired devices can connect.",
+            Header = "Let paired devices connect", Description = "Devices already paired with this DSPi can connect to it.",
             HeaderIcon = new FontIcon { Glyph = "" }, Content = _connectable,
         };
         _autoSwitchCard = new SettingsCard
         {
-            Header = "Auto Switch", Description = Caption(Bluetooth.AutoSwitchDetail),
+            Header = "Switch to Bluetooth when a device starts playing", Description = Caption(Bluetooth.AutoSwitchDetail),
             HeaderIcon = new FontIcon { Glyph = "" }, Content = _autoSwitch,
         };
 
@@ -106,7 +106,7 @@ internal sealed class BluetoothPanel : UserControl
         forgetBox.Children.Add(_forget);
         _pairedCard = new SettingsCard
         {
-            Header = "Paired Devices", HeaderIcon = new FontIcon { Glyph = "" }, Content = forgetBox,
+            Header = "Devices paired with this DSPi", HeaderIcon = new FontIcon { Glyph = "" }, Content = forgetBox,
         };
 
         _errorLine = new TextBlock { Foreground = Red, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 4, 2, 0) };
@@ -130,7 +130,7 @@ internal sealed class BluetoothPanel : UserControl
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(new TextBlock
         {
-            Text = "Bluetooth Input", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            Text = "Audio input over Bluetooth", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
             Margin = new Thickness(1, 0, 0, 4),
         });
         root.Children.Add(_usbOnly);
@@ -242,7 +242,7 @@ internal sealed class BluetoothPanel : UserControl
 
         // Pairings outlive the sink switch, so the row stays while any are stored.
         _pairedCard.Visibility = Show(draft.Sink || live.Bonds > 0);
-        _pairedCard.Description = Bluetooth.PairedText(live.Bonds) + (live.DeviceConnected ? ", one connected now" : "");
+        _pairedCard.Description = Bluetooth.PairedText(live.Bonds) + (live.DeviceConnected ? ", one is connected now" : "");
         _forget.IsEnabled = Bluetooth.CanForgetPairings(live.Bonds, locked || stored == null);
         _forgetRing.Visibility = Show(_vm.BluetoothForgetting);
 
@@ -251,7 +251,7 @@ internal sealed class BluetoothPanel : UserControl
         _errorLine.Visibility = Show(_vm.BluetoothError != null && (dirty || _vm.BluetoothApplyStatus == null));
         _forgottenLine.Visibility = Show(_vm.BluetoothPairingsForgotten);
 
-        if (dirty) { _applyText.Text = "Unapplied changes"; _applyText.Foreground = _secondary; }
+        if (dirty) { _applyText.Text = "Your changes have not been applied yet"; _applyText.Foreground = _secondary; }
         else if (_vm.BluetoothApplyStatus is { IsError: true } failed) { _applyText.Text = failed.Message; _applyText.Foreground = Red; }
         else if (row is { WriteQueued: true }) { _applyText.Text = Bluetooth.SavingText; _applyText.Foreground = _secondary; }
         else if (_vm.BluetoothApplyStatus is { } done) { _applyText.Text = done.Message; _applyText.Foreground = Green; }

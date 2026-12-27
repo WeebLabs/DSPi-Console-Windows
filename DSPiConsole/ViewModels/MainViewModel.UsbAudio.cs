@@ -73,9 +73,9 @@ public partial class MainViewModel
                 InputSource.Usb => UsbInputChannelCount,
                 InputSource.I2s => I2sInputChannels,
                 InputSource.Adat => 8,
-                InputSource.Bluetooth => 2,   // A2DP is stereo
                 // S/PDIF is stereo, or six while an AC-3 / DTS stream decodes.
-                _ => _bitstreamStatus.IsDecoding ? BitstreamDecode.DecodedInputChannels : 2
+                _ when SpdifDecodeActive => BitstreamDecode.DecodedInputChannels,
+                _ => 2   // the wireless sources too
             };
             return Math.Clamp(n, 2, max);
         }

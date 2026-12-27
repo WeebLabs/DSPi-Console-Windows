@@ -41,6 +41,20 @@ public sealed class CommandRouter : IDisposable
     private readonly Dictionary<ushort, int> _inflight = new();
     private bool _shutDown;
 
+    /// <summary>The newest waiting value write of each session, command and
+    /// address (<see cref="LinkCommandIds.CoalescesRepeats"/>): the only one the
+    /// device gets, so a drag never lags behind a slow link.</summary>
+    private readonly Dictionary<(ushort Session, ushort Command, ushort Address), WaitingWrite> _waitingWrites = new();
+
+    private sealed class WaitingWrite
+    {
+        public required ushort Tag;
+        public required Action<RoutedResult> Completion;
+        public bool Replaced;
+        /// <summary>The writes this one replaced, answered with its outcome.</summary>
+        public readonly List<(ushort Tag, Action<RoutedResult> Completion)> Replaces = new();
+    }
+
     /// <summary>Recent writers in dispatch order. Each is recorded before its
     /// device call runs (commands are serial per device, so its notification
     /// can't arrive first) and consumed by the next host-sourced notification,
@@ -200,8 +214,18 @@ public sealed class CommandRouter : IDisposable
         ulong generation = _device.Generation;
         var timeout = LinkCommandIds.Bulk.Contains(CommandId(request)) ? BulkTimeout : CommandTimeout;
 
+        var write = LinkCommandIds.CoalescesRepeats(request.Direction, request.CommandId, request.Payload.Length)
+            ? new WaitingWrite { Tag = request.Tag, Completion = completion } : null;
+        var key = (session.Id, request.CommandId, request.WValue);
+
         void Work()
         {
+            if (write != null)
+                lock (_lock)
+                {
+                    if (write.Replaced) return;
+                    if (_waitingWrites.GetValueOrDefault(key) == write) _waitingWrites.Remove(key);
+                }
             RoutedResult result;
             try { result = Execute(request, session, generation, timeout); }
             catch (Exception ex)
@@ -215,16 +239,43 @@ public sealed class CommandRouter : IDisposable
                 {
                     if (_inflight.TryGetValue(session.Id, out var n))
                     {
-                        if (n <= 1) _inflight.Remove(session.Id);
-                        else _inflight[session.Id] = n - 1;
+                        n -= 1 + (write?.Replaces.Count ?? 0);
+                        if (n <= 0) _inflight.Remove(session.Id);
+                        else _inflight[session.Id] = n;
                     }
                 }
             }
-            try { completion(result); }
+            Complete(completion, result);
+            foreach (var (tag, replaced) in write?.Replaces ?? new())
+                Complete(replaced, new RoutedResult(new LinkCmdResponse(tag, result.Response.Status), 0));
+        }
+
+        void Complete(Action<RoutedResult> answer, RoutedResult result)
+        {
+            try { answer(result); }
             catch (Exception ex) { LinkLog.Write($"hub: completion threw {ex.GetType().Name}"); }
         }
 
-        try { _queue.Add(Work); }
+        try
+        {
+            // Under the lock, so the newest write is also the last one queued.
+            lock (_lock)
+            {
+                _queue.Add(Work);
+                if (write != null)
+                {
+                    if (_waitingWrites.TryGetValue(key, out var older))
+                    {
+                        older.Replaced = true;
+                        write.Replaces.AddRange(older.Replaces);
+                        write.Replaces.Add((older.Tag, older.Completion));
+                    }
+                    _waitingWrites[key] = write;
+                }
+                // A save or any other such write finds every write before it done.
+                else if (request.Direction == LinkDirection.Set) _waitingWrites.Clear();
+            }
+        }
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
         {
             // Disposed between the check and the add: still answer.

@@ -8,6 +8,7 @@ using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Usb.Transport;
+using DSPiConsole.Usb.Transport.Ble;
 using DSPiConsole.Usb.Transport.Wifi;
 using Xunit;
 
@@ -38,6 +39,9 @@ public sealed class WifiAdoptionTests : IDisposable
         public byte CtrlBits;
         public ushort StoredPort;
         public byte Bonds, BtConfig;
+        public bool BleRefused;
+        /// <summary>CTRL_CONFIG byte 6 while a write waits, until the next one.</summary>
+        public byte? QueuedBits;
         public bool WifiEnable = true;
         public bool WriteNeverLands;
         /// <summary>Statuses to answer SETs of a command with, in order, before applying one.</summary>
@@ -49,14 +53,15 @@ public sealed class WifiAdoptionTests : IDisposable
         private byte[] _staged = Array.Empty<byte>(), _ssid = Array.Empty<byte>();
         private byte _state, _reason;
         private ushort _joins, _attempts;
-        private bool _committed, _landing;
+        private bool _committed, _landing, _switched, _settled;
         /// <summary>The next commit carries the record the device already holds.</summary>
         public bool SameRecordAsStored;
         /// <summary>The reason shown during the first join attempt (1 = NOT_FOUND: a scan that missed).</summary>
         public byte FirstTryReason;
-        public void Preset(byte state, ushort attempts, ushort joins, string ssid)
+        public void Preset(byte state, ushort attempts, ushort joins, string ssid, byte reason = 0)
         {
-            _state = state; _attempts = attempts; _joins = joins; _ssid = Encoding.UTF8.GetBytes(ssid); _committed = state != 0;
+            _state = state; _reason = reason; _attempts = attempts; _joins = joins; _ssid = Encoding.UTF8.GetBytes(ssid); _committed = state != 0;
+            _settled = state == 5;   // FAILED stays until something restarts the join
         }
         private int _joinPollsLeft, _pendingReads, _netPolls;
         public readonly List<SetRecord> Sets = new();
@@ -106,7 +111,7 @@ public sealed class WifiAdoptionTests : IDisposable
             else if (id == VC.RADIO.WIFI_STATUS.Id)
             {
                 bool pending = _pendingReads > 0 || (WriteNeverLands && Sets.Count > 0);
-                if (_pendingReads > 0) { if (--_pendingReads == 0 && _landing) { pending = false; Land(); } }
+                if (_pendingReads > 0) { if (--_pendingReads == 0) { if (_landing) { pending = false; Land(); } if (_switched) { pending = false; _switched = false; Rejoin(); } } }
                 else if (!pending) StepJoin();
                 o[0] = _state; o[1] = _reason; o[2] = 2;
                 o[3] = (byte)((_ssid.Length == 0 ? 0 : 0x11) | (WifiEnable ? 0x02 : 0) | (pending ? 0x04 : 0));
@@ -115,6 +120,11 @@ public sealed class WifiAdoptionTests : IDisposable
             }
             else if (id == VC.RADIO.WIFI_SSID.Id) { o[0] = (byte)_ssid.Length; _ssid.CopyTo(o, 1); }
             else if (id == VC.RADIO.WIFI_ENABLE.Id) o[0] = (byte)(WifiEnable ? 1 : 0);
+            else if (id == VC.RADIO.BLE_STATUS.Id)
+            {
+                o[0] = (byte)((CtrlBits & 2) != 0 ? 0x27 : 0);
+                if (o[0] != 0) new byte[] { 0xC0, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5 }.CopyTo(o, 4);
+            }
             else if (id == VC.RADIO.NET_STATUS.Id)
             {
                 if (_state == 3 && JoinOutcome == Outcome.Joins && ++_netPolls >= 1) { o[1] = 0x03; Ip.CopyTo(o, 4); }
@@ -122,10 +132,11 @@ public sealed class WifiAdoptionTests : IDisposable
             else if (id == VC.RADIO.CTRL_CONFIG.Id)
             {
                 o[0] = CtrlBits;
-                o[1] = (byte)((DeviceToken != null ? 1 : 0) | (_pendingReads > 0 ? 2 : 0) | ((CtrlBits & 1) != 0 ? 4 : 0)
-                              | ((CtrlBits & 5) == 5 ? 8 : 0));
+                o[1] = (byte)((DeviceToken != null ? 1 : 0) | (_pendingReads > 0 || QueuedBits != null ? 2 : 0) | ((CtrlBits & 1) != 0 ? 4 : 0)
+                              | ((CtrlBits & 5) == 5 ? 8 : 0) | ((CtrlBits & 2) != 0 && !BleRefused ? 16 : 0));
                 Put16(o, 2, StoredPort);
                 Put16(o, 4, StoredPort == 0 ? WifiControlConfig.DefaultPort : StoredPort);
+                o[6] = QueuedBits ?? CtrlBits;
             }
             return LinkStatus.Ok;
         }
@@ -155,7 +166,7 @@ public sealed class WifiAdoptionTests : IDisposable
             {
                 _pendingReads = 2; _landing = true;
             }
-            else if (id == VC.RADIO.WIFI_ENABLE.Id) { WifiEnable = b[0] != 0; _pendingReads = 2; }
+            else if (id == VC.RADIO.WIFI_ENABLE.Id) { _switched = WifiEnable != (b[0] != 0); WifiEnable = b[0] != 0; _pendingReads = 2; }
             else if (id == VC.RADIO.WIFI_FORGET.Id)
             {
                 switch (b[0])
@@ -170,7 +181,7 @@ public sealed class WifiAdoptionTests : IDisposable
                 }
             }
             else if (id == VC.RADIO.CTRL_TOKEN.Id) { DeviceToken = b.All(x => x == 0) ? null : b; _pendingReads = 2; }
-            else if (id == VC.RADIO.CTRL_CONFIG.Id) { CtrlBits = b[0]; StoredPort = (ushort)(b[2] | b[3] << 8); _pendingReads = 2; }
+            else if (id == VC.RADIO.CTRL_CONFIG.Id) { CtrlBits = b[0]; QueuedBits = null; StoredPort = (ushort)(b[2] | b[3] << 8); _pendingReads = 2; }
             return LinkStatus.Ok;
         }
 
@@ -180,15 +191,21 @@ public sealed class WifiAdoptionTests : IDisposable
         private void Land()
         {
             _landing = false;
-            if (SameRecordAsStored && _state == 3) return;
-            _ssid = _staged; _netPolls = 0; _attempts = 0; _reason = 0;
+            if (SameRecordAsStored) return;
+            _ssid = _staged;
+            Rejoin();
+        }
+
+        private void Rejoin()
+        {
+            _netPolls = 0; _attempts = 0; _reason = 0; _settled = false;
             if (!WifiEnable) { _state = 0; _committed = false; return; }
             _state = 1; _committed = true; _joinPollsLeft = 1;
         }
 
         private void StepJoin()
         {
-            if (!_committed) return;
+            if (!_committed || _settled) return;
             if (_joinPollsLeft > 0) { _joinPollsLeft--; _state = 2; _reason = FirstTryReason; _attempts++; return; }
             switch (JoinOutcome)
             {
@@ -326,7 +343,7 @@ public sealed class WifiAdoptionTests : IDisposable
     }
 
     [Fact]
-    public void SettingUpControlKeepsOpenModeAndTurningItOffClearsIt()
+    public void OpenModeOutlivesTheControlSwitch()
     {
         _fake.CtrlBits = 0x04;
         var d = Device();
@@ -335,8 +352,83 @@ public sealed class WifiAdoptionTests : IDisposable
         Assert.True(on.OpenMode);
 
         var off = d.DisableWifiControl(_tokens.HasToken);
-        Assert.Equal(new byte[] { 0x00, 0, 0, 0 }, _fake.SetsOf(VC.RADIO.CTRL_CONFIG).Last().Data);
-        Assert.False(off.OpenMode);
+        Assert.Equal(new byte[] { 0x04, 0, 0, 0 }, _fake.SetsOf(VC.RADIO.CTRL_CONFIG).Last().Data);
+        Assert.True(off.OpenMode);
+    }
+
+    [Fact]
+    public void AControlChangeStartsFromTheQueuedSwitches()
+    {
+        _fake.CtrlBits = 0x04;
+        _fake.QueuedBits = 0x07;   // another host's write, not in flash yet
+        Assert.True(Device().ReadRadioSnapshot(_tokens.HasToken).ControlEnabled);
+        Device().SetWifiOpenMode(false, _tokens.HasToken);
+        Assert.Equal(new byte[] { 0x03, 0, 0, 0 }, _fake.SetsOf(VC.RADIO.CTRL_CONFIG).Last().Data);
+    }
+
+    [Theory]
+    [InlineData(0x04)]
+    [InlineData(0x06)]   // only Bluetooth control is on
+    public void ANewTokenAloneLeavesControlOff(byte bits)
+    {
+        _fake.CtrlBits = bits;
+        var snap = Device().RegenerateWifiToken(_tokens, _records);
+        Assert.Equal(WifiTokenState.SetOnThisPc, snap.TokenState);
+        Assert.False(snap.ControlEnabled);
+        Assert.Empty(_fake.SetsOf(VC.RADIO.CTRL_CONFIG));
+        Assert.Equal(_fake.DeviceToken, _tokens.TokenFor(Serial));
+    }
+
+    // ── Bluetooth control ──
+
+    [Fact]
+    public void BluetoothControlSetsATokenWhereNoneIsAndKeepsTheRest()
+    {
+        _fake.StoredPort = 50000;
+        var d = Device();
+        var on = d.EnableBluetoothControl(_tokens, _records, false);
+        Assert.Equal(new byte[] { 0x02, 0, 0x50, 0xC3 }, _fake.SetsOf(VC.RADIO.CTRL_CONFIG).Last().Data);
+        Assert.Equal(_fake.DeviceToken, _tokens.TokenFor(Serial));
+        Assert.True(on is { BluetoothControlSupported: true, BluetoothControlEnabled: true, BluetoothControlLive: true, ControlEnabled: false });
+        Assert.Equal("C0A1B2C3D4E5", on.BluetoothAddress);
+        Assert.Null(_records.RecordFor(Serial));   // Wi-Fi control is off
+
+        var token = _fake.DeviceToken;
+        d.ProvisionWifiControl(_tokens, _records, null, false);
+        d.DisableBluetoothControl(_tokens.HasToken);
+        Assert.Equal(0x01, _fake.CtrlBits);
+        token = _fake.DeviceToken;
+        d.EnableBluetoothControl(_tokens, _records, false);
+        Assert.Equal(0x03, _fake.CtrlBits);
+        Assert.Equal(token, _fake.DeviceToken);   // the one here serves both links
+    }
+
+    [Fact]
+    public void BluetoothControlAsksBeforeReplacingAnotherComputersToken()
+    {
+        _fake.DeviceToken = new byte[] { 1, 1, 1, 1, 1, 1, 1, 1 };
+        _fake.CtrlBits = 0x01;
+        var d = Device();
+        Assert.Equal(WirelessErrorKind.TokenUnknownHere, Fails(() => d.EnableBluetoothControl(_tokens, _records, false)));
+        Assert.Empty(_fake.Sets);
+        d.EnableBluetoothControl(_tokens, _records, true);
+        Assert.Equal(_fake.DeviceToken, _tokens.TokenFor(Serial));
+        Assert.NotNull(_records.RecordFor(Serial));   // the token opens Wi-Fi control as well
+
+        // Open mode needs none, so another computer's stays.
+        _tokens.Remove(Serial);
+        _fake.DeviceToken = new byte[] { 1, 1, 1, 1, 1, 1, 1, 1 };
+        _fake.CtrlBits = 0x04;
+        d.EnableBluetoothControl(_tokens, _records, false);
+        Assert.Equal(new byte[] { 1, 1, 1, 1, 1, 1, 1, 1 }, _fake.DeviceToken);
+        Assert.Equal(0x06, _fake.CtrlBits);
+    }
+
+    [Fact]
+    public void BluetoothControlThatNeverStartsIsSaid()
+    {
+        _fake.BleRefused = true;
+        Assert.Equal(WirelessErrorKind.TimedOut, Fails(() => Device().EnableBluetoothControl(_tokens, _records, false)));
     }
 
     [Fact]
@@ -384,7 +476,7 @@ public sealed class WifiAdoptionTests : IDisposable
         var on = Device().ProvisionWifiControl(_tokens, _records, null, false);
         Assert.True(on.ControlEnabled);
         Assert.False(on.ControlLive);
-        Assert.Equal(("Inactive", WirelessTint.Orange), Wireless.Pill(on.ControlLive, on.ControlEnabled));
+        Assert.Equal(("Not ready yet", WirelessTint.Orange), Wireless.Pill(on.ControlLive, on.ControlEnabled));
         Assert.NotNull(Wireless.ControlWarning(on.ControlEnabled, on.ControlLive, on.WifiState));
     }
 
@@ -453,6 +545,34 @@ public sealed class WifiAdoptionTests : IDisposable
         d.JoinWifi("ExampleNet", "ignored-for-open", WifiSecurity.Open, _tokens.HasToken);
         Assert.Empty(_fake.SetsOf(VC.RADIO.WIFI_PASSPHRASE));
         Assert.Equal(new byte[] { 1 }, _fake.SetsOf(VC.RADIO.WIFI_COMMIT).Single().Data);
+    }
+
+    /// <summary>The firmware starts no new join for a record it already holds: the
+    /// old FAILED is not this attempt's, and Wi-Fi off and on tries again.</summary>
+    [Fact]
+    public void ReenteringANetworkThatHadFailedTriesItAgain()
+    {
+        _fake.Preset(state: 5, attempts: 4, joins: 0, ssid: "ExampleNet", reason: 1);
+        _fake.SameRecordAsStored = true;
+        var joined = Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken);
+        Assert.Equal("192.0.2.10", joined.IpAddress);
+        Assert.Equal(new byte[] { 0, 1 }, _fake.SetsOf(VC.RADIO.WIFI_ENABLE).Select(s => s.Data[0]));
+    }
+
+    [Fact]
+    public void TheStoredNetworkKeepsItsKeyWithNoPassword()
+    {
+        _fake.Preset(state: 5, attempts: 4, joins: 0, ssid: "ExampleNet", reason: 1);
+        Device().JoinWifi("ExampleNet", "", WifiSecurity.Auto, _tokens.HasToken);
+        Assert.Empty(_fake.SetsOf(VC.RADIO.WIFI_PASSPHRASE));
+        Assert.Equal(new byte[] { 0 }, _fake.SetsOf(VC.RADIO.WIFI_COMMIT).Single().Data);
+    }
+
+    [Fact]
+    public void ARefusedCommandIsNotAMissingRadio()
+    {
+        _fake.Script[VC.RADIO.WIFI_ENABLE.Id] = new Queue<LinkStatus>(new[] { LinkStatus.VcUnknown });
+        Assert.Equal(WirelessErrorKind.DeviceRefused, Fails(() => Device().SetWifiJoin(false, _tokens.HasToken)));
     }
 
     [Fact]
@@ -561,7 +681,10 @@ public sealed class WifiAdoptionTests : IDisposable
     public void ResetClearsEverythingAndDropsTheTokenAndRecord()
     {
         var d = Adopted();
-        var snap = d.ResetWirelessSettings(_tokens, _records);
+        var ble = new BleDeviceRecords(Path.Combine(_dir, "ble.json"));
+        ble.Save(new BleDeviceRecord { Serial = Serial, ControlOn = true });
+        var snap = d.ResetWirelessSettings(_tokens, _records, ble);
+        Assert.Null(ble.RecordFor(Serial));
         Assert.Equal(new byte[] { 1 }, _fake.SetsOf(VC.RADIO.WIFI_FORGET).Single().Data);
         Assert.Null(snap.Ssid);
         Assert.False(snap.ControlEnabled);

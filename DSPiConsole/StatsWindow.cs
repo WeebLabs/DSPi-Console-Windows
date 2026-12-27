@@ -17,7 +17,7 @@ namespace DSPiConsole;
 /// their own, shown only when the device reports them. The 2 s figures rebuild
 /// the columns they live in; buffer samples update their rows in place.
 /// </summary>
-public sealed class StatsWindow : Window
+public sealed partial class StatsWindow : Window
 {
     private static readonly Color Green = Color.FromArgb(255, 48, 209, 88);
     private static readonly Color Yellow = Color.FromArgb(255, 255, 214, 10);
@@ -90,7 +90,7 @@ public sealed class StatsWindow : Window
 
     private static Grid TitleRow(FrameworkElement left, FrameworkElement right)
     {
-        var g = new Grid { Padding = new Thickness(0, 2, 0, 2) };
+        var g = new Grid { Padding = new Thickness(0, 2, 0, 2), ColumnSpacing = 12 };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.Children.Add(left);
@@ -99,16 +99,23 @@ public sealed class StatsWindow : Window
         return g;
     }
 
+    /// <summary>Wraps rather than run into its value.</summary>
+    private static TextBlock RowTitle(string title) => new()
+    {
+        Text = title, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center,
+        TextWrapping = TextWrapping.Wrap,
+    };
+
     private FrameworkElement Info(string title, string value) => TitleRow(
-        new TextBlock { Text = title, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center },
+        RowTitle(title),
         new TextBlock { Text = value, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas") });
 
     /// <summary>An <see cref="Info"/> row with a tooltip and an optional
     /// warning colour on its value.</summary>
-    private FrameworkElement Info(string title, string value, string tip, Color? warn = null)
+    private FrameworkElement Info(string title, string value, string? tip, Color? warn = null)
     {
         var row = TitleRow(
-            new TextBlock { Text = title, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center },
+            RowTitle(title),
             new TextBlock
             {
                 Text = value, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"),
@@ -125,42 +132,42 @@ public sealed class StatsWindow : Window
     {
         var rows = new List<FrameworkElement>
         {
-            Info("Fill Target", $"{h.TargetFrames} frames ({OutputLatency.FormatMs(h.TargetUs)})",
-                "How full the output rings are kept, set by Latency in Settings › General › Device"),
-            Info("Underrun Episodes", h.UnderrunEpisodes.ToString(),
-                "Times the outputs ran dry while a source owed audio. A host that pauses its stream does not count.",
+            Info("Audio kept in reserve", $"{h.TargetFrames} frames ({OutputLatency.FormatMs(h.TargetUs)})",
+                "How much audio the outputs hold ready, set by \"Delay between input and output\" in Settings › General › Device"),
+            Info("Times the outputs ran dry", h.UnderrunEpisodes.ToString(),
+                "Counted only while a source was playing. A computer that pauses its stream does not count.",
                 h.UnderrunEpisodes > 0 ? Red : null),
-            Info("Refused Blocks", h.RefusedBlocks.ToString(),
-                "Audio blocks dropped because the rings had no room for them",
+            Info("Audio blocks dropped", h.RefusedBlocks.ToString(),
+                "Dropped because the outputs had no room for them",
                 h.RefusedBlocks > 0 ? Orange : null),
-            Info("Lowest Fill", h.LowestPrewriteFill is { } f ? $"{f} frames" : "-",
-                "The emptiest any output ring got just before new audio arrived, since the watermarks were reset. Near zero means the margin is thin."),
-            Info("Worst Input Gap", RingHealth.FormatGapUs(h.WorstInputGapUs),
-                "Longest wait between input deliveries since the watermarks were reset"),
-            Info("Worst USB Gap", RingHealth.FormatGapUs(h.WorstUsbPacketGapUs),
-                "Longest gap between USB audio packets since the watermarks were reset. Long gaps are the host pausing its stream."),
-            Info("Over-Budget Steps", h.OverBudgetSteps.ToString(),
-                "Background tasks that ran past their time slice in the device's main loop",
+            Info("Smallest reserve reached", h.LowestPrewriteFill is { } f ? $"{f} frames" : "-",
+                "The least audio any output held just before more arrived, since the last reset here. Near zero means it almost ran dry."),
+            Info("Longest wait for input audio", RingHealth.FormatGapUs(h.WorstInputGapUs),
+                "Since the last reset here"),
+            Info("Longest wait for USB audio", RingHealth.FormatGapUs(h.WorstUsbPacketGapUs),
+                "Since the last reset here. A long wait means the computer paused its stream."),
+            Info("Background tasks that ran long", h.OverBudgetSteps.ToString(),
+                "They took more than their share of the processor's time",
                 h.OverBudgetSteps > 0 ? Orange : null),
         };
         if (h.PwmLateWrites > 0 || _main.AnySlotIsPwm)
-            rows.Add(Info("PWM Late Writes", h.PwmLateWrites.ToString(),
-                "Times audio reached a PWM output after it had already played that point, over all slots since boot. Reset Watermarks does not clear it.",
+            rows.Add(Info("Audio too late for a PWM output", h.PwmLateWrites.ToString(),
+                "Times audio reached a PWM output after it had already played that point, over all outputs since the device started. Reset Lowest and Highest does not clear it.",
                 h.PwmLateWrites > 0 ? Orange : null));
         if (h.SpdifInputRateMilliHz != 0)
-            rows.Add(Info("S/PDIF Input Rate",
+            rows.Add(Info("Sample rate of the S/PDIF input",
                 (h.SpdifInputRateMilliHz / 1000.0).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " Hz",
                 "The sample rate the S/PDIF receiver measures from the incoming stream"));
         if (h.VcxoTrimCentiPpm != 0)
-            rows.Add(Info("Clock Trim",
+            rows.Add(Info("Audio clock correction",
                 (h.VcxoTrimCentiPpm / 100.0).ToString("+0.00;-0.00", System.Globalization.CultureInfo.InvariantCulture) + " ppm",
                 "How far the device is pulling its audio clock to follow the input source"));
-        return Section("OUTPUT RING HEALTH", rows.ToArray());
+        return Section("OUTPUT AUDIO RESERVE", rows.ToArray());
     }
 
     /// <summary>A row whose value carries a coloured state dot.</summary>
     private FrameworkElement State(string title, Color color, string value) => TitleRow(
-        new TextBlock { Text = title, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center },
+        RowTitle(title),
         new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 4,
@@ -188,8 +195,8 @@ public sealed class StatsWindow : Window
                 new TextBlock { Text = label, FontSize = 8, Foreground = _secondary, HorizontalAlignment = HorizontalAlignment.Right },
             },
         };
-        if (over is { } o) values.Children.Add(Figure(o, "over", Orange));
-        if (under is { } u) values.Children.Add(Figure(u, "under", Red));
+        if (over is { } o) values.Children.Add(Figure(o, "lost", Orange));
+        if (under is { } u) values.Children.Add(Figure(u, "times", Red));
         return TitleRow(titles, values);
     }
 
@@ -212,18 +219,18 @@ public sealed class StatsWindow : Window
 
         _left.Children.Clear();
         _left.Children.Add(Section("DEVICE INFORMATION",
-            Info("Platform", _vm.Platform), Info("Firmware", _vm.Firmware), Info("Serial", _vm.Serial),
-            Info("Reconnects", _vm.ReconnectCount.ToString())));
+            Info("Type of board", _vm.Platform), Info("Firmware version", _vm.Firmware), Info("Serial number", _vm.Serial),
+            Info("Reconnected since start", _vm.ReconnectCount.ToString())));
         _left.Children.Add(Rule());
         _left.Children.Add(Section("SYSTEM INFORMATION",
-            Info("Clock Frequency", $"{_vm.ClockHz / 1_000_000.0:0.0} MHz"),
-            Info("Core Voltage", $"{_vm.CoreMillivolts / 1000.0:0.00} V"),
-            Info("Sample Rate", $"{_vm.SampleRateHz / 1000.0:0.0} kHz"),
-            Info("Temperature", $"{_vm.TempCentiC / 100.0:0.0} °C")));
+            Info("Processor speed", $"{_vm.ClockHz / 1_000_000.0:0.0} MHz"),
+            Info("Processor voltage", $"{_vm.CoreMillivolts / 1000.0:0.00} V"),
+            Info("Audio sample rate", $"{_vm.SampleRateHz / 1000.0:0.0} kHz"),
+            Info("Processor temperature", $"{_vm.TempCentiC / 100.0:0.0} °C")));
         _left.Children.Add(Rule());
         _left.Children.Add(Section("AUDIO OUTPUT",
-            Counter("USB Ring", "ISR → Main Loop", _vm.UsbRingOverruns, null),
-            Counter("Buffer Pool", "USB → DMA", null, _vm.SpdifUnderruns)));
+            Counter("USB audio lost on arrival", "Packets the device had no room for", _vm.UsbRingOverruns, null),
+            Counter("Gaps in the USB audio", "Times none came for over 2 ms", null, _vm.SpdifUnderruns)));
         if (_vm.RingHealth is { } health)
         {
             _left.Children.Add(Rule());
@@ -235,12 +242,12 @@ public sealed class StatsWindow : Window
         {
             _middle.Children.Add(_starvation);
             _middle.Children.Add(Rule());
-            var reset = new Button { Content = "Reset Watermarks", FontSize = 11, Padding = new Thickness(8, 2, 8, 3), MinHeight = 0 };
+            var reset = new Button { Content = "Reset Lowest and Highest", FontSize = 11, Padding = new Thickness(8, 2, 8, 3), MinHeight = 0 };
             reset.Click += (_, _) => _vm.ResetWatermarks();
             var flags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
             flags.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _streamingDot, new TextBlock { Text = "Audio Streaming", FontSize = 10, Foreground = _secondary } } });
             var buffers = new StackPanel { Spacing = 12 };
-            buffers.Children.Add(TitleRow(SectionLabel("BUFFER FILL LEVELS"), reset));
+            buffers.Children.Add(TitleRow(SectionLabel("HOW FULL EACH OUTPUT'S BUFFER IS"), reset));
             buffers.Children.Add(flags);
             buffers.Children.Add(_bufferRows);
             _middle.Children.Add(buffers);
@@ -253,7 +260,7 @@ public sealed class StatsWindow : Window
     private void RefreshStarvation()
     {
         _starvation.Children.Clear();
-        _starvation.Children.Add(SectionLabel("SPDIF DMA STARVATION"));
+        _starvation.Children.Add(SectionLabel("TIMES AN OUTPUT WENT SILENT"));
         var totalValues = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         if (_vm.StarvationDelta > 0)
             totalValues.Children.Add(new Border
@@ -267,7 +274,7 @@ public sealed class StatsWindow : Window
             Text = _vm.StarvationTotal.ToString(), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"),
             Foreground = _vm.StarvationTotal > 0 ? new SolidColorBrush(Red) : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
         });
-        _starvation.Children.Add(TitleRow(new TextBlock { Text = "Total", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center }, totalValues));
+        _starvation.Children.Add(TitleRow(new TextBlock { Text = "All outputs together", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center }, totalValues));
         int instances = Math.Max((int)_vm.Buffers.NumSpdif, 2);
         for (int i = 0; i < instances && i < 4; i++)
         {
@@ -281,9 +288,9 @@ public sealed class StatsWindow : Window
                 }));
         }
         _sinceLast = new TextBlock { FontSize = 10, Foreground = _secondary, FontFamily = new FontFamily("Cascadia Code, Consolas") };
-        _starvation.Children.Add(TitleRow(new TextBlock { Text = "Time since last event", FontSize = 10, Foreground = _secondary }, _sinceLast));
+        _starvation.Children.Add(TitleRow(new TextBlock { Text = "Time since it last happened", FontSize = 10, Foreground = _secondary }, _sinceLast));
         string between = _vm.StarvationLastEvent is { } last && _vm.StarvationPreviousEvent is { } prev ? Elapsed(last - prev) : "-";
-        _starvation.Children.Add(TitleRow(new TextBlock { Text = "Time between last two", FontSize = 10, Foreground = _secondary },
+        _starvation.Children.Add(TitleRow(new TextBlock { Text = "Time between the last two", FontSize = 10, Foreground = _secondary },
             new TextBlock { Text = between, FontSize = 10, Foreground = _secondary, FontFamily = new FontFamily("Cascadia Code, Consolas") }));
         UpdateSince();
     }
@@ -323,65 +330,68 @@ public sealed class StatsWindow : Window
             };
             var rows = new List<FrameworkElement>
             {
-                State("State", stateColor, stateText),
-                Info("Active Source", rx.ActiveSource switch
+                State("State of the input", stateColor, stateText),
+                Info("Input in use", rx.ActiveSource switch
                 {
                     InputSource.Spdif => "S/PDIF 1", InputSource.Spdif2 => "S/PDIF 2", InputSource.Spdif3 => "S/PDIF 3",
                     InputSource.Spdif4 => "S/PDIF 4", InputSource.I2s => "I2S",
-                    InputSource.Adat => "ADAT", InputSource.Bluetooth => "Bluetooth", _ => "USB",
+                    InputSource.Adat => "ADAT", InputSource.Bluetooth => "Bluetooth",
+                    InputSource.AirPlay => "AirPlay", InputSource.Vban => "VBAN", _ => "USB",
                 }),
-                Info("Sample Rate", locked && rx.SampleRate > 0 ? $"{rx.SampleRate / 1000.0:0.0} kHz" : "-"),
-                Info("Lock Count", rx.LockCount.ToString()),
-                Info("Loss Count", rx.LossCount.ToString()),
-                Info("Parity Errors", locked ? rx.ParityErrors.ToString() : "-"),
-                Info("FIFO Fill", locked ? $"{rx.FifoFillPct}%" : "-"),
-                Info("RX Pin", $"GPIO {_vm.SpdifActivePin}"),
+                Info("Sample rate received", locked && rx.SampleRate > 0 ? $"{rx.SampleRate / 1000.0:0.0} kHz" : "-"),
+                Info("Times a signal was found", rx.LockCount.ToString()),
+                Info("Times the signal was lost", rx.LossCount.ToString()),
+                Info("Damaged samples received", locked ? rx.ParityErrors.ToString() : "-"),
+                Info("Receive buffer in use", locked ? $"{rx.FifoFillPct}%" : "-"),
+                Info("Pin in use", $"GPIO {_vm.SpdifActivePin}"),
             };
             // IEC 60958 channel status, only when locked.
             if (locked && _vm.SpdifChannelStatus is { Length: >= 24 } cs)
             {
                 rows.Add(Rule());
-                rows.Add(SectionLabel("CHANNEL STATUS"));
-                rows.Add(Info("Format", (cs[0] & 0x01) == 0 ? "Consumer" : "Professional"));
-                rows.Add(Info("Audio", (cs[0] & 0x02) == 0 ? "PCM" : "Non-PCM"));
-                rows.Add(Info("Category", cs[1] switch
+                rows.Add(SectionLabel("WHAT THE SOURCE SAYS ABOUT ITS AUDIO"));
+                rows.Add(Info("Kind of equipment", (cs[0] & 0x01) == 0 ? "Consumer" : "Professional"));
+                rows.Add(Info("Kind of audio", (cs[0] & 0x02) == 0 ? "PCM" : "Non-PCM"));
+                rows.Add(Info("Type of source", cs[1] switch
                 {
                     0x00 => "General", 0x01 => "CD Player", 0x02 => "DAT", 0x03 => "DCC", 0x04 => "MiniDisc",
                     0x06 => "Synthesizer", 0x08 => "Broadcast Receiver", 0x09 => "Musical Instrument",
                     0x0A => "A/D Converter", 0x0C => "Mixer", 0x0D => "Rate Converter", 0x0E => "Sampler",
                     0x0F => "Digital Signal Processor", var c => $"0x{c:X2}",
                 }));
-                rows.Add(Info("Word Length", (cs[4] & 0x0F) switch
+                rows.Add(Info("Bits per sample", (cs[4] & 0x0F) switch
                 {
                     0x00 => "Not indicated", 0x02 => "16-bit", 0x04 => "20-bit", 0x08 => "17-bit", 0x0A => "22-bit", 0x0B => "24-bit", _ => "-",
                 }));
-                rows.Add(Info("Copy", (cs[0] & 0x04) != 0 ? "Permitted" : "Prohibited"));
+                rows.Add(Info("Copying the audio", (cs[0] & 0x04) != 0 ? "Permitted" : "Prohibited"));
             }
             // IEC 61937 bitstream (AC-3 / DTS), once a burst has been seen.
             if (_vm.SpdifBitstream is { } bs && (bs.IsBitstream || bs.BurstCount > 0))
             {
                 rows.Add(Rule());
-                rows.Add(SectionLabel("BITSTREAM"));
-                rows.Add(Info("Format", bs.Badge));
-                rows.Add(Info("Data Type", bs.DataType == 0xFF ? "-" : bs.DataType.ToString()));
-                rows.Add(Info("Burst Period", bs.BurstPeriod == 0 ? "-" : $"{bs.BurstPeriod} frames"));
-                rows.Add(Info("Bursts", bs.BurstCount.ToString()));
-                rows.Add(Info("Pc Error", (bs.Flags & Core.Models.BitstreamDecode.FlagPcError) != 0 ? "Yes" : "No"));
+                rows.Add(SectionLabel("SURROUND STREAM"));
+                rows.Add(Info("Stream format", bs.Badge));
+                rows.Add(Info("Stream type number", bs.DataType == 0xFF ? "-" : bs.DataType.ToString()));
+                rows.Add(Info("Distance between data bursts", bs.BurstPeriod == 0 ? "-" : $"{bs.BurstPeriod} frames"));
+                rows.Add(Info("Data bursts received", bs.BurstCount.ToString()));
+                rows.Add(Info("Stream reports an error", (bs.Flags & Core.Models.BitstreamDecode.FlagPcError) != 0 ? "Yes" : "No"));
                 if (bs.IsDecoding)
                 {
-                    rows.Add(Info("Decode Load", $"{bs.DecodeCpuPct}%"));
-                    rows.Add(Info("Late Blocks", bs.LateBlocks == 255 ? "255+" : bs.LateBlocks.ToString()));
+                    rows.Add(Info("Processor time for decoding", $"{bs.DecodeCpuPct}%"));
+                    rows.Add(Info("Decoded blocks that came late", bs.LateBlocks == 255 ? "255+" : bs.LateBlocks.ToString()));
                 }
             }
             Add(Section("S/PDIF INPUT", rows.ToArray()));
         }
 
+        if (WirelessSection() is { } wireless) Add(wireless);
+
         if (_vm.LgSoundSync is { } lg)
             Add(Section("LG SOUND SYNC",
-                Info("Enabled", lg.Enabled ? "Yes" : "No"),
-                State("Present", lg.Present ? Green : Gray, lg.Present ? "Yes" : "No"),
-                Info("TV Volume", lg.Volume == 0xFF ? "-" : $"{lg.Volume} / 100"),
-                Info("TV Mute", lg.Muted ? "On" : "Off")));
+                Info("Turned on", lg.Enabled ? "Yes" : "No"),
+                State("TV detected", lg.Present ? Green : Gray, lg.Present ? "Yes" : "No"),
+                Info("Volume sent by the TV", lg.Volume == 0xFF ? "-" : $"{lg.Volume} / 100"),
+                Info("Muted by the TV", lg.Muted ? "On" : "Off")));
 
         if (_vm.Adat is { } adat)
         {
@@ -390,13 +400,13 @@ public sealed class StatsWindow : Window
                 : !adat.RateOk ? ("Suspended (rate above 48 kHz)", Orange)
                 : ("Enabled", Yellow);
             Add(Section("ADAT BULK OUTPUT",
-                State("State", color, text),
-                Info("Streaming", adat.Active ? "Yes" : "No"),
-                Info("Rate Supported", adat.RateOk ? "Yes" : "No"),
-                Info("Data Pin", $"GPIO {adat.Pin}"),
-                Info("Resync Count", adat.ResyncCount.ToString()),
+                State("State of the output", color, text),
+                Info("Sending audio", adat.Active ? "Yes" : "No"),
+                Info("Works at this sample rate", adat.RateOk ? "Yes" : "No"),
+                Info("Pin in use", $"GPIO {adat.Pin}"),
+                Info("Times it was restarted", adat.ResyncCount.ToString()),
                 // Should stay 0: nonzero flags a stalled main loop or a DMA fault.
-                Info("Slip Count", adat.SlipCount.ToString())));
+                Info("Times it lost its place", adat.SlipCount.ToString())));
         }
 
         // Shown only while the device is the I2S clock slave.
@@ -407,12 +417,12 @@ public sealed class StatsWindow : Window
                 I2sSlaveState.Acquiring => Yellow, I2sSlaveState.Relocking => Orange, I2sSlaveState.Locked => Green, _ => Gray,
             };
             Add(Section("I2S INPUT (SLAVE CLOCK)",
-                State("State", color, i2s.StateText),
-                Info("Detected Rate", i2s.DetectedRateText),
+                State("State of the input", color, i2s.StateText),
+                Info("Sample rate detected", i2s.DetectedRateText),
                 // Nonzero but never locked: an unsupported rate or a wrong BCK ratio.
-                Info("Measured Rate", i2s.MeasuredHz > 0 ? $"{i2s.MeasuredHz:N0} Hz" : "-"),
-                Info("Lock Count", i2s.LockCount.ToString()),
-                Info("Loss Count", i2s.LossCount.ToString())));
+                Info("Sample rate measured", i2s.MeasuredHz > 0 ? $"{i2s.MeasuredHz:N0} Hz" : "-"),
+                Info("Times a clock was found", i2s.LockCount.ToString()),
+                Info("Times the clock was lost", i2s.LossCount.ToString())));
         }
     }
 
@@ -534,7 +544,7 @@ public sealed class StatsWindow : Window
         Grid.SetColumn(name, 1);
         header.Children.Add(name);
         var range = new TextBlock { FontSize = 9, Foreground = _secondary, FontFamily = new FontFamily("Cascadia Code, Consolas"), VerticalAlignment = VerticalAlignment.Center };
-        ToolTipService.SetToolTip(range, "Lowest and highest fill since the watermarks were reset");
+        ToolTipService.SetToolTip(range, "Lowest and highest since the last reset here");
         Grid.SetColumn(range, 2);
         header.Children.Add(range);
         var fill = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };

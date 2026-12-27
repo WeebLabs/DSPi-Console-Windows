@@ -4,6 +4,7 @@ using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Usb.Transport;
+using DSPiConsole.Usb.Transport.Ble;
 using DSPiConsole.Usb.Transport.Wifi;
 
 namespace DSPiConsole.Usb;
@@ -69,6 +70,11 @@ public partial class DspDevice
     public WifiControlConfig? GetWifiControlConfig() =>
         Get(VC.RADIO.CTRL_CONFIG, 0, WifiControlConfig.Length, out var d) == LinkStatus.Ok ? WifiControlConfig.FromReply(d) : null;
 
+    /// <summary>RADIO.BLE_STATUS, or null where the firmware has no Bluetooth control.</summary>
+    public BleControlStatus? GetBleControlStatus() =>
+        Implements(VC.RADIO.BLE_STATUS, get: true)
+        && Get(VC.RADIO.BLE_STATUS, 0, BleControlStatus.Length, out var d) == LinkStatus.Ok ? BleControlStatus.FromReply(d) : null;
+
     /// <summary>RADIO.WIFI_SSID GET: the stored network, or null.</summary>
     public string? GetWifiSsid() =>
         Get(VC.RADIO.WIFI_SSID, 0, RadioReplies.SsidLength, out var d) == LinkStatus.Ok ? RadioReplies.Ssid(d) : null;
@@ -123,33 +129,42 @@ public partial class DspDevice
         var token = !ctrl.TokenProvisioned ? WifiTokenState.NotSet
             : hasToken(serial) ? WifiTokenState.SetOnThisPc : WifiTokenState.SetByAnotherComputer;
         bool joined = wifi.State == WifiJoinState.Joined;
+        byte bits = ctrl.BitsToHold;
+        // Only a line of the page: a refusal hides it.
+        var country = Get(VC.RADIO.WIFI_COUNTRY, 0, WifiCountry.Length, out var cc) == LinkStatus.Ok ? WifiCountry.FromReply(cc) : null;
+        var ble = GetBleControlStatus();
         return new RadioSnapshot
         {
             Serial = serial, Mac = mac, WifiState = wifi.State, WifiReason = wifi.Reason, WifiEnabled = enabled,
             Ssid = ssid, Rssi = joined ? wifi.Rssi : null, Channel = joined ? wifi.Channel : null, IpAddress = ip,
+            Country = country, Saving = wifi.WritePending,
             // CTRL_CONFIG flag 2 only mirrors the stored switch (ctrl_wire_config);
             // control is reachable once the device is also joined with an address.
-            ControlEnabled = ctrl.UdpStored, ControlLive = ctrl.UdpLive && joined && ip != null, TokenState = token,
-            Port = ctrl.PortInUse, StoredPort = ctrl.StoredPort, OpenMode = ctrl.OpenStored, OpenModeLive = ctrl.OpenLive,
+            ControlEnabled = (bits & WifiControlConfig.UdpBit) != 0, ControlLive = ctrl.UdpLive && joined && ip != null, TokenState = token,
+            Port = ctrl.PortInUse, StoredPort = ctrl.StoredPort, OpenMode = (bits & WifiControlConfig.OpenBit) != 0, OpenModeLive = ctrl.OpenLive,
+            BluetoothControlEnabled = (bits & WifiControlConfig.BleBit) != 0, BluetoothControlLive = ctrl.BleLive,
+            BluetoothControlSupported = Implements(VC.RADIO.BLE_STATUS, get: true), BluetoothAddress = ble?.Address,
         };
     }
 
     /// <summary>
     /// Send a network and wait for the join and an address. The password goes
     /// to the device and is wiped here; nothing keeps it. An empty password
-    /// with Automatic is committed as an open network.
+    /// with Automatic keeps the stored key for the stored network, and joins
+    /// any other as open.
     /// </summary>
     public RadioSnapshot JoinWifi(string ssid, string password, WifiSecurity security,
         Func<string, bool> hasToken, Action<WifiJoinStage>? progress = null)
     {
         if (Wireless.ValidateJoin(ssid, password, security) is { } invalid)
             throw new WirelessException(WirelessFailure.Of(invalid));
-        var commit = Wireless.CommitSecurity(security, password);
-        byte[] key = commit == WifiSecurity.Open ? Array.Empty<byte>() : Encoding.ASCII.GetBytes(password);
+        byte[] key = security == WifiSecurity.Open ? Array.Empty<byte>() : Encoding.ASCII.GetBytes(password);
         try
         {
             EnsureRadio();
             progress?.Invoke(WifiJoinStage.SendingNetwork);
+            var commit = Wireless.CommitSecurity(security, password,
+                sameNetwork: RadioReplies.Ssid(RadioRead(VC.RADIO.WIFI_SSID, RadioReplies.SsidLength)) == ssid);
             Write(VC.RADIO.WIFI_SSID, SetWifiSsid(Encoding.UTF8.GetBytes(ssid)));
             if (key.Length > 0)
             {
@@ -163,13 +178,8 @@ public partial class DspDevice
             // through, and its join count tells the new join from the old.
             var baseline = ReadWifiStatus();
             WaitForRadioWrite();
-            // The landed write restarts the join (wifi_join_set zeroes the attempt
-            // count and leaves Joined) only when the record changed. Still joined
-            // with the same join count means the device already held this network.
-            var landed = ReadWifiStatus();
             progress?.Invoke(WifiJoinStage.Connecting);
-            if (!(landed.State == WifiJoinState.Joined && landed.Joins == baseline.Joins))
-                WaitForJoin(baseline.Joins);
+            WaitForJoin(baseline);
             progress?.Invoke(WifiJoinStage.WaitingForAddress);
             WaitForAddress();
             return ReadRadioSnapshot(hasToken);
@@ -200,9 +210,7 @@ public partial class DspDevice
 
     /// <summary>
     /// Provision a fresh token and switch UDP control on (adoption). Port 0 is
-    /// the firmware default. The token goes into <paramref name="tokens"/>
-    /// before the device, since a token on the device that no store holds locks
-    /// everyone out; a failed device write puts the store back. With
+    /// the firmware default. With
     /// <paramref name="allowReplace"/> false a token this PC does not hold is
     /// left alone (<see cref="WirelessErrorKind.TokenUnknownHere"/>): replacing it
     /// locks its holder out, so the page asks first.
@@ -216,11 +224,86 @@ public partial class DspDevice
         if (snap.TokenState == WifiTokenState.SetByAnotherComputer && !allowReplace)
             throw new WirelessException(WirelessFailure.Of(WirelessErrorKind.TokenUnknownHere));
 
-        var saved = tokens.SaveState(snap.Serial);
+        ReplaceToken(tokens, snap.Serial);
+        // Bluetooth and open mode bits are kept: a new token does not change who may connect.
+        var before = ReadControlConfig();
+        WriteRetryingBusy(VC.RADIO.CTRL_CONFIG, () => SetWifiControlConfig((byte)(before.BitsToHold | WifiControlConfig.UdpBit), p));
+        WaitForRadioWrite();
+        var ctrl = Poll(WifiTiming.LiveTimeout, WifiTiming.LivePoll, () =>
+        {
+            var c = ReadControlConfig();
+            return c.TokenProvisioned && c.UdpLive ? c : null;
+        });
+        SaveWifiRecord(records, snap, ctrl.PortInUse, deviceName);
+        return ReadRadioSnapshot(tokens.HasToken);
+    }
+
+    private static void SaveWifiRecord(WifiDeviceRecords records, RadioSnapshot snap, ushort port, string? deviceName)
+    {
+        var existing = records.RecordFor(snap.Serial);
+        records.Save(new WifiDeviceRecord
+        {
+            Serial = snap.Serial, Mac = snap.Mac,
+            Name = !string.IsNullOrWhiteSpace(deviceName) ? deviceName! : existing?.Name ?? "",
+            Port = port != 0 ? port : WifiControlConfig.DefaultPort,
+            LastHost = snap.IpAddress ?? existing?.LastHost,
+            TokenSetHere = true,
+            AdoptedAt = existing?.AdoptedAt ?? DateTimeOffset.Now,
+        });
+    }
+
+    /// <summary>
+    /// Switch Bluetooth control on. It shares the token with Wi-Fi control, so
+    /// one this PC holds is kept; with none set, a fresh one goes in first
+    /// (none is needed in open mode). A token another computer set is replaced
+    /// only with <paramref name="allowReplace"/>, as for Wi-Fi control.
+    /// </summary>
+    public RadioSnapshot EnableBluetoothControl(WifiTokenStore tokens, WifiDeviceRecords records, bool allowReplace,
+        string? deviceName = null)
+    {
+        var snap = ReadRadioSnapshot(tokens.HasToken);
+        if (!snap.BluetoothControlSupported) throw new WirelessException(WirelessFailure.Of(WirelessErrorKind.BluetoothUnsupported));
+        if (!snap.OpenMode && snap.TokenState != WifiTokenState.SetOnThisPc)
+        {
+            if (snap.TokenState == WifiTokenState.SetByAnotherComputer && !allowReplace)
+                throw new WirelessException(WirelessFailure.Of(WirelessErrorKind.TokenUnknownHere));
+            ReplaceToken(tokens, snap.Serial);
+            // The new token opens Wi-Fi control too, where that is on.
+            if (snap.ControlEnabled) SaveWifiRecord(records, snap, snap.Port, deviceName);
+        }
+        var before = ReadControlConfig();
+        WriteRetryingBusy(VC.RADIO.CTRL_CONFIG,
+            () => SetWifiControlConfig((byte)(before.BitsToHold | WifiControlConfig.BleBit), before.StoredPort));
+        WaitForRadioWrite();
+        Poll(WifiTiming.LiveTimeout, WifiTiming.LivePoll, () => ReadControlConfig() is { BleLive: true } c ? c : null);
+        return ReadRadioSnapshot(tokens.HasToken);
+    }
+
+    /// <summary>Bluetooth control off; the token, open mode and Wi-Fi control stay.</summary>
+    public RadioSnapshot DisableBluetoothControl(Func<string, bool> hasToken) =>
+        ChangeControlBits(b => (byte)(b & ~WifiControlConfig.BleBit), hasToken);
+
+    /// <summary>A new token; any other holder loses access. Which control links
+    /// are on does not change: with Wi-Fi control off it stays off.</summary>
+    public RadioSnapshot RegenerateWifiToken(WifiTokenStore tokens, WifiDeviceRecords records, string? deviceName = null)
+    {
+        var snap = ReadRadioSnapshot(tokens.HasToken);
+        if (snap.ControlEnabled) return ProvisionWifiControl(tokens, records, null, allowReplace: true, deviceName);
+        ReplaceToken(tokens, snap.Serial);
+        return ReadRadioSnapshot(tokens.HasToken);
+    }
+
+    /// <summary>A fresh token, without touching the enable bits. It goes into
+    /// <paramref name="tokens"/> before the device, since a token on the device
+    /// that no store holds locks everyone out; a failed device write puts the
+    /// store back.</summary>
+    private void ReplaceToken(WifiTokenStore tokens, string serial)
+    {
+        var saved = tokens.SaveState(serial);
         var token = WifiTokenStore.MakeToken();
         try
         {
-            if (!tokens.Store(snap.Serial, token))
+            if (!tokens.Store(serial, token))
                 throw new WirelessException(WirelessFailure.Of(WirelessErrorKind.TokenStoreUnavailable));
             try
             {
@@ -237,33 +320,12 @@ public partial class DspDevice
             Array.Clear(token);
         }
         WaitForRadioWrite();
-        // Bluetooth and open mode bits are kept: a new token does not change who may connect.
-        var before = ReadControlConfig();
-        WriteRetryingBusy(VC.RADIO.CTRL_CONFIG, () => SetWifiControlConfig((byte)(before.Bits | WifiControlConfig.UdpBit), p));
-        WaitForRadioWrite();
-        var ctrl = Poll(WifiTiming.LiveTimeout, WifiTiming.LivePoll, () =>
-        {
-            var c = ReadControlConfig();
-            return c.TokenProvisioned && c.UdpLive ? c : null;
-        });
-        var existing = records.RecordFor(snap.Serial);
-        records.Save(new WifiDeviceRecord
-        {
-            Serial = snap.Serial, Mac = snap.Mac,
-            Name = !string.IsNullOrWhiteSpace(deviceName) ? deviceName! : existing?.Name ?? "",
-            Port = ctrl.PortInUse != 0 ? ctrl.PortInUse : WifiControlConfig.DefaultPort,
-            LastHost = snap.IpAddress ?? existing?.LastHost,
-            TokenSetHere = true,
-            AdoptedAt = existing?.AdoptedAt ?? DateTimeOffset.Now,
-        });
-        return ReadRadioSnapshot(tokens.HasToken);
     }
 
-    /// <summary>Switch UDP control off, keeping the stored port. The token stays
-    /// on the device and in the store, so switching back on needs no new one.
-    /// Open mode goes off with it, so switching back on never reopens the device.</summary>
+    /// <summary>Switch UDP control off, keeping the stored port, open mode and
+    /// the token, so switching back on restores the same access.</summary>
     public RadioSnapshot DisableWifiControl(Func<string, bool> hasToken) =>
-        ChangeControlBits(b => (byte)(b & ~(WifiControlConfig.UdpBit | WifiControlConfig.OpenBit)), hasToken);
+        ChangeControlBits(b => (byte)(b & ~WifiControlConfig.UdpBit), hasToken);
 
     /// <summary>Open mode on or off; the other enable bits and the port are kept.
     /// The device drops its current network controller when the bit changes.</summary>
@@ -274,7 +336,7 @@ public partial class DspDevice
     {
         EnsureRadio();
         var ctrl = ReadControlConfig();
-        WriteRetryingBusy(VC.RADIO.CTRL_CONFIG, () => SetWifiControlConfig(change(ctrl.Bits), ctrl.StoredPort));
+        WriteRetryingBusy(VC.RADIO.CTRL_CONFIG, () => SetWifiControlConfig(change(ctrl.BitsToHold), ctrl.StoredPort));
         WaitForRadioWrite();
         return ReadRadioSnapshot(hasToken);
     }
@@ -285,7 +347,7 @@ public partial class DspDevice
     /// for the device go as soon as the device accepts it, whatever the wait
     /// for the flash write says.
     /// </summary>
-    public RadioSnapshot ResetWirelessSettings(WifiTokenStore tokens, WifiDeviceRecords records)
+    public RadioSnapshot ResetWirelessSettings(WifiTokenStore tokens, WifiDeviceRecords records, BleDeviceRecords? bleRecords = null)
     {
         EnsureRadio();
         var serial = RadioReplies.Serial(RadioRead(VC.SYS.SERIAL, RadioReplies.SerialLength))
@@ -293,6 +355,7 @@ public partial class DspDevice
         WriteRetryingBusy(VC.RADIO.WIFI_FORGET, () => ForgetWireless(Bluetooth.ForgetEverything));
         tokens.Remove(serial);
         records.Remove(serial);
+        bleRecords?.Remove(serial);
         WaitForRadioWrite(WirelessErrorKind.StillSaving);
         return ReadRadioSnapshot(tokens.HasToken);
     }
@@ -354,19 +417,28 @@ public partial class DspDevice
         throw new WirelessException(WirelessFailure.Of(deadline));
     }
 
-    /// <summary>Called after the write landed, so the attempt count already
-    /// starts from zero for this network.</summary>
-    private void WaitForJoin(ushort baselineJoins)
+    /// <summary>Until this commit's join succeeds or fails. <paramref name="baseline"/>
+    /// is from before the write landed: what it already counted is not this join's doing.</summary>
+    private void WaitForJoin(WifiStatus baseline)
     {
+        int firstAttempt = baseline.Attempts;
+        if (CommitChangedNothing(baseline))
+        {
+            if (baseline.State == WifiJoinState.Joined) return;
+            RestartJoin();
+            firstAttempt = 0;
+        }
         var clock = Stopwatch.StartNew();
         while (true)
         {
             var w = ReadWifiStatus();
-            if (w.State == WifiJoinState.Joined && w.Joins != baselineJoins) return;
+            // A new join counts its attempts from zero.
+            if (w.Attempts < firstAttempt) firstAttempt = 0;
+            if (w.State == WifiJoinState.Joined && w.Joins != baseline.Joins) return;
             if (w.State == WifiJoinState.Failed) throw new WirelessException(JoinFailure(w.Reason));
             // Join switch off: the device will never try (settle enters OFF).
             if (w.State == WifiJoinState.Off) throw new WirelessException(WirelessFailure.Of(WirelessErrorKind.WifiOff));
-            if (w.Reason == WifiJoinReason.NotFound && w.Attempts >= WifiTiming.NotFoundAttempts)
+            if (w.Reason == WifiJoinReason.NotFound && w.Attempts - firstAttempt >= WifiTiming.NotFoundAttempts)
                 throw new WirelessException(WirelessFailure.Of(WirelessErrorKind.NetworkNotFound));
             if (clock.Elapsed >= WifiTiming.JoinTimeout)
                 throw new WirelessException(w.Reason switch
@@ -377,6 +449,32 @@ public partial class DspDevice
                 });
             Pause(WifiTiming.JoinPoll);
         }
+    }
+
+    /// <summary>The device joins again only when the stored settings changed: the
+    /// same network and key leave JOINED or FAILED as it was. Read a few times,
+    /// since the write shows as finished just before the new join starts.</summary>
+    private bool CommitChangedNothing(WifiStatus baseline)
+    {
+        if (baseline.State is not (WifiJoinState.Joined or WifiJoinState.Failed)) return false;
+        for (int i = 0; i < 3; i++)
+        {
+            if (i > 0) Pause(WifiTiming.JoinPoll);
+            var w = ReadWifiStatus();
+            if (w.State != baseline.State || w.Joins != baseline.Joins || w.Attempts != baseline.Attempts) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Wi-Fi off and on again, which makes the device leave FAILED and
+    /// try the stored network. Both writes queued at once would merge into no
+    /// change; whatever the wait between them says, Wi-Fi goes back on.</summary>
+    private void RestartJoin()
+    {
+        WriteRetryingBusy(VC.RADIO.WIFI_ENABLE, () => SetWifiJoinEnabled(false));
+        try { WaitForRadioWrite(); }
+        finally { WriteRetryingBusy(VC.RADIO.WIFI_ENABLE, () => SetWifiJoinEnabled(true)); }
+        WaitForRadioWrite();
     }
 
     private void WaitForAddress()
@@ -412,8 +510,6 @@ public partial class DspDevice
 
     private static WirelessException Failure(VendorCommand command, LinkStatus status) => status switch
     {
-        // A build without the radio page, or a board with no radio fitted.
-        LinkStatus.VcUnknown or LinkStatus.VcUnsupported => new WirelessException(WirelessFailure.Of(WirelessErrorKind.RadioAbsent)),
         LinkStatus.Timeout => new WirelessException(WirelessFailure.Of(WirelessErrorKind.TimedOut)),
         LinkStatus.NoDevice => new WirelessException(WirelessFailure.Of(WirelessErrorKind.Disconnected)),
         _ => Refused(command, status),

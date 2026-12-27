@@ -222,7 +222,7 @@ public class CompositeTransportTests : IDisposable
 
         await Until(() => rig.Composite.AvailableDevices.Any(d => d.Serial == RemoteSerial && d.HubId == HubId));
         Assert.Equal(1, Volatile.Read(ref asked));
-        Assert.Equal("tok", rig.Tokens.Token(HubId));
+        await Until(() => rig.Tokens.Token(HubId) == "tok");   // stored as the list comes in
         Assert.False(rig.Composite.IsRemoteActive);
         Assert.Equal(LocalBoard.Serial, rig.Composite.SelectedDevice?.Serial);
     }

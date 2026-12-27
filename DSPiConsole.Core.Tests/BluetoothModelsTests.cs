@@ -29,19 +29,19 @@ public class BluetoothModelsTests
         var idle = BluetoothLive.FromStatus(d)!;
         Assert.True(idle.On && idle.DeviceConnected && !idle.IsInputSource);
         Assert.Equal(3, idle.Bonds);
-        Assert.Equal(("Active", BluetoothLive.Tint.Green, (string?)null), idle.Pill());
+        Assert.Equal(("Ready for devices", BluetoothLive.Tint.Green, (string?)null), idle.Pill());
 
         d[0] = 0x41;   // on, but its memory is held elsewhere
-        Assert.Equal("Inactive", BluetoothLive.FromStatus(d)!.Pill().Word);
+        Assert.Equal("Not ready", BluetoothLive.FromStatus(d)!.Pill().Word);
 
         d[169] = 0x01;
-        Assert.Equal(("Waiting", BluetoothLive.Tint.Yellow, "Input source, no audio yet"),
+        Assert.Equal(("Waiting for audio", BluetoothLive.Tint.Yellow, "Bluetooth is the selected input. No audio has arrived yet."),
             BluetoothLive.FromStatus(d)!.Pill());
         d[169] = 0x03;
         BitConverter.TryWriteBytes(d.AsSpan(228), 44100u);
         var playing = BluetoothLive.FromStatus(d)!;
         Assert.Equal(44100, playing.RateHz);
-        Assert.Equal(("Playing", BluetoothLive.Tint.Green, "Input source, 44.1 kHz"), playing.Pill());
+        Assert.Equal(("Playing audio", BluetoothLive.Tint.Green, "Bluetooth is the selected input. Sample rate: 44.1 kHz."), playing.Pill());
     }
 
     [Fact]
@@ -51,13 +51,13 @@ public class BluetoothModelsTests
             new(0, settings, settings, WirelessSourceCaps.Built | WirelessSourceCaps.AutoSwitch, live);
 
         var playing = new BluetoothLive { On = true, IsInputSource = true, Playing = true, RateHz = 48000 };
-        Assert.Equal("Switched here automatically, 48.0 kHz", playing.Pill(Row(WirelessSourceLive.IsInput | WirelessSourceLive.ReturnArmed)).Detail);
-        Assert.Equal("Input source, 48.0 kHz", playing.Pill(Row(WirelessSourceLive.IsInput)).Detail);
-        Assert.Equal("Switched here automatically, no audio yet",
+        Assert.Equal("The DSPi switched to Bluetooth automatically. Sample rate: 48.0 kHz.", playing.Pill(Row(WirelessSourceLive.IsInput | WirelessSourceLive.ReturnArmed)).Detail);
+        Assert.Equal("Bluetooth is the selected input. Sample rate: 48.0 kHz.", playing.Pill(Row(WirelessSourceLive.IsInput)).Detail);
+        Assert.Equal("The DSPi switched to Bluetooth automatically. No audio has arrived yet.",
             (playing with { Playing = false }).Pill(Row(WirelessSourceLive.ReturnArmed)).Detail);
 
         var idle = new BluetoothLive { On = true };
-        Assert.Equal(("Active", BluetoothLive.Tint.Green, Bluetooth.ReachableText), idle.Pill(Row(WirelessSourceLive.Reachable)));
+        Assert.Equal(("Ready for devices", BluetoothLive.Tint.Green, Bluetooth.ReachableText), idle.Pill(Row(WirelessSourceLive.Reachable)));
         Assert.Null(idle.Pill(Row(WirelessSourceLive.Reachable, settings: 0x01)).Detail);   // auto switch is off
         Assert.Null(idle.Pill(Row(WirelessSourceLive.None)).Detail);
     }
@@ -70,9 +70,5 @@ public class BluetoothModelsTests
         Assert.Equal("2 devices paired", Bluetooth.PairedText(2));
         Assert.False(Bluetooth.CanForgetPairings(0, false));
         Assert.False(Bluetooth.CanForgetPairings(2, true));
-        Assert.Null(Bluetooth.SourceSkip(3, false, true));
-        Assert.Null(Bluetooth.SourceSkip(7, true, true));
-        Assert.Contains("is off", Bluetooth.SourceSkip(7, false, true));
-        Assert.Contains("no Bluetooth input", Bluetooth.SourceSkip(7, false, false));
     }
 }

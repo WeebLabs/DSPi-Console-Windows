@@ -27,8 +27,8 @@
         </controls:SettingsCard>
 
         <controls:SettingsCard x:Name="InstancesCard"
-                               Header="Instances"
-                               Description="Number of selectable S/PDIF inputs sharing one receiver. Each needs its own GPIO."
+                               Header="Number of S/PDIF inputs"
+                               Description="The inputs share one receiver, and one plays at a time. Each needs its own GPIO."
                                Visibility="Collapsed">
             <ComboBox x:Name="InstancesCombo" MinWidth="80" SelectionChanged="OnInstancesChanged">
                 <ComboBoxItem Content="1" Tag="1"/>
@@ -38,25 +38,21 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard0" Header="S/PDIF 1 Input"
-                               Description="GPIO pin for the first S/PDIF input.">
+        <controls:SettingsCard x:Name="RxPinCard0" Header="Pin for S/PDIF input 1">
             <ComboBox x:Name="RxPinCombo0" MinWidth="140" SelectionChanged="OnSpdifRxPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard1" Header="S/PDIF 2 Input"
-                               Description="GPIO pin for the second S/PDIF input."
+        <controls:SettingsCard x:Name="RxPinCard1" Header="Pin for S/PDIF input 2"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo1" MinWidth="140" SelectionChanged="OnSpdifRxPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard2" Header="S/PDIF 3 Input"
-                               Description="GPIO pin for the third S/PDIF input."
+        <controls:SettingsCard x:Name="RxPinCard2" Header="Pin for S/PDIF input 3"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo2" MinWidth="140" SelectionChanged="OnSpdifRxPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard3" Header="S/PDIF 4 Input"
-                               Description="GPIO pin for the fourth S/PDIF input."
+        <controls:SettingsCard x:Name="RxPinCard3" Header="Pin for S/PDIF input 4"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo3" MinWidth="140" SelectionChanged="OnSpdifRxPinChanged"/>
         </controls:SettingsCard>
@@ -74,7 +70,7 @@
              and mutes, so it shows the stream row alone. -->
         <StackPanel x:Name="DecodeSection" Spacing="4" Visibility="Collapsed">
             <TextBlock Text="AC-3 / DTS Decoding" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,16,0,4"/>
-            <controls:SettingsCard x:Name="StreamCard" Header="Stream">
+            <controls:SettingsCard x:Name="StreamCard" Header="What the input is receiving">
                 <StackPanel Orientation="Horizontal" Spacing="6">
                     <Ellipse x:Name="StreamDot" Width="8" Height="8" VerticalAlignment="Center"/>
                     <TextBlock x:Name="StreamBadge" VerticalAlignment="Center"
@@ -85,15 +81,15 @@
                                    Description="Decodes AC-3 and DTS to six channels: L, R, C, LFE, Ls, Rs. When off, these streams are muted.">
                 <ToggleSwitch x:Name="DecodeToggle" Toggled="OnDecodeToggled"/>
             </controls:SettingsCard>
-            <controls:SettingsCard x:Name="DrcCard" Header="Dynamic Range Control"
-                                   Description="AC-3 only. Applies the stream's built-in compression. Off keeps full dynamic range.">
+            <controls:SettingsCard x:Name="DrcCard" Header="Reduce the dynamic range of AC-3 audio"
+                                   Description="Applies the stream's built-in compression. Off keeps full dynamic range.">
                 <ComboBox x:Name="DrcCombo" MinWidth="100" SelectionChanged="OnDecodeOptionChanged">
                     <ComboBoxItem Content="Off" Tag="0"/>
                     <ComboBoxItem Content="Half" Tag="2"/>
                     <ComboBoxItem Content="Full" Tag="1"/>
                 </ComboBox>
             </controls:SettingsCard>
-            <controls:SettingsCard x:Name="DialnormCard" Header="Dialogue Normalisation"
+            <controls:SettingsCard x:Name="DialnormCard" Header="Even out dialogue levels between programmes"
                                    Description="Apply levels dialogue across programmes, like an AV receiver. Ignore plays the stream as coded.">
                 <ComboBox x:Name="DialnormCombo" MinWidth="100" SelectionChanged="OnDecodeOptionChanged">
                     <ComboBoxItem Content="Ignore" Tag="0"/>

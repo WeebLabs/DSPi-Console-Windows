@@ -423,12 +423,15 @@ public sealed class DeviceListening
             if (was == null || (device.Get(command, 0, 4, out var now) == LinkStatus.Ok && now.AsSpan().SequenceEqual(was))) continue;
             done &= device.SetAndWait(command, 0, was) == LinkStatus.Ok;
         }
-        // Sent even when it still reads the same: that cancels a switch the load
-        // queued. The device switches on its main loop, after a fade.
-        if (_input != null && !except.HasFlag(PresetRecall.Input))
-            done &= device.SetAndWait(VC.INPUT.SOURCE, 0, _input) == LinkStatus.Ok
-                && device.Poll(TimeSpan.FromSeconds(3), () =>
-                    device.Get(VC.INPUT.SOURCE, 0, 1, out var now) == LinkStatus.Ok && now.AsSpan().SequenceEqual(_input));
-        return done;
+        if (_input is not { Length: 1 } || except.HasFlag(PresetRecall.Input)) return done;
+        // The device switches on its main loop, after a fade.
+        bool Uses() => device.Get(VC.INPUT.SOURCE, 0, 1, out var now) == LinkStatus.Ok && now.AsSpan().SequenceEqual(_input);
+        // Asking for a wireless source counts as choosing it by hand: a device
+        // that went there for a stream would no longer go back afterwards. So it
+        // is asked for only once a switch the load queued has gone through.
+        if (WirelessSources.RowOf(_input[0]) != null && !device.Poll(TimeSpan.FromSeconds(1.5), () => !Uses())) return done;
+        // Any other is asked for even when it still reads the same, which
+        // cancels such a switch.
+        return done & (device.SetAndWait(VC.INPUT.SOURCE, 0, _input) == LinkStatus.Ok && device.Poll(TimeSpan.FromSeconds(3), Uses));
     }
 }

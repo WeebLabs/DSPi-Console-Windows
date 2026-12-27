@@ -15,6 +15,7 @@ public readonly record struct WifiAddress(string Host, ushort Port);
 /// <summary>
 /// One DISCOVER: the same datagram to every destination, replies gathered for
 /// the listen time, one advert per source IP (the first reply wins).
+/// <see cref="Reply"/> gives each one as it arrives.
 /// </summary>
 public sealed class WifiDiscoverRound
 {
@@ -28,6 +29,9 @@ public sealed class WifiDiscoverRound
     private readonly List<WifiAdvert> _replies = new();
     private readonly HashSet<string> _seenHosts = new();
     private IDisposable? _timer;
+
+    /// <summary>A reply arrived; on the socket's thread.</summary>
+    public event Action<WifiAdvert>? Reply;
 
     public WifiDiscoverRound(IWifiDiscoverSocket socket, IReadOnlyList<WifiAddress> destinations, TimeSpan listen,
         ushort seq, Action<IReadOnlyList<WifiAdvert>> completion, IWifiClock? clock = null)
@@ -68,13 +72,16 @@ public sealed class WifiDiscoverRound
 
     public void Receive(byte[] datagram, string host)
     {
+        WifiAdvert? advert;
         lock (_lock)
         {
             if (_completion == null || _seenHosts.Contains(host)) return;
-            if (WifiWire.ParseDiscoverReply(datagram, host) is not { } advert) return;
+            advert = WifiWire.ParseDiscoverReply(datagram, host);
+            if (advert == null) return;
             _seenHosts.Add(host);
             _replies.Add(advert);
         }
+        Reply?.Invoke(advert);
     }
 
     /// <summary>Closes the socket and reports. Later calls do nothing.</summary>
@@ -323,12 +330,14 @@ public static class WifiDiscoveryMerger
 }
 
 /// <summary>Every live sighting. DISCOVER sightings are keyed by source IP and
-/// expire after <see cref="MaxMissedRounds"/> rounds without a reply or
-/// <see cref="MaxAge"/>. DNS-SD sightings are keyed by instance and last until
+/// expire after <see cref="MaxMissedRounds"/> rounds without a reply, but not
+/// before <see cref="MinMissedAge"/>, or after <see cref="MaxAge"/>. DNS-SD sightings are keyed by instance and last until
 /// the browse withdraws them.</summary>
 public sealed class WifiSightingTable
 {
     public int MaxMissedRounds { get; init; } = 3;
+    /// <summary>Rounds can be a second apart, and a busy device misses a few.</summary>
+    public TimeSpan MinMissedAge { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan MaxAge { get; init; } = TimeSpan.FromSeconds(30);
 
     public sealed record Entry(WifiAdvert Advert, TimeSpan LastSeen, int MissedRounds = 0);
@@ -352,23 +361,31 @@ public sealed class WifiSightingTable
         Expire(now);
     }
 
+    /// <summary>One DISCOVER reply, applied as it arrives; the end of the round
+    /// still counts the misses.</summary>
+    public void ApplyReply(WifiAdvert reply, TimeSpan now) => _discovered[reply.Host] = new Entry(reply, now);
+
     /// <summary>Replaces the DNS-SD sightings with the browse's current set. An
-    /// unchanged advert keeps its time.</summary>
-    public void SetDnsSd(IEnumerable<WifiAdvert> adverts, TimeSpan now)
+    /// unchanged advert keeps its time. True when one is new or changed.</summary>
+    public bool SetDnsSd(IEnumerable<WifiAdvert> adverts, TimeSpan now)
     {
+        bool arrived = false;
         var next = new Dictionary<string, Entry>();
         foreach (var a in adverts)
         {
             if (a.Instance is not { } name) continue;
-            next[name] = _browsed.TryGetValue(name, out var old) && old.Advert == a ? old : new Entry(a, now);
+            bool known = _browsed.TryGetValue(name, out var old) && old.Advert == a;
+            next[name] = known ? old! : new Entry(a, now);
+            arrived |= !known;
         }
         _browsed = next;
+        return arrived;
     }
 
     public void Expire(TimeSpan now)
     {
         foreach (var (host, e) in _discovered.ToList())
-            if (e.MissedRounds >= MaxMissedRounds || now - e.LastSeen >= MaxAge) _discovered.Remove(host);
+            if (now - e.LastSeen >= (e.MissedRounds >= MaxMissedRounds ? MinMissedAge : MaxAge)) _discovered.Remove(host);
     }
 
     public void Clear()
@@ -382,7 +399,7 @@ public sealed class WifiSightingTable
 }
 
 /// <summary>
-/// Runs a DISCOVER round every <see cref="RoundInterval"/> (to the limited
+/// Runs a DISCOVER round every 5 s, or every second while <see cref="FastRounds"/> (to the limited
 /// broadcast, each directed broadcast and each known address) and the DNS-SD
 /// browse while started, and publishes the merged list. Each record carries
 /// the serial (when the firmware sends it), name, endpoint and the holder.
@@ -400,6 +417,7 @@ public sealed class WifiDiscovery : IDisposable
     private IDisposable? _nextRound;
     private bool _refreshPending;
     private bool _running;
+    private bool _fastRounds;
     private ushort _seq;
 
     /// <param name="dnsSd">The DNS-SD browser; null leaves DNS-SD out (tests).</param>
@@ -421,8 +439,20 @@ public sealed class WifiDiscovery : IDisposable
     /// <summary>The real browser: Windows DNS-SD and a broadcast socket.</summary>
     public static WifiDiscovery CreateDefault() => new(dnsSd: new WindowsDnsSdBrowser());
 
-    public TimeSpan RoundInterval { get; set; } = WifiTuning.DiscoverRoundInterval;
-    public TimeSpan ListenTime { get; set; } = WifiTuning.DiscoverListen;
+    /// <summary>A round every second, for while the Console has no device.</summary>
+    public bool FastRounds
+    {
+        get { lock (_lock) return _fastRounds; }
+        set
+        {
+            lock (_lock)
+            {
+                if (_fastRounds == value) return;
+                _fastRounds = value;
+            }
+            if (value) Refresh();   // schedules the next at the new pace
+        }
+    }
 
     /// <summary>Devices recorded at an address, DISCOVERed by unicast too in
     /// case the broadcast does not reach them or they listen on another port.</summary>
@@ -483,14 +513,12 @@ public sealed class WifiDiscovery : IDisposable
         WifiDiscoverRound round;
         lock (_lock)
         {
-            if (!_running) return;
+            if (!_running || _round != null) return;
             _nextRound?.Dispose();
-            _nextRound = _clock.Schedule(RoundInterval, () =>
-            {
-                bool idle;
-                lock (_lock) idle = _running && _round == null;
-                if (idle) RunRound();
-            });
+            var interval = _fastRounds ? WifiTuning.DiscoverIdleRoundInterval : WifiTuning.DiscoverRoundInterval;
+            // Kept inside a short interval, so each round ends before the next.
+            var listen = _fastRounds ? interval * 0.8 : WifiTuning.DiscoverListen;
+            _nextRound = _clock.Schedule(interval, Refresh);
             var socket = _socketFactory();
             if (socket == null)
             {
@@ -499,10 +527,21 @@ public sealed class WifiDiscovery : IDisposable
             }
             var dests = WifiDiscoverRound.Destinations(WifiBroadcast.DirectedBroadcasts(_interfaces()), KnownAddresses);
             _seq++;
-            round = new WifiDiscoverRound(socket, dests, ListenTime, _seq, replies => RoundFinished(replies), _clock);
+            round = new WifiDiscoverRound(socket, dests, listen, _seq, RoundFinished, _clock);
+            round.Reply += ReplyArrived;
             _round = round;
         }
         round.Start();
+    }
+
+    private void ReplyArrived(WifiAdvert advert)
+    {
+        lock (_lock)
+        {
+            if (!_running) return;
+            _table.ApplyReply(advert, _clock.Now);
+        }
+        Publish();
     }
 
     private void RoundFinished(IReadOnlyList<WifiAdvert> replies)
@@ -523,14 +562,17 @@ public sealed class WifiDiscovery : IDisposable
 
     private void DnsSdChanged(IReadOnlyList<WifiAdvert> adverts)
     {
+        bool arrived;
         lock (_lock)
         {
             if (!_running) return;
             var now = _clock.Now;
-            _table.SetDnsSd(adverts, now);
+            arrived = _table.SetDnsSd(adverts, now);
             _table.Expire(now);
         }
         Publish();
+        // A new or changed advert is often a device that just started: ask it at once.
+        if (arrived) Refresh();
     }
 
     private void Publish()

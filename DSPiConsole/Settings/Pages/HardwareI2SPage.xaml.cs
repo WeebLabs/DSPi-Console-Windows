@@ -239,7 +239,6 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         // the rest under Unused pairs.
         int pairs = input ? Vm.I2sActivePairs : 0;
         int maxPairs = input ? Math.Min(Vm.I2sMaxPairs, _rxCombos.Length) : 0;
-        RxPinCard0.Header = maxPairs > 1 ? "Serial Data 1" : "Serial Data";
         RxPinCard0.Visibility = Vis(pairs >= 1);
         PlaceRxCards(pairs);
         var cards = new[] { RxPinCard1, RxPinCard2, RxPinCard3 };
@@ -389,7 +388,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         {
             var dialog = new ContentDialog
             {
-                Title = "Change I2S clock mode?",
+                Title = "Change where the I2S clock comes from?",
                 Content = "One or more I2S outputs are active. Switching between Master and Slave "
                         + "modes may cause sustained loud noise from the connected DAC if the wiring "
                         + "has not been adjusted.",
@@ -598,7 +597,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     /// once a second pair is up is unnumbered during the very operation that adds
     /// one, which is when telling them apart matters most.</summary>
     private string PairLabel(int pair) =>
-        Vm != null && Vm.I2sMaxPairs > 1 ? $"Serial Data {pair + 1}" : "I2S RX data";
+        Vm != null && Vm.I2sMaxPairs > 1 ? $"I2S data for channels {2 * pair + 1}-{2 * pair + 2}" : "I2S RX data";
 
     private void SelectChannelCount(int count)
     {

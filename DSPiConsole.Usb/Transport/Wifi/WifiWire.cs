@@ -41,8 +41,8 @@ public static class WifiTuning
     /// device lapses a silent holder after 10 s; this plus the reliable budget stays under it.</summary>
     public static readonly TimeSpan ReclaimAfter = TimeSpan.FromSeconds(7);
 
-    /// <summary>How long a USB detach may wait for the Wi-Fi path (for the failover piece).</summary>
-    public static readonly TimeSpan FailoverWindow = TimeSpan.FromSeconds(2);
+    /// <summary>How long a device has to answer an attempt nobody asked for.</summary>
+    public static readonly TimeSpan ConnectWindow = TimeSpan.FromSeconds(2);
 
     /// <summary>Largest GET reply or SET payload (CTRL_WIRE_CHUNK_MAX), and the
     /// largest datagram the device takes (20 + 512): it drops IP fragments.</summary>
@@ -52,6 +52,16 @@ public static class WifiTuning
     /// <summary>How long a DISCOVER round listens for replies.</summary>
     public static readonly TimeSpan DiscoverListen = TimeSpan.FromSeconds(1);
     public static readonly TimeSpan DiscoverRoundInterval = TimeSpan.FromSeconds(5);
+    /// <summary>Round interval while the Console has no device, so a board that
+    /// comes up is connected about a second after it can answer.</summary>
+    public static readonly TimeSpan DiscoverIdleRoundInterval = TimeSpan.FromSeconds(1);
+    /// <summary>A DISCOVER reply this recent means the device is up now.</summary>
+    public static readonly TimeSpan DiscoverAnswerFreshness = TimeSpan.FromSeconds(3);
+    /// <summary>A reply this recent (two rounds and a margin) means Wi-Fi is worth
+    /// trying before Bluetooth.</summary>
+    public static readonly TimeSpan DiscoverAnswering = TimeSpan.FromSeconds(12);
+    /// <summary>Pause after a failed automatic connect before that device is tried again.</summary>
+    public static readonly TimeSpan AutoConnectCooldown = TimeSpan.FromSeconds(15);
 
     /// <summary>Pause between attempts to reach a dropped device again.</summary>
     public static readonly TimeSpan ReconnectInterval = TimeSpan.FromSeconds(3);
@@ -465,7 +475,7 @@ public sealed record WifiControlAdvert(bool OpenMode, WifiHolder? Holder);
 
 // ── Liveness and access ──
 
-/// <summary>How a Wi-Fi link to one device is doing, from the replies it gets.</summary>
+/// <summary>How this PC's own Wi-Fi or Bluetooth link to one device is doing, from the replies it gets.</summary>
 public enum WifiLiveness
 {
     /// <summary>Not started, or stopped, or not answered yet.</summary>
@@ -473,7 +483,8 @@ public enum WifiLiveness
     Online,
     /// <summary>Silent for <see cref="WifiTuning.DegradedAfter"/>: requests may be timing out.</summary>
     Degraded,
-    /// <summary>Silent for <see cref="WifiTuning.OfflineAfter"/>, or refused for access.</summary>
+    /// <summary>Silent for <see cref="WifiTuning.OfflineAfter"/>, refused for
+    /// access, or its Bluetooth connection dropped.</summary>
     Offline,
 }
 
@@ -481,7 +492,7 @@ public enum WifiAccessProblemKind
 {
     /// <summary>AUTH: someone set a new token over USB. Recovery is re-adoption over USB.</summary>
     TokenRejected,
-    /// <summary>DISABLED: Wi-Fi control was switched off on the device.</summary>
+    /// <summary>DISABLED: control over this link was switched off on the device.</summary>
     ControlDisabled,
     /// <summary>AUTH to a link with no token: the device left open mode.</summary>
     OpenModeOff,
@@ -494,6 +505,9 @@ public enum WifiAccessProblemKind
 /// <summary>Why the device stopped serving this PC, as opposed to merely going quiet.</summary>
 public sealed record WifiAccessProblem(WifiAccessProblemKind Kind, string? Holder = null)
 {
+    /// <summary>The Bluetooth link met it.</summary>
+    public bool OverBluetooth { get; init; }
+
     public static readonly WifiAccessProblem TokenRejected = new(WifiAccessProblemKind.TokenRejected);
     public static readonly WifiAccessProblem ControlDisabled = new(WifiAccessProblemKind.ControlDisabled);
     public static readonly WifiAccessProblem OpenModeOff = new(WifiAccessProblemKind.OpenModeOff);
@@ -513,20 +527,20 @@ public sealed record WifiAccessProblem(WifiAccessProblemKind Kind, string? Holde
     public string UserMessage => Kind switch
     {
         WifiAccessProblemKind.TokenRejected =>
-            "The device rejected this PC's access token. Connect it over USB to set it up again.",
+            "The device did not accept this PC's access key. Connect it over USB to set up wireless control again.",
         WifiAccessProblemKind.ControlDisabled =>
-            "Wi-Fi control is off on the device. Connect it over USB to turn it on.",
+            $"Control over {(OverBluetooth ? "Bluetooth" : "Wi-Fi")} is turned off on the device. Connect it over USB to turn it on.",
         WifiAccessProblemKind.OpenModeOff =>
-            "This DSPi no longer allows any Console on the network. Connect it over USB to set up Wi-Fi control from this PC.",
-        WifiAccessProblemKind.InUse => $"This DSPi is in use by {HolderName ?? "another controller"}.",
+            "This DSPi now requires an access key, and this PC does not have it. Connect it over USB to set up wireless control from this PC.",
+        WifiAccessProblemKind.InUse => $"This DSPi is in use by {HolderName ?? "another computer or app"}.",
         _ => HolderName is { } n
             ? $"Disconnected because {n} took control of this DSPi."
-            : "Disconnected because another controller took control of this DSPi.",
+            : "Disconnected because another computer or app took control of this DSPi.",
     };
 
     /// <summary>"In use by &lt;name&gt;", or the anonymous wording, for the picker and the prompt.</summary>
     public static string InUseText(string? holder) =>
-        string.IsNullOrEmpty(holder) ? "In use by another controller" : $"In use by {holder}";
+        string.IsNullOrEmpty(holder) ? "In use by another computer or app" : $"In use by {holder}";
 
     /// <summary>The same problem with the holder's name filled in when the device did not send it.</summary>
     public WifiAccessProblem Naming(string? holder) =>

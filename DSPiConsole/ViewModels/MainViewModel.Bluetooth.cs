@@ -26,10 +26,6 @@ public partial class MainViewModel
     [ObservableProperty]
     private bool _bluetoothInputSupported;
 
-    /// <summary>The sink switch: the Bluetooth source's "input block".</summary>
-    [ObservableProperty]
-    private bool _bluetoothInputEnabled;
-
     private WirelessSources? _wirelessSources;
     private BluetoothConfig? _btEdits;
     private string? _btEditsSerial;
@@ -81,17 +77,20 @@ public partial class MainViewModel
     }
 
     /// <summary><see cref="FetchBluetooth"/>, returning whether the device still
-    /// has a write of these switches to store.</summary>
+    /// has a write of a wireless source's settings to store.</summary>
     private bool ReadBluetooth(bool discardEdits = false)
     {
         var serial = _device.SelectedDeviceInfo?.Serial;
         WirelessSources? sources = null;
         BluetoothLive? live = null;
+        VbanStreamName? vbanName = null;
+        int wroteRows = _wifiInputWrites.Clock, wroteName = _vbanNameWrites.Clock;
         if (IsDeviceConnected && _device.Implements(VC.RADIO.WL_SOURCES, get: true)
             && _device.GetRadioPresent() != false)
         {
             sources = _device.GetWirelessSources();
             live = _device.GetBluetoothLive();
+            if (sources?.Built(WirelessSources.Vban) != null) vbanName = _device.GetVbanStreamName();
         }
         _dispatcher.TryEnqueue(() =>
         {
@@ -104,11 +103,14 @@ public partial class MainViewModel
             if (discardEdits || stored == null || _btEditsSerial != serial || _btEdits == stored)
                 _btEdits = null;
             BluetoothInputSupported = stored != null;
-            BluetoothInputEnabled = stored?.Sink == true;
+            _vbanName = vbanName;
+            if (sources != null) _wifiInputWrites.Reconcile(wroteRows);
+            if (vbanName != null) _vbanNameWrites.Reconcile(wroteName);
+            WifiInputsSupported = WifiInputs.IsShown;
             OnPropertyChanged(BluetoothProperty);
             if (wasSupported != BluetoothInputSupported) InputSourceNamesChanged?.Invoke();
         });
-        return sources?.Built(WirelessSources.Bluetooth) is { WriteQueued: true };
+        return sources?.Rows.Any(r => r.WriteQueued) == true || vbanName?.WriteQueued == true;
     }
 
     /// <summary>The state changed (event 0x13, or the source changed): the row
@@ -116,7 +118,7 @@ public partial class MainViewModel
     /// read with the live status.</summary>
     private void FetchBluetoothLive()
     {
-        if (BluetoothInputSupported) ReadBluetooth();
+        if (BluetoothInputSupported || WifiInputsSupported) ReadBluetooth();
     }
 
     /// <summary>After a write, reads again while the device has yet to store
@@ -168,8 +170,8 @@ public partial class MainViewModel
         BluetoothBusy = false;
         if (status != LinkStatus.Ok)
             BluetoothError = WirelessSources.RefusalText(status, WirelessSources.Bluetooth, turningOff: !config.Sink)
-                ?? $"The device refused the change: {new VendorRefusal(VC.RADIO.WL_SOURCES, 0, status).Reason}.";
-        BluetoothApplyStatus = BluetoothError is { } e ? (e, true) : ("Saved to the device", false);
+                ?? RefusedText(VC.RADIO.WL_SOURCES, status);
+        BluetoothApplyStatus = BluetoothError is { } e ? (e, true) : (Wireless.SavedToDevice, false);
         OnPropertyChanged(BluetoothProperty);
         if (queued) await Task.Run(FollowBluetoothWrite);
     }
@@ -181,7 +183,7 @@ public partial class MainViewModel
         if (BluetoothLocked) return;
         BluetoothForgetting = true;
         BluetoothError = null;
-        // An earlier Apply's "Saved to the device" would hide this one's error.
+        // An earlier Apply's success line would hide this one's error.
         BluetoothApplyStatus = null;
         BluetoothPairingsForgotten = false;
         OnPropertyChanged(BluetoothProperty);
@@ -195,16 +197,16 @@ public partial class MainViewModel
                 if (status is not (LinkStatus.VcBusy or LinkStatus.Busy)) break;
             }
             if (status != LinkStatus.Ok)
-                return $"The device refused the change: {new VendorRefusal(VC.RADIO.WIFI_FORGET, 0, status).Reason}.";
+                return RefusedText(VC.RADIO.WIFI_FORGET, status);
             var deadline = DateTime.UtcNow.AddSeconds(8);
             while (DateTime.UtcNow < deadline)
             {
                 if (!IsDeviceConnected)
-                    return "The device was disconnected before the change finished. Reconnect it over USB and check this page.";
+                    return WirelessFailure.Of(WirelessErrorKind.Disconnected).UserMessage;
                 if (_device.GetRadioWritePending() == false) return null;
                 System.Threading.Thread.Sleep(100);
             }
-            return "The device is still saving. Check this page again in a moment.";
+            return WirelessFailure.Of(WirelessErrorKind.StillSaving).UserMessage;
         });
         BluetoothForgetting = false;
         BluetoothError = error;
@@ -213,18 +215,6 @@ public partial class MainViewModel
         // A confirmed reset replaces unapplied edits unless the device refused it.
         bool refused = error?.StartsWith("The device refused") == true;
         await Task.Run(() => FetchBluetooth(discardEdits: !refused));
-    }
-
-    /// <summary>Select Bluetooth as the source, wording the refusal when it was
-    /// switched off since the picker offered it (another console, a reset).</summary>
-    private void SetBluetoothSource()
-    {
-        var status = _device.SetInputSourceStatus(InputSource.Bluetooth);
-        if (status == LinkStatus.Ok) return;
-        DeviceRefusal.Post(new VendorRefusal(VC.INPUT.SOURCE, 0, status));
-        if (status != LinkStatus.VcState) return;
-        DeviceRefusal.Show(Bluetooth.SourceOffMessage);
-        FetchBluetooth();
     }
 
     private void ResetBluetooth()
@@ -236,7 +226,7 @@ public partial class MainViewModel
         BluetoothApplyStatus = null;
         BluetoothPairingsForgotten = false;
         BluetoothInputSupported = false;
-        BluetoothInputEnabled = false;
+        ResetWifiInputs();
         OnPropertyChanged(BluetoothProperty);
     }
 

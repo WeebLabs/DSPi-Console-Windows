@@ -33,6 +33,10 @@ public sealed class WifiTokenStore
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DSPiConsole", "wifi-tokens.dat");
     }
 
+    /// <summary>A device's token was set, replaced or removed; the argument is
+    /// its serial. Raised on the changing thread.</summary>
+    public event EventHandler<string>? Changed;
+
     /// <summary>A new token from the system's cryptographic random source. All
     /// zero means "remove the token" to the firmware, so it is never returned.</summary>
     public static byte[] MakeToken()
@@ -66,8 +70,10 @@ public sealed class WifiTokenStore
             // would drop every other device's token.
             if (Entries() is not { } current || _cache == null) return false;
             var all = new Dictionary<string, byte[]>(current) { [Key(serial)] = (byte[])token.Clone() };
-            return Save(all);
+            if (!Save(all)) return false;
         }
+        Changed?.Invoke(this, serial);
+        return true;
     }
 
     public void Remove(string serial)
@@ -77,8 +83,9 @@ public sealed class WifiTokenStore
             var current = Entries();
             if (_cache == null) return;
             var all = new Dictionary<string, byte[]>(current);
-            if (all.Remove(Key(serial))) Save(all);
+            if (!all.Remove(Key(serial)) || !Save(all)) return;
         }
+        Changed?.Invoke(this, serial);
     }
 
     /// <summary>What the store holds for <paramref name="serial"/> now, opaque,

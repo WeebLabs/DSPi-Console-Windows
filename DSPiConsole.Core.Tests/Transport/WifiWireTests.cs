@@ -313,14 +313,14 @@ public class WifiWireTests
     public void AccessMessages()
     {
         Assert.Equal("This DSPi is in use by Studio Mac.", WifiAccessProblem.InUse("Studio Mac").UserMessage);
-        Assert.Equal("This DSPi is in use by another controller.", WifiAccessProblem.InUse("").UserMessage);
+        Assert.Equal("This DSPi is in use by another computer or app.", WifiAccessProblem.InUse("").UserMessage);
         Assert.Equal("Disconnected because Studio Mac took control of this DSPi.", WifiAccessProblem.ControlTaken("Studio Mac").UserMessage);
-        Assert.Equal("Disconnected because another controller took control of this DSPi.", WifiAccessProblem.ControlTaken(null).UserMessage);
-        Assert.Contains("this PC's access token", WifiAccessProblem.TokenRejected.UserMessage);
+        Assert.Equal("Disconnected because another computer or app took control of this DSPi.", WifiAccessProblem.ControlTaken(null).UserMessage);
+        Assert.Contains("this PC's access key", WifiAccessProblem.TokenRejected.UserMessage);
         Assert.Contains("from this PC", WifiAccessProblem.OpenModeOff.UserMessage);
         Assert.DoesNotContain("Mac", WifiAccessProblem.TokenRejected.UserMessage + WifiAccessProblem.OpenModeOff.UserMessage + WifiAccessProblem.ControlDisabled.UserMessage);
         Assert.Equal("In use by Studio Mac", WifiAccessProblem.InUseText("Studio Mac"));
-        Assert.Equal("In use by another controller", WifiAccessProblem.InUseText(null));
+        Assert.Equal("In use by another computer or app", WifiAccessProblem.InUseText(null));
         Assert.True(WifiAccessProblem.ControlTaken("x").IsTerminal);
         Assert.False(WifiAccessProblem.ControlDisabled.IsTerminal);
         Assert.True(WifiAccessProblem.InUse(null).IsHeldElsewhere);

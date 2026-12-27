@@ -131,6 +131,26 @@ public class WifiLinkTests
     }
 
     [Fact]
+    public void OnlyTheNewestWaitingWriteOfAValueIsSent()
+    {
+        var link = Link();
+        Get(link, VC.SYS.PROTOCOL_INFO, _ => { });
+        _device.Silent = true;
+        var results = Results(out var done);
+        Set(link, Volume, new byte[] { 1, 0, 0, 0 }, done);   // on the wire
+        Set(link, Volume, new byte[] { 2, 0, 0, 0 }, done);
+        Set(link, VC.ROUTE.USER_VOLUME, new byte[] { 9, 0, 0, 0 }, done);
+        Set(link, Volume, new byte[] { 3, 0, 0, 0 }, done);
+        Set(link, VC.STORE.PRESET_SAVE, new byte[] { 0 }, done);
+        Set(link, Volume, new byte[] { 4, 0, 0, 0 }, done);
+        _device.Silent = false;
+        _clock.AdvanceMs(150);
+        Assert.Equal(6, results.Count);
+        Assert.All(results, r => Assert.True(r.HasReply));
+        Assert.Equal(new[] { 1, 9, 3, 0, 4 }, _device.SetsRun.Select(s => (int)s.Payload[0]));
+    }
+
+    [Fact]
     public void StartingSeqIsRandomPerInstance()
     {
         var seqs = Enumerable.Range(0, 8).Select(_ =>

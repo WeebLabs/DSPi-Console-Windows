@@ -21,7 +21,10 @@ public enum InputSource : byte
     Spdif2 = 4,
     Spdif3 = 5,
     Spdif4 = 6,   // Fourth optional S/PDIF input (wire V28+)
-    Bluetooth = 7 // The Bluetooth sink, radio builds only (firmware 1.1.7); stereo
+    // Radio builds only; all three are stereo.
+    Bluetooth = 7,
+    AirPlay = 8,
+    Vban = 9
 }
 
 /// <summary>
@@ -241,13 +244,13 @@ public readonly record struct PresetDirectoryInfo(ushort OccupiedMask, byte Star
 public record DSPiDeviceInfo(string Serial, string DevicePath)
 {
     /// <summary>"DSPi (…last 8 of the serial)" for a board here; its advertised
-    /// name for one reached over Wi-Fi; "<name> via <hub>" for one shared by a hub.</summary>
+    /// name for one reached over Wi-Fi or Bluetooth; "<name> via <hub>" for one shared by a hub.</summary>
     public string DisplayName
     {
         get
         {
             var local = Serial.Length >= 8 ? $"DSPi ({Serial[^8..]})" : "DSPi";
-            if (Kind == DeviceLinkKind.Wifi) return string.IsNullOrWhiteSpace(RemoteName) ? local : RemoteName;
+            if (Kind is DeviceLinkKind.Wifi or DeviceLinkKind.Bluetooth) return string.IsNullOrWhiteSpace(RemoteName) ? local : RemoteName;
             if (Kind != DeviceLinkKind.Remote) return local;
             return $"{(string.IsNullOrWhiteSpace(RemoteName) ? local : RemoteName)} via {HubName ?? "a hub"}";
         }
@@ -264,19 +267,20 @@ public record DSPiDeviceInfo(string Serial, string DevicePath)
     public string? HubName { get; init; }
 
     /// <summary>The device's name as the hub reports it (spec 7.4), or as
-    /// Wi-Fi discovery advertised it.</summary>
+    /// the device advertised it.</summary>
     public string? RemoteName { get; init; }
 
-    /// <summary>Over Wi-Fi only: another controller holds the device. Its name,
+    /// <summary>Over Wi-Fi and Bluetooth only: another controller holds the device. Its name,
     /// or empty when it sent none; null while free or held by this PC.</summary>
     public string? InUseBy { get; init; }
 
-    /// <summary>The route submenu's label: "via Wi-Fi", "via &lt;hub&gt;".</summary>
+    /// <summary>The route submenu's label: "Connect over Wi-Fi", "Connect through &lt;hub&gt;".</summary>
     public string RouteLabel => Kind switch
     {
-        DeviceLinkKind.Wifi => "via Wi-Fi",
-        DeviceLinkKind.Remote => $"via {HubName ?? "a hub"}",
-        _ => "via USB (Direct)",
+        DeviceLinkKind.Wifi => "Connect over Wi-Fi",
+        DeviceLinkKind.Bluetooth => "Connect over Bluetooth",
+        DeviceLinkKind.Remote => $"Connect through {HubName ?? "a hub"}",
+        _ => "Connect over USB",
     };
 }
 
@@ -291,6 +295,9 @@ public enum DeviceLinkKind
     /// builds, UDP control). Not this PC's USB: wired-only commands, the
     /// bootloader and the Wireless and Bluetooth writes are USB only.</summary>
     Wifi,
+    /// <summary>The same over this PC's own Bluetooth LE link: slower, and used
+    /// when neither USB nor Wi-Fi reaches the board.</summary>
+    Bluetooth,
 }
 
 /// <summary>
@@ -321,12 +328,16 @@ public partial class DspDevice : ObservableObject, IDisposable
     public bool IsOwnWrite(ushort origin) => _transport.IsOwnWrite(origin);
 
     /// <summary>True while the device is one another hub shares (DSPi Link).
-    /// False over this PC's own Wi-Fi: see <see cref="IsOverWifi"/> and
+    /// False over this PC's own Wi-Fi or Bluetooth: see <see cref="IsOverWifi"/> and
     /// <see cref="IsLocalUsb"/>.</summary>
     public bool IsRemote => SelectedDeviceInfo?.Kind == DeviceLinkKind.Remote;
 
-    /// <summary>True while the device is reached over this PC's own Wi-Fi link.</summary>
-    public bool IsOverWifi => SelectedDeviceInfo?.Kind == DeviceLinkKind.Wifi;
+    /// <summary>True while the device is reached over this PC's own wireless
+    /// link, Wi-Fi or Bluetooth: the device refuses the same commands on both.</summary>
+    public bool IsOverWifi => SelectedDeviceInfo?.Kind is DeviceLinkKind.Wifi or DeviceLinkKind.Bluetooth;
+
+    /// <summary>True while that link is the Bluetooth one.</summary>
+    public bool IsOverBluetooth => SelectedDeviceInfo?.Kind == DeviceLinkKind.Bluetooth;
 
     /// <summary>True while the device is on this PC's USB: the only link that
     /// carries wired-only commands, the bootloader and the radio settings.</summary>
@@ -466,6 +477,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// load may emit BULK_INVALIDATED before the switch lands, so the bulk
     /// fetch can return stale data; this event closes that race).</summary>
     public event EventHandler<InputSource>? InputSourceNotified;
+
+    /// <summary>NOTIFY_EVT_INPUT_SOURCES (0x16): a source became or stopped being
+    /// selectable. Never sent at start-up, so read the masks once per connection.</summary>
+    public event EventHandler<InputSourceMasks>? InputSourcesNotified;
 
     /// <summary>Fired when the firmware emits a per-band PARAM_CHANGED notification
     /// (offset inside WireBulkParams.eq[][], size 16). Origin tag lets subscribers
@@ -1802,8 +1817,11 @@ public partial class DspDevice : ObservableObject, IDisposable
                 RaiseRadioStateNotified();
                 break;
 
-            // Firmware 1.1.7 events with no view yet, passed over: on radio
-            // builds 0x14 BT_NOW_PLAYING. Any other unknown event is ignored too.
+            case InputSourceMasks.NotifyEvent:
+                if (InputSourceMasks.FromNotification(buf.AsSpan(0, len)) is { } masks) InputSourcesNotified?.Invoke(this, masks);
+                break;
+
+            // 0x14 BT_NOW_PLAYING has no view. Any other unknown event is ignored too.
         }
     }
 
@@ -1871,14 +1889,16 @@ public partial class DspDevice : ObservableObject, IDisposable
     #region Input Source (V7+)
 
     /// <summary>
-    /// Set the active input source (USB or S/PDIF). Non-blocking: the
-    /// firmware defers the hardware switch to its main loop and mutes
-    /// output during the transition.
+    /// Request an input source. The firmware defers the hardware switch to its
+    /// main loop and mutes output during it. Requesting the active source is
+    /// no no-op: it cancels a switch still pending, and keeps a source the
+    /// device switched to by itself. The caller words a refusal.
     /// </summary>
-    public bool SetInputSource(InputSource source)
-    {
-        return ControlTransferOut(VC.INPUT.SOURCE, 0, new[] { (byte)source });
-    }
+    public LinkStatus SetInputSource(InputSource source) => SetAndWait(VC.INPUT.SOURCE, 0, new[] { (byte)source });
+
+    /// <summary>INPUT.SOURCES: which sources exist, and which can be selected now.</summary>
+    public InputSourceMasks? GetInputSourceMasks() =>
+        ControlTransferIn(VC.INPUT.SOURCES, 0, InputSourceMasks.ReplyLength) is { } r ? InputSourceMasks.FromReply(r) : null;
 
     /// <summary>
     /// Get the currently active input source. Returns null if the firmware

@@ -5,30 +5,30 @@ using DSPiConsole.Usb.Transport.Wifi;
 namespace DSPiConsole.Usb.Transport;
 
 /// <summary>
-/// This PC's own Wi-Fi links (radio builds) as routes of the composite: one
-/// entry per serial, USB first, then this PC's Wi-Fi, then a hub; a device
-/// another controller holds ranks its Wi-Fi route after the hubs.
+/// This PC's own wireless links (radio builds) as routes of the composite: one
+/// entry per serial, USB first, then this PC's Wi-Fi or Bluetooth (see
+/// CompositeTransport.Bluetooth.cs for which), then a hub; a device
+/// another controller holds ranks its wireless route after the hubs.
+/// "Wifi" in the names below covers both links unless it says otherwise.
 ///
-/// <b>USB wins.</b> When the USB board the view model is on drops and the
-/// same board has a Wi-Fi path, the composite tries that path for
-/// <see cref="FailoverWindow"/> while the view model stays connected: it sees
-/// no Disconnected/Connected pair, only the selection's link change and a
+/// <b>USB wins.</b> When USB opens the board being driven over Wi-Fi, the
+/// composite moves to USB in place: the view model sees no
+/// Disconnected/Connected pair, only the selection's link change and a
 /// synthetic BULK_INVALIDATED (as the Mac's hub sends every session a RESYNC
 /// on a change of link), so it re-reads the board. Its generation does not
-/// change: the board, its command set and its pins are the same. When USB
-/// brings the board back, the composite takes it back the same way. A failed
-/// failover is an ordinary disconnect with the tooltip
-/// <see cref="FailoverFailedMessage"/>.
+/// change: the board, its command set and its pins are the same. The other way
+/// round there is no such move: a board that leaves USB has almost always lost
+/// power, so it is an ordinary disconnect, and the automatic connect (see
+/// CompositeTransport.AutoConnect.cs) finds the board if it answers over Wi-Fi.
 ///
 /// One controller at a time: a device another controller holds is never
-/// contacted by a failover or a plain pick; <see cref="WifiConflict"/> carries
-/// the prompt until a person takes control, picks a device, or plugs in USB.
+/// contacted by an automatic connect or a plain pick; <see cref="WifiConflict"/>
+/// carries the prompt until a person takes control, picks a device, or plugs in USB.
 /// Port of the Wi-Fi parts of the macOS Console's LinkHub, HubTransport,
 /// CompositeTransport and DeviceLinkStatusFeeder.
 /// </summary>
 public sealed partial class CompositeTransport
 {
-    public const string FailoverFailedMessage = "USB disconnected and the device did not answer over Wi-Fi.";
     public const string WifiUnreachableMessage = "Could not reach the device over Wi-Fi.";
     public const string WifiLostMessage = "Lost contact with the device over Wi-Fi.";
 
@@ -40,7 +40,7 @@ public sealed partial class CompositeTransport
     /// <summary>Names discovery gave, kept so a pinned entry keeps its name.</summary>
     private readonly Dictionary<string, string> _wifiNames = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The no-ping-pong ledger: serials another controller holds
-    /// against this PC. While listed, no failover or plain pick contacts the
+    /// against this PC. While listed, no automatic connect contacts the
     /// device; only Take Control, picking it again, or USB clears an entry.</summary>
     private readonly Dictionary<string, WifiAccessProblem> _heldElsewhere = new(StringComparer.OrdinalIgnoreCase);
     private WifiControlConflict? _conflict;
@@ -49,17 +49,12 @@ public sealed partial class CompositeTransport
     private WifiAccessProblem? _wifiAccess;
     /// <summary>Why the last Wi-Fi attempt failed, while nothing is connected.</summary>
     private string? _wifiError;
-    /// <summary>The last board USB connected, the one a failover keeps.</summary>
-    private DSPiDeviceInfo? _lastUsbDevice;
-    private sealed record Failover(string Serial, WifiTransport Path, int Attempt, DSPiDeviceInfo Held);
-    private Failover? _failover;
-    private int _failoverAttempt;
-    /// <summary>A USB drop before this is the user's doing (a switch, a
-    /// reconnect, the bootloader), not an unplug: no failover.</summary>
-    private DateTime _noFailoverUntil;
+    /// <summary>A person's pick of a Wi-Fi device is connecting.</summary>
+    private bool _pickingWifi;
 
-    /// <summary>How long a Wi-Fi path has to identify itself after USB drops.</summary>
-    public TimeSpan FailoverWindow { get; init; } = WifiTuning.FailoverWindow;
+    /// <summary>How long a device has to answer an attempt nobody asked for (a
+    /// retry, or an automatic connect).</summary>
+    public TimeSpan ConnectWindow { get; init; } = WifiTuning.ConnectWindow;
 
     /// <summary>How often a device lost over Wi-Fi is tried again.</summary>
     public TimeSpan WifiRetryInterval { get; init; } = WifiTuning.ReconnectInterval;
@@ -72,17 +67,13 @@ public sealed partial class CompositeTransport
     private WifiRetry? _wifiRetry;
     private int _wifiRetryId;
 
-    /// <summary>Held while a link-change notice is decided and posted, so a
-    /// failover's notice can't land after the return to USB's.</summary>
-    private readonly object _noticeLock = new();
-
     /// <summary>The serial being tried again over Wi-Fi, for tests and logs.</summary>
     public string? WifiRetrySerial { get { lock (_lock) return _wifiRetry?.Serial; } }
 
     /// <summary>Anything below changed (link, liveness, access, conflict). Any thread.</summary>
     public event EventHandler? WifiStatusChanged;
 
-    /// <summary>A failover to Wi-Fi or a return to USB under the same device. Any thread.</summary>
+    /// <summary>The device being driven moved to another link. Any thread.</summary>
     public event EventHandler<LinkChangeNotice>? LinkNoticePosted;
 
     /// <summary>The Wi-Fi paths. Set once, when discovery is wired.</summary>
@@ -97,18 +88,16 @@ public sealed partial class CompositeTransport
         }
         coordinator.ReachableChanged += (_, _) => WifiReachableChanged();
         coordinator.PathRemoved += (_, serial) => WifiPathRemoved(serial);
+        coordinator.Answered += (_, serials) => WifiAnswered(serials);
         WifiReachableChanged();
     }
 
-    /// <summary>True while the device being driven is reached over this PC's Wi-Fi.</summary>
+    /// <summary>True while the device being driven is reached over this PC's Wi-Fi or Bluetooth.</summary>
     public bool IsWifiActive { get { lock (_lock) return _active is WifiTransport; } }
-
-    /// <summary>A USB drop is being tried over Wi-Fi; the view model is still connected.</summary>
-    public bool IsFailingOver { get { lock (_lock) return _failover != null; } }
 
     private WifiTransport? ActiveWifi { get { lock (_lock) return _active as WifiTransport; } }
 
-    /// <summary>Liveness of this PC's Wi-Fi link to the device being driven; Idle on any other link.</summary>
+    /// <summary>Liveness of this PC's wireless link to the device being driven; Idle on any other link.</summary>
     public WifiLiveness WifiLiveness => ActiveWifi?.Liveness ?? WifiLiveness.Idle;
 
     /// <summary>The device's refusal of this PC (token, control off, open
@@ -124,9 +113,9 @@ public sealed partial class CompositeTransport
     }
 
     /// <summary>The address the active Wi-Fi link sends to, for "Reached over Wi-Fi (ip)".</summary>
-    public string? WifiHost => ActiveWifi?.Host;
+    public string? WifiHost => ActiveWifi?.Host is { Length: > 0 } host ? host : null;
 
-    /// <summary>Another controller holds a device this PC wanted over Wi-Fi.
+    /// <summary>Another controller holds a device this PC wanted over Wi-Fi or Bluetooth.
     /// Shown whatever is selected, until a person picks a device or takes control.</summary>
     public WifiControlConflict? WifiConflict { get { lock (_lock) return _conflict; } }
 
@@ -134,14 +123,11 @@ public sealed partial class CompositeTransport
 
     private void WifiReachableChanged()
     {
-        WifiLinkCoordinator? wifi;
-        lock (_lock) wifi = _wifi;
-        if (wifi == null) return;
-        var list = wifi.Reachable;
         lock (_lock)
         {
-            _wifiReachable = list;
-            foreach (var d in list)
+            _wifiReachable = _wifi?.Reachable ?? _wifiReachable;
+            _bleReachable = _ble?.Reachable ?? _bleReachable;
+            foreach (var d in _bleReachable.Concat(_wifiReachable))
                 if (!string.IsNullOrWhiteSpace(d.Name)) _wifiNames[d.Serial] = d.Name!;
         }
         Recompute();
@@ -150,36 +136,21 @@ public sealed partial class CompositeTransport
 
     /// <summary>The coordinator dropped a path (forgotten, moved, token gone).
     /// The one in use is a normal drop: back to whatever USB has open.</summary>
-    private void WifiPathRemoved(string serial)
+    private void WifiPathRemoved(string serial, DeviceLinkKind kind = DeviceLinkKind.Wifi)
     {
-        WifiTransport? dropped = null;
+        WifiTransport dropped;
         lock (_lock)
         {
-            if (_failover is { } f && string.Equals(f.Serial, serial, StringComparison.OrdinalIgnoreCase))
-            {
-                _failover = null;
-                _failoverAttempt++;
-                _wifiError = FailoverFailedMessage;
-                dropped = f.Path;
-            }
-            else if (_active is WifiTransport w && string.Equals(w.Serial, serial, StringComparison.OrdinalIgnoreCase))
-            {
-                _wifiError = WifiLostMessage;
-                dropped = w;
-            }
+            // What failed on it says nothing about the one that replaces it.
+            (kind == DeviceLinkKind.Bluetooth ? _autoBluetooth : _auto).Succeeded(serial);
+            if (_active is not WifiTransport w || w.Kind != kind || !string.Equals(w.Serial, serial, StringComparison.OrdinalIgnoreCase)) return;
+            _wifiError = LostMessage(kind);
+            dropped = w;
         }
-        if (dropped == null) return;
-        LinkLog.Write("devices: the Wi-Fi path in use went away");
-        if (ActiveWifi == dropped) Attach(_local);
-        else
-        {
-            SetConnected(false, null);
-            SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-            ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
-            AttachOpenUsb();
-        }
-        Recompute();
+        LinkLog.Write($"devices: the {LinkName(kind)} path in use went away");
+        Attach(_local);
         RaiseWifiStatus();
+        if (kind == DeviceLinkKind.Bluetooth) return;   // its next advertisement brings it back
         // The coordinator replaces a path that moved: keep trying the device
         // on whichever path it has for the serial next.
         StartWifiRetry(serial, dropped.AccessProblem);
@@ -187,35 +158,40 @@ public sealed partial class CompositeTransport
 
     // ── List entries ──
 
-    /// <summary>The picker's Wi-Fi entry for <paramref name="serial"/>; the one
-    /// in use is never marked as held. Under <c>_lock</c>.</summary>
+    /// <summary>The picker's entry for <paramref name="serial"/> on this PC's
+    /// own links, by the one a pick would try first; the one in use is never
+    /// marked as held. Under <c>_lock</c>.</summary>
     private DSPiDeviceInfo WifiEntryLocked(string serial, bool inUse)
     {
-        var reachable = _wifiReachable.FirstOrDefault(d => string.Equals(d.Serial, serial, StringComparison.OrdinalIgnoreCase));
-        var path = _wifi?.PathFor(serial);
+        var path = inUse ? _active as WifiTransport : WifiPathsLocked(serial).FirstOrDefault();
+        var kind = path?.Kind ?? DeviceLinkKind.Wifi;
+        WifiReachableDevice? In(IReadOnlyList<WifiReachableDevice> list) =>
+            list.FirstOrDefault(d => string.Equals(d.Serial, serial, StringComparison.OrdinalIgnoreCase));
+        var reachable = In(kind == DeviceLinkKind.Bluetooth ? _bleReachable : _wifiReachable);
         var host = reachable?.Host ?? path?.Host ?? "";
         var port = reachable?.Port ?? path?.Port ?? WifiTuning.DefaultPort;
         string? heldBy = null;
         if (!inUse)
         {
-            if (reachable?.HeldBy is { } h) heldBy = h.IsAnonymous ? "" : h.Name;
+            // One controller across both links: whichever knows of it.
+            if ((In(_wifiReachable)?.HeldBy ?? In(_bleReachable)?.HeldBy) is { } h) heldBy = h.Name;
             else if (_heldElsewhere.TryGetValue(serial, out var p)) heldBy = p.HolderName ?? "";
         }
-        return new DSPiDeviceInfo(path?.Serial ?? reachable?.Serial ?? serial, $"wifi://{host}:{port}")
+        return new DSPiDeviceInfo(path?.Serial ?? reachable?.Serial ?? serial, WifiTransport.PathFor(kind, serial, host, port))
         {
-            Kind = DeviceLinkKind.Wifi,
+            Kind = kind,
             RemoteName = _wifiNames.GetValueOrDefault(serial),
             InUseBy = heldBy,
         };
     }
 
-    /// <summary>The Wi-Fi entries for the list, for serials USB doesn't have
+    /// <summary>The wireless entries for the list, for serials USB doesn't have
     /// (USB wins). Under <c>_lock</c>.</summary>
     private List<DSPiDeviceInfo> WifiEntriesLocked(HashSet<string> usb)
     {
         var entries = new List<DSPiDeviceInfo>();
         var active = _active as WifiTransport;
-        foreach (var d in _wifiReachable)
+        foreach (var d in _wifiReachable.Concat(_bleReachable).DistinctBy(d => d.Serial, StringComparer.OrdinalIgnoreCase))
             if (!usb.Contains(d.Serial))
                 entries.Add(WifiEntryLocked(d.Serial, active != null && string.Equals(active.Serial, d.Serial, StringComparison.OrdinalIgnoreCase)));
         // The device being driven stays listed while discovery has lost sight of it.
@@ -224,51 +200,35 @@ public sealed partial class CompositeTransport
         return entries;
     }
 
-    /// <summary>Route order: this PC's Wi-Fi, then hubs (in list order); a
-    /// Wi-Fi route another controller holds goes behind every hub, so a
+    /// <summary>Route order: this PC's own link, then hubs (in list order); a
+    /// wireless route another controller holds goes behind every hub, so a
     /// Console sharing the device is used silently instead of a takeover.</summary>
     private static int RouteRank(DSPiDeviceInfo d) =>
-        d.Kind == DeviceLinkKind.Wifi ? (d.InUseBy != null ? 3 : 0) : 1;
+        d.Kind != DeviceLinkKind.Remote ? (d.InUseBy != null ? 3 : 0) : 1;
 
     // ── Picking ──
 
     /// <summary>A person picked a device: any conflict prompt and failed
-    /// attempt are dismissed, and a failover in flight gives up.</summary>
+    /// attempt are dismissed, and no board is waited for.</summary>
     private void NotePick()
     {
         bool changed;
+        _local.Expected?.End();
         lock (_lock)
         {
+            _picks++;
+            _wifiHeldUntil = default;
             changed = _conflict != null || _wifiError != null || _wifiAccess != null;
             _conflict = null;
             _wifiError = null;
             _wifiAccess = null;
             _wifiRetry = null;
         }
-        if (CancelFailoverForPick() | changed) RaiseWifiStatus();
-    }
-
-    /// <summary>A pick gives up a failover in flight. The view model was still
-    /// on the dropped board: it now sees that board's disconnect, and then
-    /// whatever the pick connects, in the usual order. True when one was cancelled.</summary>
-    private bool CancelFailoverForPick()
-    {
-        lock (_lock)
-        {
-            if (_failover == null) return false;
-            _failover = null;
-            _failoverAttempt++;
-        }
-        LinkLog.Write("devices: a pick replaced the Wi-Fi failover");
-        SetConnected(false, null);
-        SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-        ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
-        Recompute();
-        return true;
+        if (changed) RaiseWifiStatus();
     }
 
     /// <summary>Take Control of a device another controller holds over this
-    /// PC's Wi-Fi: the next HELLO displaces it. Blocks; call off the UI thread.</summary>
+    /// PC's own link: the next HELLO displaces it. Blocks; call off the UI thread.</summary>
     public void TakeWifiControl(string serial)
     {
         lock (_lock)
@@ -276,15 +236,17 @@ public sealed partial class CompositeTransport
             _remoteWasAutoSelected = false;
             _pendingSwitch = null;
         }
+        NotePick();
         SelectWifi(serial, take: true);
     }
 
-    /// <summary>Connects to <paramref name="serial"/> over Wi-Fi. A device
+    /// <summary>Connects to <paramref name="serial"/> over Wi-Fi or Bluetooth,
+    /// trying each it may be on. A device
     /// DISCOVER says another controller holds is not contacted unless taking,
     /// so the current device stays.</summary>
     private void SelectWifi(string serial, bool take)
     {
-        WifiTransport? path;
+        IReadOnlyList<WifiTransport> paths;
         WifiHolder? holder;
         bool already;
         lock (_lock)
@@ -295,16 +257,12 @@ public sealed partial class CompositeTransport
             _wifiAccess = null;
             _pendingSwitch = null;
             _wifiRetry = null;
-        }
-        CancelFailoverForPick();
-        lock (_lock)
-        {
-            path = _wifi?.PathFor(serial);
-            holder = path != null ? _wifi!.HolderFor(serial) : null;
-            already = path != null && _active == path && path.IsConnected;
+            paths = WifiPathsLocked(serial);
+            holder = _wifi?.HolderFor(serial);
+            already = _active is WifiTransport { IsConnected: true } current && paths.Contains(current);
         }
         _wifi?.AccessChanged(serial, null);
-        if (path == null)
+        if (paths.Count == 0)
         {
             lock (_lock) _wifiError = WifiUnreachableMessage;
             ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
@@ -324,14 +282,28 @@ public sealed partial class CompositeTransport
             AttachOpenUsb();
             return;
         }
-        if (take) path.Link.TakeControl();
-        else path.Link.PrepareToConnect();
-        var leaving = ActiveWifi;
-        Attach(path);
-        if (leaving != null && leaving != path) leaving.Bye();
-        RaiseWifiStatus();
-        path.Connect();
-        if (path.IsConnected) return;
+        var path = paths[0];
+        lock (_lock) _pickingWifi = true;
+        try
+        {
+            foreach (var next in paths)
+            {
+                path = next;
+                if (take) path.Link.TakeControl();
+                else path.Link.PrepareToConnect();
+                var leaving = ActiveWifi;
+                Attach(path);
+                if (leaving != null && leaving != path) leaving.Bye();
+                RaiseWifiStatus();
+                lock (_attemptLock) path.Connect();
+                if (path.IsConnected) return;
+                // An answer ends the search, except that control over this one link
+                // is off; so does USB, or another pick, having taken over.
+                if (path.AccessProblem is { Kind: not WifiAccessProblemKind.ControlDisabled } || ActiveWifi != path) break;
+                if (path != paths[^1]) path.Bye();
+            }
+        }
+        finally { lock (_lock) _pickingWifi = false; }
 
         // It did not come up: say why, and go back to a board USB has open.
         var problem = path.AccessProblem;
@@ -340,7 +312,7 @@ public sealed partial class CompositeTransport
             lock (_lock)
             {
                 _wifiAccess = problem;
-                _wifiError = problem?.UserMessage ?? path.ErrorMessage ?? WifiUnreachableMessage;
+                _wifiError = problem?.UserMessage ?? path.ErrorMessage ?? UnreachableMessage(paths);
             }
         path.Bye();
         if (ActiveWifi == path && _local.IsConnected && _local.SelectedDevice != null) Attach(_local);
@@ -364,20 +336,37 @@ public sealed partial class CompositeTransport
         RaiseWifiStatus();
     }
 
-    /// <summary>BYE to the device held over Wi-Fi (and one being failed over
-    /// to), so the next Console connects with no prompt. At quit.</summary>
-    public void ReleaseWifiForQuit()
+    /// <summary>This PC has the device now, so whatever refused it before on
+    /// any link is out of date and must not keep the links from standing in
+    /// for each other.</summary>
+    private void ForgetHolder(string serial)
     {
-        WifiTransport? active, failing;
+        bool known;
+        WifiTransport?[] paths;
         lock (_lock)
         {
-            active = _active as WifiTransport;
-            failing = _failover?.Path;
-            _failover = null;
-            _failoverAttempt++;
+            known = _heldElsewhere.Remove(serial);
+            if (_conflict is { } c && string.Equals(c.Serial, serial, StringComparison.OrdinalIgnoreCase))
+            {
+                _conflict = null;
+                known = true;
+            }
+            paths = new[] { _wifi?.PathFor(serial), _ble?.PathFor(serial) };
         }
-        active?.Bye();
-        failing?.Bye();
+        foreach (var path in paths)
+            if (path?.AccessProblem is { IsHeldElsewhere: true }) path.Link.PrepareToConnect();
+        if (!known) return;
+        _wifi?.AccessChanged(serial, null);
+        RaiseWifiStatus();
+    }
+
+    /// <summary>BYE to the device held over Wi-Fi or Bluetooth, so the next
+    /// Console connects with no prompt. At quit; waits for it to leave, which
+    /// over Bluetooth takes a moment.</summary>
+    public void ReleaseWifiForQuit()
+    {
+        lock (_lock) _quitting = true;
+        ActiveWifi?.Bye().Wait(TimeSpan.FromSeconds(1));
     }
 
     /// <summary>Wi-Fi control was turned off on <paramref name="serial"/> (over
@@ -386,126 +375,6 @@ public sealed partial class CompositeTransport
     {
         var path = WifiLinks?.PathFor(serial);
         if (path != null && ActiveWifi != path) path.Bye();
-    }
-
-    // ── Failover ──
-
-    /// <summary>The USB transport dropped. With a Wi-Fi path for the board the
-    /// view model is on, keep it connected and try the path; true when a
-    /// failover started (the disconnect is then held back).</summary>
-    private bool TryBeginFailover()
-    {
-        WifiTransport? path;
-        WifiAccessProblem? held;
-        DSPiDeviceInfo device;
-        int attempt = 0;
-        lock (_lock)
-        {
-            if (_active != _local || !_connected || _wifi == null || _failover != null) return false;
-            if (DateTime.UtcNow < _noFailoverUntil) return false;
-            if (_lastUsbDevice is not { } last) return false;
-            device = last;
-            path = _wifi.PathFor(device.Serial);
-            if (path == null) return false;
-            held = _heldElsewhere.GetValueOrDefault(device.Serial)
-                   ?? (_wifi.HolderFor(device.Serial) is { } h ? WifiAccessProblem.InUse(h.Name) : null);
-            if (held == null)
-            {
-                attempt = ++_failoverAttempt;
-                _failover = new Failover(device.Serial, path, attempt, device);
-            }
-        }
-        if (held != null)
-        {
-            // Held by another controller: show it, and never contact it.
-            HeldElsewhere(device.Serial, held);
-            return false;
-        }
-        LinkLog.Write("devices: USB dropped, trying the board over Wi-Fi");
-        EnsureSubscribed(path);
-        _ = Task.Run(() => RunFailover(device.Serial, path, attempt));
-        Recompute();
-        return true;
-    }
-
-    private void RunFailover(string serial, WifiTransport path, int attempt)
-    {
-        bool answered;
-        try
-        {
-            path.Link.PrepareToConnect();
-            var connect = Task.Run(path.Connect);
-            answered = connect.Wait(FailoverWindow) && path.IsConnected;
-        }
-        catch (Exception ex)
-        {
-            LinkLog.Write($"devices: Wi-Fi failover threw {ex.GetType().Name}");
-            answered = false;
-        }
-
-        bool current;
-        lock (_lock)
-        {
-            current = _failover is { } f && f.Attempt == attempt;
-            if (current)
-            {
-                _failover = null;
-                if (answered)
-                {
-                    _active = path;
-                    _wifiError = null;
-                    _wifiAccess = null;
-                }
-                else _wifiError = FailoverFailedMessage;
-            }
-        }
-        if (!current)
-        {
-            // USB came back (or the user picked something) meanwhile.
-            if (ActiveWifi != path) path.Bye();
-            return;
-        }
-
-        if (answered)
-        {
-            LinkLog.Write("devices: now driving the board over Wi-Fi (failover)");
-            SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-            ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
-            Recompute();
-            RaiseWifiStatus();
-            PostNoticeIf(() => _active == path, LinkChangeNotice.FailedOverToWifi);
-            Resync();
-            return;
-        }
-
-        path.Bye();
-        var problem = path.AccessProblem;
-        if (problem is { IsHeldElsewhere: true })
-        {
-            lock (_lock) _wifiError = null;
-            HeldElsewhere(serial, problem);
-        }
-        LinkLog.Write("devices: the board did not answer over Wi-Fi");
-        SetConnected(false, null);
-        SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-        ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
-        AttachOpenUsb();
-        Recompute();
-        RaiseWifiStatus();
-        // The board may only have been out of reach: keep trying it (the Mac's usbDetached).
-        StartWifiRetry(serial, problem);
-    }
-
-    /// <summary>Posts <paramref name="notice"/> if <paramref name="stillTrue"/>
-    /// holds (under <c>_lock</c>) at the moment of posting.</summary>
-    private void PostNoticeIf(Func<bool> stillTrue, LinkChangeNotice notice)
-    {
-        lock (_noticeLock)
-        {
-            bool post;
-            lock (_lock) post = stillTrue();
-            if (post) LinkNoticePosted?.Invoke(this, notice);
-        }
     }
 
     // ── Trying a lost device again ──
@@ -546,7 +415,7 @@ public sealed partial class CompositeTransport
         lock (_lock)
         {
             if (_wifiRetry?.Id != retry.Id) return;
-            if (DateTime.UtcNow >= retry.Until || _connected || _failover != null
+            if (DateTime.UtcNow >= retry.Until || _connected
                 || _active is WifiTransport { IsConnected: true } || _heldElsewhere.ContainsKey(retry.Serial))
             {
                 _wifiRetry = null;
@@ -572,22 +441,13 @@ public sealed partial class CompositeTransport
             return;
         }
 
-        bool answered;
-        try
-        {
-            path.Link.PrepareToConnect();
-            answered = Task.Run(path.Connect).Wait(FailoverWindow) && path.IsConnected;
-        }
-        catch (Exception ex)
-        {
-            LinkLog.Write($"devices: Wi-Fi retry threw {ex.GetType().Name}");
-            answered = false;
-        }
+        path.Link.PrepareToConnect();
+        bool answered = AnswersWithinWindow(path);
 
         bool attach;
         lock (_lock)
         {
-            attach = answered && _wifiRetry?.Id == retry.Id && !_connected && _failover == null;
+            attach = answered && _wifiRetry?.Id == retry.Id && !_connected;
             if (attach) _wifiRetry = null;
         }
         if (!attach)
@@ -626,92 +486,43 @@ public sealed partial class CompositeTransport
         RaiseWifiStatus();
     }
 
-    /// <summary>Another board USB opened while a failover held the view model
-    /// (its Connected was swallowed then): connect to it now.</summary>
+    /// <summary>Connect to the board USB has open, if the view model is on
+    /// USB with nothing connected.</summary>
     private void AttachOpenUsb()
     {
         lock (_lock)
-            if (_active != _local || _connected || _failover != null) return;
-        if (_local.IsConnected && _local.SelectedDevice is { } device) SetConnected(true, device);
+            if (_active != _local || _connected) return;
+        if (_local.IsConnected && _local.SelectedDevice is { } device) SetConnected(true, device, _local);
     }
 
-    /// <summary>USB opened a board. The one being failed over, or held over
-    /// Wi-Fi, comes back to USB in place (USB wins): the view model stays
-    /// connected and re-reads. True when handled here.</summary>
+    /// <summary>USB opened a board. The one held over Wi-Fi moves to USB in
+    /// place (USB wins): the view model stays connected and re-reads. True when
+    /// handled here.</summary>
     private bool LocalConnected(DSPiDeviceInfo device)
     {
         WifiTransport? leaving = null;
-        bool takeBack = false, cancelled = false, wasConnected, conflictCleared;
+        ForgetHolder(device.Serial);   // on USB the device is never blocked
         lock (_lock)
         {
-            _lastUsbDevice = device;
             _wifiRetry = null;
-            // On USB the device is never blocked; a later unplug may try Wi-Fi once more.
-            conflictCleared = _heldElsewhere.Remove(device.Serial);
-            if (_conflict is { } c && string.Equals(c.Serial, device.Serial, StringComparison.OrdinalIgnoreCase))
+            if (_active is WifiTransport w && string.Equals(w.Serial, device.Serial, StringComparison.OrdinalIgnoreCase))
             {
-                _conflict = null;
-                conflictCleared = true;
-            }
-            if (_failover is { } f && string.Equals(f.Serial, device.Serial, StringComparison.OrdinalIgnoreCase))
-            {
-                _failover = null;
-                _failoverAttempt++;
-                cancelled = true;
-                leaving = f.Path;
-            }
-            else if (_active is WifiTransport w && string.Equals(w.Serial, device.Serial, StringComparison.OrdinalIgnoreCase))
-            {
-                takeBack = true;
                 leaving = w;
                 _active = _local;
-            }
-            wasConnected = _connected;
-            if (cancelled || takeBack)
-            {
+                _moves++;
+                _remoteWasAutoSelected = false;
                 _wifiError = null;
                 _wifiAccess = null;
             }
         }
-        if (!cancelled && !takeBack)
-        {
-            if (conflictCleared)
-            {
-                _wifi?.AccessChanged(device.Serial, null);
-                RaiseWifiStatus();
-            }
-            return false;
-        }
-        leaving?.Bye();
-        LinkLog.Write(takeBack ? "devices: back on USB" : "devices: USB came back before the Wi-Fi failover finished");
-        if (wasConnected)
-        {
-            // The same board for the view model: a re-read, no reconnect.
-            SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-            ErrorMessageChanged?.Invoke(this, EventArgs.Empty);
-            Resync();
-        }
-        else
-        {
-            SelectedDeviceChanged?.Invoke(this, EventArgs.Empty);
-            SetConnected(true, device);
-        }
-        if (conflictCleared) _wifi?.AccessChanged(device.Serial, null);
+        if (leaving == null) return false;
+        leaving.Bye();
+        LinkLog.Write("devices: back on USB");
+        MovedInPlace(_local, device);
         Recompute();
         RaiseWifiStatus();
-        if (takeBack) PostNoticeIf(() => _active == _local, LinkChangeNotice.BackOnUsb);
+        LinkNoticePosted?.Invoke(this, LinkChangeNotice.BackOnUsb);
         return true;
-    }
-
-    /// <summary>The next USB drop within <paramref name="span"/> is the user's
-    /// doing, not an unplug.</summary>
-    private void HoldOffFailover(TimeSpan span)
-    {
-        lock (_lock)
-        {
-            var until = DateTime.UtcNow + span;
-            if (until > _noFailoverUntil) _noFailoverUntil = until;
-        }
     }
 
     // ── Events of a Wi-Fi path ──
@@ -722,9 +533,8 @@ public sealed partial class CompositeTransport
         w.AccessProblemChanged += (s, _) => { if (IsActive(s)) RaiseWifiStatus(); };
         w.HolderConflict += (s, problem) =>
         {
-            bool mine;
-            lock (_lock) mine = ReferenceEquals(s, _active) || ReferenceEquals(s, _failover?.Path);
-            if (mine) HeldElsewhere(w.Serial, problem);
+            lock (_lock) if (_handover == w) return;
+            if (IsActive(s)) HeldElsewhere(w.Serial, problem);
         };
     }
 

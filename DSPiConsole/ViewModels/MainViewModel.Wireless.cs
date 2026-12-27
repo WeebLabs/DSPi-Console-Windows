@@ -5,13 +5,14 @@ using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Usb.Transport;
+using DSPiConsole.Usb.Transport.Ble;
 using DSPiConsole.Usb.Transport.Wifi;
 
 namespace DSPiConsole.ViewModels;
 
 /// <summary>
 /// Settings > Connectivity > Wi-Fi on radio builds (firmware 1.1.7; Mac 34ebb84, b311366,
-/// 50eb397, 4e95378, 5b3fab0): the device's Wi-Fi network, Wi-Fi control
+/// 50eb397, 4e95378, 5b3fab0): the device's Wi-Fi network, Wi-Fi and Bluetooth control
 /// (adoption: a random 8-byte token set over USB and kept per serial in
 /// <see cref="WifiTokenStore"/>) and the wireless reset. Gated on RADIO.PRESENCE,
 /// as the Bluetooth input is. Each control acts at once, as the Mac's do:
@@ -28,10 +29,12 @@ public partial class MainViewModel
     {
         None, Reading, Joining, ForgettingNetwork, ChangingJoinSwitch,
         EnablingControl, DisablingControl, ChangingOpenMode, Resetting,
+        EnablingBluetooth, DisablingBluetooth,
     }
 
     private readonly WifiTokenStore _wifiTokens = WifiTokenStore.Shared;
     private readonly WifiDeviceRecords _wifiRecords = WifiDeviceRecords.Shared;
+    private readonly BleDeviceRecords _bleRecords = BleDeviceRecords.Shared;
 
     /// <summary>A radio is fitted and the firmware has the Wi-Fi commands.</summary>
     [ObservableProperty]
@@ -62,14 +65,22 @@ public partial class MainViewModel
     /// it travels on. A remote hub's board reads only.</summary>
     public bool WirelessWritable => IsDeviceConnected && !_device.IsRemote && !WirelessReachedOverWifi;
 
-    /// <summary>The selected board is reached over this PC's own Wi-Fi link.</summary>
+    /// <summary>The selected board is reached over this PC's own Wi-Fi or Bluetooth link.</summary>
     public bool WirelessReachedOverWifi => _device.IsOverWifi;
+
+    /// <summary>Why this PC can't use Bluetooth; Unknown while no device needs it.</summary>
+    public BleAvailability PcBluetooth => Composite?.BluetoothLinks?.Availability ?? BleAvailability.Unknown;
+
+    /// <summary>Looks at this PC's adapter again, in case a permission changed,
+    /// which Windows does not announce.</summary>
+    public void RefreshPcBluetooth() => Composite?.BluetoothLinks?.Refresh();
 
     /// <summary>The banner over a read-only page, or null when writable.</summary>
     public string? WirelessReadOnlyReason =>
         !IsDeviceConnected || WirelessWritable ? null
+        : IsOverBluetooth ? Wireless.OverBluetoothBanner
         : WirelessReachedOverWifi ? Wireless.OverWifiBanner
-        : WirelessFailure.Of(WirelessErrorKind.NotOverUsb).UserMessage;
+        : Wireless.NotOverUsbBanner(WirelessSnapshot?.BluetoothControlSupported == true);
 
     public bool WirelessLocked => !WirelessWritable || WirelessBusy || BluetoothBusy || BluetoothForgetting;
 
@@ -89,7 +100,11 @@ public partial class MainViewModel
             {
                 snap = _device.ReadRadioSnapshot(_wifiTokens.HasToken);
                 // The spec has the stored MAC and address refreshed on every USB attach.
-                if (_device.IsLocalUsb) RefreshWifiRecord(snap);
+                if (_device.IsLocalUsb)
+                {
+                    RefreshWifiRecord(snap);
+                    NoteBluetoothControl(snap);
+                }
             }
             catch (WirelessException e) when (e.Failure.Kind == WirelessErrorKind.RadioAbsent) { absent = true; }
             catch (WirelessException) { read = false; }   // keep what is shown
@@ -103,6 +118,7 @@ public partial class MainViewModel
             {
                 WirelessSnapshot = snap;
                 WirelessRadioAbsent = absent;
+                if (snap != null && WirelessFailure is { } failure && Wireless.JoinedAfterAll(failure, snap)) WirelessFailure = null;
             }
             OnPropertyChanged(WirelessProperty);
         });
@@ -116,6 +132,18 @@ public partial class MainViewModel
             Port = snap.ControlEnabled && snap.Port != 0 ? snap.Port : r.Port,
             Name = DeviceName.Length > 0 ? DeviceName : r.Name,
         });
+
+    /// <summary>Remembers whether Bluetooth control is on, which decides if
+    /// Console uses this PC's Bluetooth at all.</summary>
+    private void NoteBluetoothControl(RadioSnapshot snap)
+    {
+        if (!snap.BluetoothControlSupported) return;
+        _bleRecords.NoteRead(new BleDeviceRecord
+        {
+            Serial = snap.Serial, Address = snap.BluetoothAddress, Name = DeviceName,
+            ControlOn = snap.BluetoothControlEnabled, OpenMode = snap.OpenMode,
+        });
+    }
 
     // ── Actions (UI thread; the device work runs off it) ──
 
@@ -151,8 +179,14 @@ public partial class MainViewModel
             () => _device.ProvisionWifiControl(_wifiTokens, _wifiRecords, null, allowReplace, name));
     }
 
-    /// <summary>A new token on the stored port; any other holder loses access. Ask first.</summary>
-    public Task RegenerateWifiTokenAsync() => EnableWifiControlAsync(allowReplace: true);
+    /// <summary>A new token, leaving Wi-Fi control as it is. With one set already
+    /// its other holders lose access: ask first.</summary>
+    public Task RegenerateWifiTokenAsync()
+    {
+        var name = DeviceName;
+        return RunWireless(WirelessActivity.EnablingControl, WirelessArea.Control, Wireless.SavedToDevice,
+            () => _device.RegenerateWifiToken(_wifiTokens, _wifiRecords, name));
+    }
 
     /// <summary>The user declined to replace another computer's token.</summary>
     public void DeclineWifiTokenReplace()
@@ -163,8 +197,8 @@ public partial class MainViewModel
         OnPropertyChanged(WirelessProperty);
     }
 
-    /// <summary>Control off, and open mode with it. This PC's Wi-Fi path to the
-    /// board says BYE and stops, so no keepalive goes to a device that refuses it.</summary>
+    /// <summary>Control off. This PC's Wi-Fi path to the board says BYE and
+    /// stops, so no keepalive goes to a device that refuses it.</summary>
     public Task DisableWifiControlAsync()
     {
         var serial = _device.SelectedDeviceInfo?.Serial;
@@ -175,6 +209,20 @@ public partial class MainViewModel
             return snap;
         });
     }
+
+    /// <summary>Bluetooth control on, with a fresh token only where none is set
+    /// (see <see cref="EnableWifiControlAsync"/> for <paramref name="allowReplace"/>).</summary>
+    public Task EnableBluetoothControlAsync(bool allowReplace = false)
+    {
+        var name = DeviceName;
+        return RunWireless(WirelessActivity.EnablingBluetooth, WirelessArea.Control, Wireless.SavedToDevice,
+            () => _device.EnableBluetoothControl(_wifiTokens, _wifiRecords, allowReplace, name));
+    }
+
+    /// <summary>Bluetooth control off. The record read after it ends this PC's path.</summary>
+    public Task DisableBluetoothControlAsync() =>
+        RunWireless(WirelessActivity.DisablingBluetooth, WirelessArea.Control, null,
+            () => _device.DisableBluetoothControl(_wifiTokens.HasToken));
 
     /// <summary>Open mode on (ask first) or off.</summary>
     public Task SetWifiOpenModeAsync(bool on) =>
@@ -187,7 +235,7 @@ public partial class MainViewModel
     public async Task ResetWirelessSettingsAsync()
     {
         bool accepted = await RunWireless(WirelessActivity.Resetting, WirelessArea.Reset, Wireless.ResetDone,
-            () => _device.ResetWirelessSettings(_wifiTokens, _wifiRecords));
+            () => _device.ResetWirelessSettings(_wifiTokens, _wifiRecords, _bleRecords));
         // Only a reset the device took replaces unapplied Bluetooth edits: one that
         // never ran (busy, not on USB, refused, timed out) leaves them alone.
         await Task.Run(() => FetchBluetooth(discardEdits: accepted));
@@ -217,7 +265,11 @@ public partial class MainViewModel
         WirelessFailure? failure = null;
         await Task.Run(() =>
         {
-            try { snap = body(); }
+            try
+            {
+                snap = body();
+                NoteBluetoothControl(snap);
+            }
             catch (WirelessException e) { failure = e.Failure; }
             catch (Exception) { failure = WirelessFailure.Of(WirelessErrorKind.TimedOut); }
         });
@@ -260,6 +312,8 @@ public partial class MainViewModel
 
     private void SubscribeWireless()
     {
+        if (Composite?.BluetoothLinks is { } bluetooth)
+            bluetooth.AvailabilityChanged += (_, _) => _dispatcher.TryEnqueue(() => OnPropertyChanged(WirelessProperty));
         _device.RadioStateNotified += (_, _) =>
         {
             if (WirelessSupported && !WirelessBusy) Task.Run(FetchWireless);

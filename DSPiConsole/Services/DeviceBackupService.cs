@@ -438,7 +438,7 @@ public static partial class DeviceBackupService
             {
                 keep = run.Chosen;
                 if (!run.SoundReplaced) keep |= vm.ActivePresetRecall;
-                if (listening.Input is { } input && !vm.InputSourceSelectable(input)) keep |= PresetRecall.Input;
+                if (listening.Input is { } input && !await vm.CheckInputSourceSelectableAsync(input)) keep |= PresetRecall.Input;
             }
             if (!await Task.Run(() => listening.PutBack(device, keep)))
                 report.PutBackFailed("The input or a volume could not be put back");
@@ -642,8 +642,8 @@ public static partial class DeviceBackupService
     /// So before saving, read the device's own active source until it is the
     /// document's, sending the switch again now and then: a request for a
     /// source that was not selectable yet (its input still being switched on)
-    /// is dropped, not queued. Bluetooth is only waited for, since selecting it
-    /// again has side effects on the radio. A source the apply already
+    /// is dropped, not queued. A wireless source is only waited for, since
+    /// selecting it again has side effects on the radio. A source the apply already
     /// reported as off is not waited for. Never fails the save itself.
     /// </summary>
     private static async Task WaitForInputSourceToLandAsync(
@@ -651,7 +651,7 @@ public static partial class DeviceBackupService
         DeviceBackupTiming timing, CancellationToken ct)
     {
         var wanted = (InputSource)doc.Global.InputSource;
-        if (!vm.InputSourceSupported || !vm.InputSourceSelectable(wanted)) return;
+        if (!vm.InputSourceSupported || !await vm.CheckInputSourceSelectableAsync(wanted)) return;
 
         var deadline = DateTime.UtcNow + timing.SourceLand;
         var resendEvery = vm.IsNetworkLink ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(1);
@@ -661,7 +661,7 @@ public static partial class DeviceBackupService
             if (await Task.Run(() => vm.Device.GetInputSource(), ct) == wanted) return;
             EnsureConnected(vm);
             if (DateTime.UtcNow >= deadline) break;
-            if (wanted != InputSource.Bluetooth && DateTime.UtcNow - lastSent >= resendEvery)
+            if (WirelessSources.RowOf((int)wanted) == null && DateTime.UtcNow - lastSent >= resendEvery)
             {
                 await vm.SetInputSourceAsync(wanted);
                 lastSent = DateTime.UtcNow;
@@ -787,7 +787,7 @@ public static partial class DeviceBackupService
 
     private static string Describe(DeviceBackupStep step, MainViewModel vm, int presetIndex, int presetCount) => step.Kind switch
     {
-        DeviceBackupStepKind.WirelessInputs => "Restoring wireless inputs",
+        DeviceBackupStepKind.WirelessInputs => "Restoring the Bluetooth, AirPlay and VBAN input settings",
         DeviceBackupStepKind.LongerLatency => "Restoring the output latency",
         DeviceBackupStepKind.Hardware => "Restoring inputs, outputs and pins",
         DeviceBackupStepKind.RestorePreset => $"Writing preset {presetIndex} of {presetCount}: {step.Preset!.DisplayName}",

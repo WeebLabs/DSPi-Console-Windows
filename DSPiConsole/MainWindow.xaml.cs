@@ -3148,9 +3148,7 @@ public sealed partial class MainWindow : Window
                 case nameof(MainViewModel.SpdifRxEnabled):
                 case nameof(MainViewModel.I2sInputEnabled):
                 case nameof(MainViewModel.MultiSpdifSupported):
-                case nameof(MainViewModel.AdatInputSelectable):
-                case nameof(MainViewModel.BluetoothInputSupported):
-                case nameof(MainViewModel.BluetoothInputEnabled):
+                case nameof(MainViewModel.InputSourceOptions):
                     RefreshSourceComboBox();
                     break;
                 case nameof(MainViewModel.LevellerEnabled):
@@ -3238,8 +3236,8 @@ public sealed partial class MainWindow : Window
         RootGrid.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
     }
 
-    /// <summary>The connection dot and the Wi-Fi glyph after the device name.
-    /// Over this PC's Wi-Fi the dot turns amber when the device is slow to
+    /// <summary>The connection dot and the Wi-Fi or Bluetooth glyph after the device name.
+    /// Over this PC's own wireless link the dot turns amber when the device is slow to
     /// answer (4 s) and red when contact is lost (10 s) or the device refused
     /// this PC. After the macOS ConnectionStatusIndicator.</summary>
     private void UpdateLinkIndicator()
@@ -3254,14 +3252,20 @@ public sealed partial class MainWindow : Window
         UpdateConnectionTooltip();
 
         WifiLinkGlyph.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
-        if (wifi)
+        if (vm.IsOverBluetooth)
+        {
+            // One glyph for every state: the dot has the colour.
+            WifiLinkGlyph.Glyph = "\uE702";
+            ToolTipService.SetToolTip(WifiLinkGlyph, "Connected over Bluetooth. The level meters update less often than over USB.");
+        }
+        else if (wifi)
         {
             // Segoe Fluent Icons: Wifi, Wi-Fi with a warning, Wi-Fi with a cross.
             WifiLinkGlyph.Glyph = vm.WifiLinkLost ? "\uEB5E"
                 : vm.WifiLinkLiveness == Usb.Transport.Wifi.WifiLiveness.Degraded ? "\uEB63"
                 : "\uE701";
             ToolTipService.SetToolTip(WifiLinkGlyph,
-                vm.WifiLinkHost is { } host ? $"Reached over Wi-Fi ({host})" : "Reached over Wi-Fi");
+                vm.WifiLinkHost is { } host ? $"Connected over Wi-Fi. The device's address is {host}." : Core.Models.Wireless.ConnectedOverWifi);
         }
     }
 
@@ -3275,9 +3279,9 @@ public sealed partial class MainWindow : Window
             : vm.WifiLinkProblem is { } problem ? problem.UserMessage
             : vm.WifiLinkLiveness switch
             {
-                Usb.Transport.Wifi.WifiLiveness.Offline => Usb.Transport.CompositeTransport.WifiLostMessage,
-                Usb.Transport.Wifi.WifiLiveness.Degraded => "The device is slow to answer over Wi-Fi",
-                _ => vm.IsDeviceConnected ? "Connected over Wi-Fi" : null,
+                Usb.Transport.Wifi.WifiLiveness.Offline => vm.WifiLostText,
+                Usb.Transport.Wifi.WifiLiveness.Degraded => $"The device is slow to answer over {(vm.IsOverBluetooth ? "Bluetooth" : "Wi-Fi")}",
+                _ => !vm.IsDeviceConnected ? null : vm.IsOverBluetooth ? Core.Models.Wireless.ConnectedOverBluetooth : Core.Models.Wireless.ConnectedOverWifi,
             };
         string tip = wifiTip ?? (vm.IsDeviceConnected ? "Connected"
             : !string.IsNullOrWhiteSpace(vm.ErrorMessage) && vm.ErrorMessage != "Disconnected"
@@ -3295,7 +3299,7 @@ public sealed partial class MainWindow : Window
 
         if (selected != null)
             DeviceSelectorText.Text = ViewModel.DeviceTitle(selected);
-        // Only remote or Wi-Fi devices and none in use (a cancelled pairing,
+        // Only remote or wireless devices and none in use (a cancelled pairing,
         // say): the face asks for a pick instead of naming one that isn't in use.
         else if (ViewModel.AvailableDevices.Count > 0
                  && ViewModel.AvailableDevices.All(d => d.Kind != DeviceLinkKind.Usb))
@@ -3653,10 +3657,12 @@ public sealed partial class MainWindow : Window
     private void UpdateMeters()
     {
         var status = ViewModel.Status;
+        var glide = ViewModel.IsOverBluetooth ? Usb.Transport.Ble.BleTuning.TelemetryInterval : TimeSpan.Zero;
 
         // Update inline per-channel meters
         foreach (var (channelId, meter) in _channelMeters)
         {
+            meter.Glide = glide;
             if (channelId < status.Peaks.Length)
                 meter.Level = status.Peaks[channelId];
             meter.IsClipping = status.IsClipping((ChannelId)channelId);
@@ -4319,25 +4325,13 @@ public sealed partial class MainWindow : Window
             SourceSection.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (!show) return;
 
-            // Only sources the board would accept now (their input block is on;
-            // ADAT also needs a pin), plus the live source whatever its block
-            // says, so the picker always shows what is playing.
+            // Each offered item reads the user's name for its source, or the built-in label.
             var offered = ViewModel.InputSourceOptions;
-            Visibility Offered(InputSource s) => offered.Contains(s) ? Visibility.Visible : Visibility.Collapsed;
-            SourceI2sItem.IsEnabled = true;
-            SourceSpdifItem.Visibility = Offered(InputSource.Spdif);
-            SourceI2sItem.Visibility = Offered(InputSource.I2s);
-            SourceAdatItem.Visibility = Offered(InputSource.Adat);
-            SourceBluetoothItem.Visibility = Offered(InputSource.Bluetooth);
-            SourceSpdif2Item.Visibility = Offered(InputSource.Spdif2);
-            SourceSpdif3Item.Visibility = Offered(InputSource.Spdif3);
-            SourceSpdif4Item.Visibility = Offered(InputSource.Spdif4);
-
-            // Each item reads the user's name for its source, or the built-in label.
             bool selectedRelabeled = false;
             foreach (var obj in SourceComboBox.Items)
             {
                 if (obj is not ComboBoxItem item || !byte.TryParse(item.Tag?.ToString(), out var src)) continue;
+                item.Visibility = offered.Contains((InputSource)src) ? Visibility.Visible : Visibility.Collapsed;
                 var title = ViewModel.InputSourceTitle(src);
                 if (Equals(item.Content, title)) continue;
                 item.Content = title;
@@ -4354,11 +4348,11 @@ public sealed partial class MainWindow : Window
             }
 
             // Items are ordered for display (S/PDIF group together), so map the
-            // active source to its item by Tag, never by index. A source this
+            // shown source to its item by Tag, never by index. A source this
             // combo doesn't list (unknown future value) leaves the selection
             // unchanged — setting an out-of-range SelectedIndex would throw and
             // surface as a stowed-exception crash on connect.
-            int target = SourceItemIndexFor((byte)ViewModel.ActiveInputSource);
+            int target = SourceItemIndexFor((byte)ViewModel.ShownInputSource);
             if (target < 0)
                 return;
             if (SourceComboBox.SelectedIndex != target)
@@ -4387,12 +4381,10 @@ public sealed partial class MainWindow : Window
         if (!ViewModel.IsDeviceConnected || !ViewModel.InputSourceSupported) return;
         if (SourceComboBox.SelectedItem is not ComboBoxItem item) return;
 
-        // Tag is the InputSource value ("0".."7") from XAML — parse to InputSource.
+        // Tag is the InputSource value. Going back to the active source is sent
+        // too: it cancels a switch still under way.
         if (!byte.TryParse(item.Tag?.ToString(), out var raw)) return;
-        var target = (DSPiConsole.Usb.InputSource)raw;
-        if (target == ViewModel.ActiveInputSource) return;
-
-        await ViewModel.SetInputSourceAsync(target);
+        await ViewModel.SetInputSourceAsync((InputSource)raw);
     }
 
     private void OnSourceComboPointerEntered(object sender, PointerRoutedEventArgs e)

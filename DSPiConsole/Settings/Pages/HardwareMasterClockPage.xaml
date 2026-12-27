@@ -48,14 +48,14 @@
                           Toggled="OnMckToggled"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="MckPinCard" Header="MCK pin"
+        <controls:SettingsCard x:Name="MckPinCard" Header="Pin for the master clock (MCK)"
                                Description="Turn MCK off to change its pin.">
             <ComboBox x:Name="MckPinCombo" MinWidth="140"
                       SelectionChanged="OnMckPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="MckMultiplierCard" Header="MCK multiplier"
-                               Description="Use 256× for DACs that require higher MCK rates.">
+        <controls:SettingsCard x:Name="MckMultiplierCard" Header="Master clock (MCK) speed"
+                               Description="A multiple of the sample rate. Use 256× for DACs that require a higher rate.">
             <ComboBox x:Name="MckMultiplierCombo" MinWidth="100"
                       SelectionChanged="OnMckMultiplierChanged">
                 <ComboBoxItem Content="128×" Tag="128"/>

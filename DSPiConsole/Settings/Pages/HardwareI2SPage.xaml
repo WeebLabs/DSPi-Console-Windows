@@ -45,7 +45,7 @@
         <TextBlock x:Name="ClockWiredOnlyCaption" FontSize="12" TextWrapping="Wrap" Margin="2,0,2,4"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed"/>
 
-        <controls:SettingsCard x:Name="ClockModeCard" Header="Clock Mode"
+        <controls:SettingsCard x:Name="ClockModeCard" Header="Where the I2S clock comes from"
                                Description="Master: the DSPi generates BCK and LRCK at the sample rate set on the Master Clock page.&#x0A;Slave: the DSPi syncs to an external master's BCK and LRCK, and the rate is detected from them."
                                Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="10">
@@ -58,12 +58,12 @@
             </StackPanel>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="BckPinCard" Header="BCK pin">
+        <controls:SettingsCard x:Name="BckPinCard" Header="Pin for the bit clock (BCK)">
             <ComboBox x:Name="BckPinCombo" MinWidth="140"
                       SelectionChanged="OnBckPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="ClockPinsCard" Header="Clock Pins"
+        <controls:SettingsCard x:Name="ClockPinsCard" Header="Clock pins in Master and Slave mode"
                                Description="Unified: Master and Slave modes share one BCK/LRCLK pair.&#x0A;Split: a separate pin pair for Slave mode."
                                Visibility="Collapsed">
             <ComboBox x:Name="ClockPinsCombo" MinWidth="120" SelectionChanged="OnClockPinsChanged">
@@ -72,7 +72,7 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="SlaveBckCard" Header="Slave BCK pin"
+        <controls:SettingsCard x:Name="SlaveBckCard" Header="Pin for the bit clock (BCK) in Slave mode"
                                Description="GPIO for the slave-mode bit clock; LRCLK = BCK + 1. Editable only in Split mode."
                                Visibility="Collapsed">
             <ComboBox x:Name="SlaveBckCombo" MinWidth="140" SelectionChanged="OnSlaveBckChanged"/>
@@ -92,8 +92,8 @@
             <ToggleSwitch x:Name="InputBlockToggle" Toggled="OnInputBlockToggled"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="ChannelsCard" Header="Channels"
-                               Description="Number of input channels. Each stereo pair uses its own serial-data GPIO sharing one bit clock."
+        <controls:SettingsCard x:Name="ChannelsCard" Header="Number of I2S input channels"
+                               Description="Each stereo pair uses its own serial-data GPIO sharing one bit clock."
                                Visibility="Collapsed">
             <ComboBox x:Name="ChannelsCombo" MinWidth="80" SelectionChanged="OnChannelsChanged">
                 <ComboBoxItem Content="2" Tag="2"/>
@@ -103,8 +103,7 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard0" Header="Serial Data"
-                               Description="GPIO data pin for input channels 1-2."
+        <controls:SettingsCard x:Name="RxPinCard0" Header="Data pin for input channels 1-2"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo0" MinWidth="140" SelectionChanged="OnI2sRxPinChanged"/>
         </controls:SettingsCard>
@@ -113,26 +112,23 @@
              changes: the pairs that are on, then the parked pins of the rest,
              which reserve nothing but can be set so a raise is not refused. -->
         <StackPanel x:Name="ActivePairsPanel" Spacing="4">
-        <controls:SettingsCard x:Name="RxPinCard1" Header="Serial Data 2"
-                               Description="GPIO data pin for input channels 3-4."
+        <controls:SettingsCard x:Name="RxPinCard1" Header="Data pin for input channels 3-4"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo1" MinWidth="140" SelectionChanged="OnI2sRxPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard2" Header="Serial Data 3"
-                               Description="GPIO data pin for input channels 5-6."
+        <controls:SettingsCard x:Name="RxPinCard2" Header="Data pin for input channels 5-6"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo2" MinWidth="140" SelectionChanged="OnI2sRxPinChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="RxPinCard3" Header="Serial Data 4"
-                               Description="GPIO data pin for input channels 7-8."
+        <controls:SettingsCard x:Name="RxPinCard3" Header="Data pin for input channels 7-8"
                                Visibility="Collapsed">
             <ComboBox x:Name="RxPinCombo3" MinWidth="140" SelectionChanged="OnI2sRxPinChanged"/>
         </controls:SettingsCard>
         </StackPanel>
 
-        <Expander x:Name="UnusedPairsExpander" Header="Unused pairs"
+        <Expander x:Name="UnusedPairsExpander" Header="Data pins of input channels not in use"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                   Visibility="Collapsed">
             <StackPanel Spacing="4">

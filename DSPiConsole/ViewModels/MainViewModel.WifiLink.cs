@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Models;
 using DSPiConsole.Usb.Protocol;
 using DSPiConsole.Usb.Transport;
 using DSPiConsole.Usb.Transport.Wifi;
@@ -10,9 +11,9 @@ namespace DSPiConsole.ViewModels;
 
 /// <summary>
 /// The link to the selected device as the status row shows it: USB, this
-/// PC's own Wi-Fi link (its liveness, address and the device's refusals),
-/// the one-controller conflict with Take Control, and the short failover
-/// notices. Read from the composite transport; views never ask a transport.
+/// PC's own Wi-Fi or Bluetooth link (its liveness, address and the device's refusals),
+/// the one-controller conflict with Take Control, and the short notice of a
+/// change of link. Read from the composite transport; views never ask a transport.
 /// Port of the macOS Console's DeviceLinkStatus and its feeder.
 /// </summary>
 public partial class MainViewModel
@@ -22,9 +23,12 @@ public partial class MainViewModel
 
     private CompositeTransport? Composite => _device.Transport as CompositeTransport;
 
-    /// <summary>The selected device is reached over this PC's own Wi-Fi link.
-    /// Wired-only controls are unavailable then (P9d gating keys on this).</summary>
+    /// <summary>The selected device is reached over this PC's own wireless link,
+    /// Wi-Fi or Bluetooth. Wired-only controls are unavailable then (P9d gating keys on this).</summary>
     public bool IsOverWifi => _device.IsOverWifi;
+
+    /// <summary>That link is the Bluetooth one.</summary>
+    public bool IsOverBluetooth => _device.IsOverBluetooth;
 
     /// <summary>The selected device is on this PC's USB: the only link for
     /// wired-only writes, firmware install and the radio settings.</summary>
@@ -59,20 +63,23 @@ public partial class MainViewModel
     /// <summary>Over this PC's Wi-Fi: online, degraded (4 s silent) or offline (10 s).</summary>
     public WifiLiveness WifiLinkLiveness { get; private set; }
 
-    /// <summary>The address the Wi-Fi link sends to, for the tooltip.</summary>
+    /// <summary>The address the Wi-Fi link sends to, for the tooltip. Null over Bluetooth.</summary>
     public string? WifiLinkHost { get; private set; }
 
     /// <summary>The device refused this PC (token, control off, open mode off).</summary>
     public WifiAccessProblem? WifiLinkProblem { get; private set; }
 
-    /// <summary>Another controller holds a device this PC wanted over Wi-Fi.</summary>
+    /// <summary>Another controller holds a device this PC wanted over Wi-Fi or Bluetooth.</summary>
     public WifiControlConflict? WifiConflict { get; private set; }
 
-    /// <summary>"USB disconnected. Continuing over Wi-Fi." or "Back on USB.", for 4 s.</summary>
+    /// <summary>"Back on USB." and the like, for <see cref="LinkChangeNotice.Duration"/>.</summary>
     public LinkChangeNotice? LinkNotice { get; private set; }
 
-    /// <summary>Over Wi-Fi with the link lost or refused: the dot is red.</summary>
+    /// <summary>Over Wi-Fi or Bluetooth with the link lost or refused: the dot is red.</summary>
     public bool WifiLinkLost => IsOverWifi && (WifiLinkProblem != null || WifiLinkLiveness == WifiLiveness.Offline);
+
+    /// <summary>What a lost link says, by the link.</summary>
+    public string WifiLostText => CompositeTransport.LostMessage(IsOverBluetooth ? Usb.DeviceLinkKind.Bluetooth : Usb.DeviceLinkKind.Wifi);
 
     /// <summary>The conflict line, naming the unit when its name is known
     /// (read from it here before, or advertised on the network).</summary>
@@ -95,6 +102,11 @@ public partial class MainViewModel
         if (composite == null) return;
         composite.WifiStatusChanged += (_, _) => _dispatcher.TryEnqueue(RefreshWifiLink);
         composite.LinkNoticePosted += (_, notice) => _dispatcher.TryEnqueue(() => ShowLinkNotice(notice));
+        composite.LastAttachedChanged += (_, serial) => _dispatcher.TryEnqueue(() =>
+        {
+            AppSettings.Instance.LastAttachedSerial = serial;
+            AppSettings.Instance.Save();
+        });
         DeviceNamesChanged += () => { if (WifiConflict != null) OnPropertyChanged(WifiLinkProperty); };
     }
 
@@ -109,11 +121,12 @@ public partial class MainViewModel
         OnPropertyChanged(WifiLinkProperty);
     }
 
-    /// <summary>The selected device's link may have changed (a pick, a
-    /// failover, a return to USB). UI thread.</summary>
+    /// <summary>The selected device's link may have changed (a pick, a move
+    /// to USB). UI thread.</summary>
     private void OnDeviceLinkChanged()
     {
         OnPropertyChanged(nameof(IsOverWifi));
+        OnPropertyChanged(nameof(IsOverBluetooth));
         OnPropertyChanged(nameof(IsLocalUsb));
         OnPropertyChanged(nameof(BluetoothWritable));
         OnPropertyChanged(nameof(CanEnterBootloader));

@@ -24,6 +24,7 @@ public class DspDeviceTransportTests
         public string? ErrorMessage { get; set; }
         public DSPiDeviceInfo? SelectedDevice { get; set; }
         public IReadOnlyList<DSPiDeviceInfo> AvailableDevices { get; set; } = Array.Empty<DSPiDeviceInfo>();
+        public ExpectedReturn? Expected { get; set; }
 
         public event EventHandler<DSPiDeviceInfo>? Connected;
         public event EventHandler? Disconnected;

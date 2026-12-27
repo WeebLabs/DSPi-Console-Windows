@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using DSPiConsole.Core.Link;
@@ -44,24 +45,24 @@ public static class WifiJoinReasonText
 {
     public static string Text(this WifiJoinReason reason) => reason switch
     {
-        WifiJoinReason.None => "no reason given",
-        WifiJoinReason.NotFound => "network not found",
-        WifiJoinReason.AuthFailed => "authentication failed",
-        WifiJoinReason.Handshake => "the security handshake failed",
-        WifiJoinReason.JoinFailed => "the network refused the join",
-        WifiJoinReason.Timeout => "the join took too long",
+        WifiJoinReason.None => "the device gave no reason",
+        WifiJoinReason.NotFound => "the network was not found",
+        WifiJoinReason.AuthFailed => "the network did not accept the password",
+        WifiJoinReason.Handshake => "the security check with the router failed",
+        WifiJoinReason.JoinFailed => "the router refused the connection",
+        WifiJoinReason.Timeout => "connecting took too long",
         WifiJoinReason.LinkLost => "the connection was lost",
-        WifiJoinReason.Ioctl => "the radio refused the request",
-        WifiJoinReason.BadConfig => "the stored settings are unusable",
-        WifiJoinReason.Radio => "the radio restarted",
-        _ => $"reason {(byte)reason}",
+        WifiJoinReason.Ioctl => "the device's Wi-Fi radio refused the request",
+        WifiJoinReason.BadConfig => "the saved network settings cannot be used",
+        WifiJoinReason.Radio => "the device's Wi-Fi radio restarted",
+        _ => $"error code {(byte)reason}",
     };
 }
 
 /// <summary>RADIO.WIFI_STATUS (40 B): u8 state, reason, security, flags; i8
 /// RSSI; u8 channel; u8[6] BSSID; u16 attempts, joins, losses; ...</summary>
 public sealed record WifiStatus(WifiJoinState State, WifiJoinReason Reason, byte Flags, sbyte Rssi, byte Channel,
-    ushort Attempts, ushort Joins)
+    ushort Attempts, ushort Joins, ushort Losses)
 {
     public const int Length = 40;
 
@@ -78,7 +79,7 @@ public sealed record WifiStatus(WifiJoinState State, WifiJoinReason Reason, byte
     {
         if (b.Length < Length) return null;
         return new WifiStatus((WifiJoinState)b[0], (WifiJoinReason)b[1], b[3], unchecked((sbyte)b[4]), b[5],
-            (ushort)(b[12] | b[13] << 8), (ushort)(b[14] | b[15] << 8));
+            (ushort)(b[12] | b[13] << 8), (ushort)(b[14] | b[15] << 8), (ushort)(b[16] | b[17] << 8));
     }
 }
 
@@ -97,8 +98,7 @@ public sealed record WifiControlConfig(byte Bits, byte Flags, ushort StoredPort,
     public bool WritePending => (Flags & 0x02) != 0;
     public bool UdpLive => (Flags & 0x04) != 0;
     public bool OpenLive => (Flags & 0x08) != 0;
-    public bool UdpStored => (Bits & UdpBit) != 0;
-    public bool OpenStored => (Bits & OpenBit) != 0;
+    public bool BleLive => (Flags & 0x10) != 0;
 
     /// <summary>Byte 6: the switches of a write still queued (meaningful only
     /// while <see cref="WritePending"/>). The queued port is not reported.</summary>
@@ -115,6 +115,43 @@ public sealed record WifiControlConfig(byte Bits, byte Flags, ushort StoredPort,
     }
 
     public static byte[] Payload(byte bits, ushort port) => new[] { bits, (byte)0, (byte)port, (byte)(port >> 8) };
+}
+
+/// <summary>RADIO.BLE_STATUS (52 B): u8 flags, ...; u8[6] the device's own
+/// Bluetooth address at 4, most significant byte first; ...</summary>
+/// <param name="Address">12 hex digits; null until the device has made one,
+/// which it does when Bluetooth control first goes on.</param>
+public sealed record BleControlStatus(byte Flags, string? Address)
+{
+    public const int Length = 52;
+
+    public static BleControlStatus? FromReply(ReadOnlySpan<byte> b) =>
+        b.Length < Length ? null
+        : new BleControlStatus(b[0], (b[0] & 0x20) != 0 ? Convert.ToHexString(b.Slice(4, 6)) : null);
+}
+
+/// <summary>RADIO.WIFI_COUNTRY (6 B): char[2] stored, which means nothing since
+/// the firmware fixes the country, char[2] in use, u8 flags, 0.</summary>
+/// <param name="Refused">The radio refused the firmware's country and runs on
+/// the worldwide channels (XX).</param>
+public sealed record WifiCountry(string InUse, bool Refused)
+{
+    public const int Length = 6;
+
+    public static WifiCountry? FromReply(ReadOnlySpan<byte> b) =>
+        b.Length < Length || !char.IsAsciiLetterUpper((char)b[2]) || !char.IsAsciiLetterUpper((char)b[3]) ? null
+        : new WifiCountry(Encoding.ASCII.GetString(b.Slice(2, 2)), (b[4] & 0x01) != 0);
+
+    /// <summary>"Germany (DE)", or "Worldwide (XX)".</summary>
+    public string Text
+    {
+        get
+        {
+            if (InUse == "XX") return "Worldwide (XX)";
+            try { return $"{new RegionInfo(InUse).EnglishName} ({InUse})"; }
+            catch (ArgumentException) { return InUse; }
+        }
+    }
 }
 
 /// <summary>Reply layouts of the other RADIO reads Settings > Wireless makes.</summary>
@@ -177,16 +214,33 @@ public sealed record RadioSnapshot
     public int? Channel { get; init; }
     /// <summary>Only while the device holds a DHCP address.</summary>
     public string? IpAddress { get; init; }
-    /// <summary>The stored UDP enable bit, and whether the UDP service is running.</summary>
+    /// <summary>The country in use; null when not answered.</summary>
+    public WifiCountry? Country { get; init; }
+    /// <summary>A radio settings write is not in flash yet.</summary>
+    public bool Saving { get; init; }
+    /// <summary>The UDP enable bit, and whether the UDP service is running.</summary>
     public bool ControlEnabled { get; init; }
     public bool ControlLive { get; init; }
     public WifiTokenState TokenState { get; init; }
     /// <summary>Port in use, and the stored one (0 means the default).</summary>
     public ushort Port { get; init; }
     public ushort StoredPort { get; init; }
-    /// <summary>The stored open mode bit (any client, no token) and whether it is live.</summary>
+    /// <summary>The open mode bit (any client, no token) and whether it is live.</summary>
     public bool OpenMode { get; init; }
     public bool OpenModeLive { get; init; }
+    /// <summary>The Bluetooth LE control bit, which another Console may have
+    /// set, and whether the service is running.</summary>
+    public bool BluetoothControlEnabled { get; init; }
+    public bool BluetoothControlLive { get; init; }
+    /// <summary>The firmware offers it at all.</summary>
+    public bool BluetoothControlSupported { get; init; }
+    /// <summary>The device's own Bluetooth address (<see cref="BleControlStatus.Address"/>).</summary>
+    public string? BluetoothAddress { get; init; }
+
+    /// <summary>The device is on its way onto its network, or waits for an address there.</summary>
+    public bool Connecting => WifiEnabled && Ssid != null
+        && (WifiState is WifiJoinState.Joining or WifiJoinState.WaitRadio
+            || (WifiState == WifiJoinState.Joined && IpAddress == null));
 }
 
 public enum WirelessErrorKind
@@ -199,6 +253,7 @@ public enum WirelessErrorKind
     StillSaving,
     /// <summary>"Join this network" is off, so the device will not try to join.</summary>
     WifiOff,
+    BluetoothUnsupported,
 }
 
 /// <summary>Why a Wireless action failed. <see cref="Refusal"/> is the device's
@@ -210,25 +265,26 @@ public sealed record WirelessFailure(WirelessErrorKind Kind, WifiJoinReason Join
 
     public string UserMessage => Kind switch
     {
-        WirelessErrorKind.WrongPassphrase => "The network rejected the passphrase. Check it and try again.",
-        WirelessErrorKind.NetworkNotFound => "The device could not find that network. Check the name and that it is in range.",
-        WirelessErrorKind.NoAddress => "The device joined the network but did not get an address from it.",
-        WirelessErrorKind.JoinFailed => $"The device could not join the network ({JoinReason.Text()}).",
-        WirelessErrorKind.RadioAbsent => "This device has no Wi-Fi radio, or its firmware was built without one.",
+        WirelessErrorKind.WrongPassphrase => "The network did not accept the password. Check it and try again.",
+        WirelessErrorKind.NetworkNotFound => "The device could not find that network. Check the network name, and that the device is in range of it.",
+        WirelessErrorKind.NoAddress => "The device connected to the network, but the router gave it no IP address.",
+        WirelessErrorKind.JoinFailed => $"The device could not connect to the network: {JoinReason.Text()}.",
+        WirelessErrorKind.RadioAbsent => "This device has no Wi-Fi, or its firmware does not support it.",
         WirelessErrorKind.TokenUnknownHere =>
-            "Wi-Fi control on this device was set up from another computer. Replace its access token to control it from this PC.",
-        WirelessErrorKind.DeviceRefused => $"The device refused the change: {Refusal ?? "status unknown"}.",
-        WirelessErrorKind.TimedOut => "The device did not finish in time. Try again.",
+            "Wireless control of this device was set up on another computer. Replace the access key to control it from this PC.",
+        WirelessErrorKind.DeviceRefused => $"The device refused the change: {Refusal ?? "it gave no reason"}.",
+        WirelessErrorKind.TimedOut => "The device did not finish the change in time. Try again.",
         WirelessErrorKind.NotOverUsb => "Connect the device over USB to change its Wi-Fi settings.",
-        WirelessErrorKind.InvalidSsid => "A network name is 1 to 32 bytes long.",
+        WirelessErrorKind.InvalidSsid => "A network name can have up to 32 characters, and cannot be empty. Accented letters and symbols count as two or more.",
         WirelessErrorKind.InvalidPassphrase =>
-            "A passphrase is 8 to 63 characters (letters, digits, spaces and symbols), or 64 hexadecimal digits.",
-        WirelessErrorKind.InvalidPort => "The port must be 1024 or above.",
-        WirelessErrorKind.TokenStoreUnavailable => "The access token could not be saved on this PC.",
+            "A Wi-Fi password has 8 to 63 characters (unaccented letters, digits, spaces and symbols), or exactly 64 hexadecimal digits (0 to 9 and A to F).",
+        WirelessErrorKind.InvalidPort => "The network port must be 1024 or higher.",
+        WirelessErrorKind.TokenStoreUnavailable => "The access key could not be saved on this PC.",
         WirelessErrorKind.Disconnected =>
             "The device was disconnected before the change finished. Reconnect it over USB and check this page.",
-        WirelessErrorKind.StillSaving => "The device is still saving. Check this page again in a moment.",
-        WirelessErrorKind.WifiOff => "The network was saved, but Join this network is off, so the device will not join it. Turn it on to connect.",
+        WirelessErrorKind.StillSaving => "The device is still saving the change. Check this page again in a moment.",
+        WirelessErrorKind.WifiOff => $"The network was saved, but \"{Wireless.JoinSwitchTitle}\" is off, so the device does not use it. Turn it on to connect.",
+        WirelessErrorKind.BluetoothUnsupported => "This device's firmware does not support control over Bluetooth.",
         _ => "Something went wrong.",
     };
 
@@ -241,78 +297,126 @@ public static class Wireless
 {
     // ── Page copy ──
     public const string PageTitle = "Wi-Fi";
-    public const string NetworkSection = "Wi-Fi Network";
-    public const string ControlSection = "Wi-Fi Control";
+    public const string NetworkSection = "Wi-Fi network";
+    /// <summary>The control section, wider where the firmware has Bluetooth control too.</summary>
+    public static string ControlSection(bool bluetooth) => bluetooth ? "Control over Wi-Fi and Bluetooth" : "Control over Wi-Fi";
     public const string OverWifiBanner =
-        "Connect the device over USB to change wireless settings. Changes made over Wi-Fi could cut off the connection they travel on.";
+        "Connect the device over USB to change these settings. A change made over Wi-Fi could cut off this PC's own connection.";
+    public const string OverBluetoothBanner =
+        "Connect the device over USB to change these settings. A change made over Bluetooth could cut off this PC's own connection.";
+    /// <summary>Reached through a hub.</summary>
+    public static string NotOverUsbBanner(bool bluetoothControl) => bluetoothControl
+        ? "Connect the device over USB to change its wireless settings."
+        : WirelessFailure.Of(WirelessErrorKind.NotOverUsb).UserMessage;
     public const string RadioAbsentText =
-        "The radio did not start. Restart the device; if this persists, reinstall the firmware.";
+        "The device's Wi-Fi and Bluetooth radio did not start. Restart the device. If that does not help, reinstall the firmware.";
     public const string Footer =
-        "Wireless settings change only over USB. Over Wi-Fi this page is read-only, so a setting can never cut off the link it travels on.";
-    public const string WiredOnlyHelp = "Available over USB only.";
+        "These settings can only be changed over USB. While the device is connected over Wi-Fi or Bluetooth you can only view them, so a change can never cut off the connection.";
+    public const string WiredOnlyHelp = "This is only possible while the device is connected over USB.";
     /// <summary>Heads a section whose every write the device refuses over Wi-Fi.</summary>
-    public const string WiredOnlySectionCaption = "Connect over USB to change these settings.";
+    public const string WiredOnlySectionCaption = "Connect the device over USB to change these settings.";
     /// <summary>The firmware install, disabled over Wi-Fi.</summary>
     public const string FirmwareOverWifiHelp = "Connect the device over USB to install firmware.";
-    public const string NotSet = "Not set";
+    public const string NoNetwork = "The device has no Wi-Fi network set up";
+    public const string NoToken = "No access key has been created yet";
     public const string ConnectedOverWifi = "Connected over Wi-Fi";
-    public const string JoinSwitchTitle = "Join This Network";
-    public const string JoinSwitchDetail = "Off keeps the network stored but leaves Wi-Fi idle.";
-    public const string ControlTitle = "Enable Wi-Fi Control";
-    public const string ControlDetail = "Lets this PC control the device over Wi-Fi.";
-    public const string ControlInactiveUntilJoined = "Inactive until the device joins a network.";
-    public const string OpenModeTitle = "Allow Any Console on This Network";
-    public const string OpenModeCaption = "No access token is needed, so anything on this network can control this DSPi.";
-    public const string TokenTitle = "Access Token";
-    public const string TokenSetHere = "Set on this PC";
+    public const string ConnectedOverBluetooth = "Connected over Bluetooth";
+    public const string JoinSwitchTitle = "Connect to this Wi-Fi network";
+    public const string JoinSwitchDetail = "When off, the device stops using Wi-Fi but remembers the network.";
+    public const string ControlTitle = "Allow control over Wi-Fi";
+    public const string ControlDetail = "Lets DSPi Console on this PC control the device over Wi-Fi.";
+    public const string ControlInactiveUntilJoined = "This starts working once the device is connected to a Wi-Fi network.";
+    public const string BluetoothControlTitle = "Allow control over Bluetooth";
+    public const string BluetoothControlDetail =
+        "Lets DSPi Console on this PC control the device over Bluetooth when neither USB nor Wi-Fi is available.";
+    public const string PcBluetoothOff = "Bluetooth is turned off on this PC, so it cannot reach the device that way.";
+    public const string PcBluetoothDenied = "Windows does not allow DSPi Console to use Bluetooth.";
+    public const string PcBluetoothNone = "This PC does not have Bluetooth Low Energy, so it can only reach the device over USB or Wi-Fi.";
+    public const string TokenTitle = "Access key for wireless control";
+    public const string TokenSetHere = "This PC has the key and can control the device";
     public const string TokenSetElsewhere =
-        "Set by another computer. Regenerate to control it from this PC; the other computer then loses access.";
-    public const string TokenOpenText = "Not needed while any Console is allowed";
-    public const string TokenKeptText = "Set on this PC. Not needed while any Console is allowed.";
-    public const string PortTitle = "Port";
-    public const string PortDetail = "UDP port the device listens on.";
-    public const string ResetTitle = "Reset Wireless Settings";
+        "The key was created on another computer. Replace it to control the device from this PC; the other computer then loses access.";
+    public const string TokenOpenText = "No key is needed while any computer or app is allowed";
+    public const string TokenKeptText = "This PC has the key, but none is needed while any computer or app is allowed";
+    public const string PortTitle = "Network port for Wi-Fi control";
+    public const string PortDetail = "The UDP port number at which the device accepts control over Wi-Fi.";
+    public const string ResetTitle = "Reset all wireless settings";
     public const string ResetDetail =
-        "Removes the network, turns off Wi-Fi control and the Bluetooth input, and forgets every Bluetooth pairing.";
-    public const string ResetButton = "Reset...";
-    public const string SavedToDevice = "Saved to the device";
-    public const string SavingToDevice = "Saving to the device...";
-    public const string ResetDone = "Wireless settings reset";
+        "Removes the Wi-Fi network, the access key and every Bluetooth pairing. Also turns off control over Wi-Fi and Bluetooth, and the Bluetooth input.";
+    public const string ResetButton = "Reset wireless settings...";
+    public const string SavedToDevice = "The change was saved to the device";
+    public const string SavingToDevice = "Saving the change to the device...";
+    public const string ResetDone = "The wireless settings were reset";
 
     // ── Confirmations ──
-    public const string RegenerateTitle = "Replace the access token?";
+    public const string RegenerateTitle = "Replace the access key for wireless control?";
     public const string RegenerateMessage =
-        "Any other computer using the current token loses Wi-Fi access to this device until it is set up again over USB.";
-    public const string RegenerateAction = "Replace";
-    public const string OpenModeAlertTitle = "Allow any Console on this network?";
-    public const string OpenModeAlertMessage =
-        "Any computer or app on this network can then control this DSPi without an access token. Only one can control it at a time, and any of them can take control from another.\n\nTurn this off to require the access token again.";
-    public const string OpenModeAlertAction = "Allow";
-    public const string ResetAlertTitle = "Reset wireless settings?";
-    public const string ResetAlertMessage =
-        "This removes the stored Wi-Fi network, turns off Wi-Fi control and the Bluetooth input, and forgets every Bluetooth pairing.\n\nThis PC can no longer reach this DSPi over Wi-Fi until Wi-Fi control is turned on again over USB. Each Bluetooth device must also forget this DSPi in its own Bluetooth settings before it can pair again.";
-    public const string ResetAlertAction = "Reset";
+        "Any other computer that uses the current key can no longer control this device wirelessly until it is set up again over USB.";
+    public const string RegenerateAction = "Replace access key";
+    public const string OpenModeAlertAction = "Allow without a key";
+    public const string ResetAlertTitle = "Reset all wireless settings?";
+    public static string ResetAlertMessage(bool bluetoothControl) =>
+        "This removes the saved Wi-Fi network, the access key and every Bluetooth pairing. It also turns off control over Wi-Fi and Bluetooth, and the Bluetooth input.\n\nThis PC can no longer reach this DSPi over "
+        + (bluetoothControl ? "Wi-Fi or Bluetooth until control over them" : "Wi-Fi until control over Wi-Fi")
+        + " is turned on again over USB. Once it is, any computer or app can control this DSPi until you require the access key again. Each phone or other device that was paired must also forget this DSPi in its own Bluetooth settings before it can pair again.";
+    public const string ResetAlertAction = "Reset wireless settings";
 
     // ── Join dialog ──
-    public const string JoinTitle = "Join a Wi-Fi Network";
-    public const string JoinAction = "Join";
-    public const string ForgetNetworkAction = "Forget Network";
+    public const string JoinTitle = "Connect the device to a Wi-Fi network";
+    public const string JoinAction = "Connect to network";
+    public const string ForgetNetworkAction = "Forget this network";
 
     /// <summary>The Security picker's entries, in order.</summary>
     public static readonly (WifiSecurity Value, string Label)[] SecurityChoices =
     {
-        (WifiSecurity.Auto, "Automatic"), (WifiSecurity.Open, "None"), (WifiSecurity.Wpa2, "WPA2"),
-        (WifiSecurity.Wpa3, "WPA3"), (WifiSecurity.Wpa2Wpa3, "WPA2/WPA3"),
+        (WifiSecurity.Auto, "Detect automatically"), (WifiSecurity.Open, "No password (open network)"), (WifiSecurity.Wpa2, "WPA2"),
+        (WifiSecurity.Wpa3, "WPA3"), (WifiSecurity.Wpa2Wpa3, "WPA2 or WPA3"),
     };
 
     // ── Wording rules ──
+
+    public const string CountryCaption = "Fixed in the firmware. It decides which Wi-Fi channels the device may use.";
+    public const string CountryRefusedNote =
+        "The device could not use the country set in its firmware, so it uses only the channels allowed worldwide. It may not find networks on other channels.";
+
+    /// <summary>Copy for the open mode row and its question. Open mode covers
+    /// every control link that is on.</summary>
+    public sealed record OpenModeCopy(string Title, string Caption, string AlertTitle, string AlertMessage);
+
+    public static OpenModeCopy OpenModeText(bool wifi, bool bluetooth)
+    {
+        var where = (wifi, bluetooth) switch
+        {
+            (false, true) => "in Bluetooth range",
+            (true, true) => "on the same network or in Bluetooth range",
+            _ => "on the same network",
+        };
+        return new OpenModeCopy("Let any computer or app control this device",
+            $"When on, no access key is needed: any computer or app {where} can control this DSPi.",
+            $"Let any computer or app {where} control this DSPi?",
+            $"Any computer or app {where} can then control this DSPi without an access key. Only one can control it at a time, and any of them can take control from another.\n\nTurn this off to require the access key again.");
+    }
+
+    /// <summary>How the page reads the device again on its own: soon while a
+    /// write waits for flash, slowly while it connects, since the device does
+    /// not announce the address. Null once there is nothing to wait for.</summary>
+    public static (TimeSpan Every, int Times)? FollowUp(RadioSnapshot s) =>
+        s.Saving ? (TimeSpan.FromMilliseconds(250), 24)
+        : s.Connecting ? (TimeSpan.FromSeconds(2), 15)
+        : null;
+
+    /// <summary>A failed join the device has completed since.</summary>
+    public static bool JoinedAfterAll(WirelessFailure failure, RadioSnapshot s) =>
+        failure.Kind is WirelessErrorKind.WrongPassphrase or WirelessErrorKind.NetworkNotFound
+            or WirelessErrorKind.NoAddress or WirelessErrorKind.JoinFailed
+        && s.WifiState == WifiJoinState.Joined && s.IpAddress != null;
 
     /// <summary>good at -60 dBm or better, fair -61 to -72, weak below.</summary>
     public static string SignalWord(int rssi) => rssi >= -60 ? "good" : rssi >= -72 ? "fair" : "weak";
 
     public static string JoiningText(WifiJoinStage stage, string? ssid) => stage switch
     {
-        WifiJoinStage.SendingNetwork => "Sending the network...",
+        WifiJoinStage.SendingNetwork => "Sending the network details to the device...",
         WifiJoinStage.Saving => SavingToDevice,
         _ => $"Connecting to {ssid ?? "the network"}...",
     };
@@ -320,38 +424,38 @@ public static class Wireless
     /// <summary>The Network row's status line.</summary>
     public static (string Text, WirelessTint Tint) NetworkStatus(RadioSnapshot s)
     {
-        if (s.Ssid is not { } ssid) return (NotSet, WirelessTint.Secondary);
-        if (!s.WifiEnabled) return ("Wi-Fi is off. The device will not join any network.", WirelessTint.Secondary);
+        if (s.Ssid is not { } ssid) return (NoNetwork, WirelessTint.Secondary);
+        if (!s.WifiEnabled) return ("Wi-Fi is off, so the device is not connected to any network.", WirelessTint.Secondary);
         switch (s.WifiState)
         {
             case WifiJoinState.Joined:
-                if (s.IpAddress == null) return ("Connected, waiting for an address from the router", WirelessTint.Orange);
-                var text = "Connected";
-                if (s.Rssi is { } rssi) text += $", signal {SignalWord(rssi)} ({rssi} dBm)";
-                if (s.Channel is { } ch) text += $", channel {ch}";
+                if (s.IpAddress == null) return ("Connected, waiting for an IP address from the router", WirelessTint.Orange);
+                var text = "Connected.";
+                if (s.Rssi is { } rssi) text += $" Signal strength: {SignalWord(rssi)} ({rssi} dBm).";
+                if (s.Channel is { } ch) text += $" Wi-Fi channel: {ch}.";
                 return (text, WirelessTint.Secondary);
             case WifiJoinState.Joining:
             case WifiJoinState.WaitRadio:
                 return ($"Connecting to {ssid}...", WirelessTint.Secondary);
             case WifiJoinState.RetryWait:
-                return ($"Retrying {ssid}: {s.WifiReason.Text()}", WirelessTint.Orange);
+                return ($"Trying to connect to {ssid} again: {s.WifiReason.Text()}.", WirelessTint.Orange);
             case WifiJoinState.Failed:
-                return ($"Could not join {ssid} ({s.WifiReason.Text()}).", WirelessTint.Red);
+                return ($"Could not connect to {ssid}: {s.WifiReason.Text()}.", WirelessTint.Red);
             default:
                 return (ssid, WirelessTint.Secondary);
         }
     }
 
-    /// <summary>"Choose..." with no network stored, else "Change...".</summary>
+    /// <summary>"Choose network..." with none stored, else "Change network...".</summary>
     public static string NetworkButton(string? ssid, bool reachedOverWifi = false) =>
-        ssid == null && !reachedOverWifi ? "Choose..." : "Change...";
+        ssid == null && !reachedOverWifi ? "Choose network..." : "Change network...";
 
-    /// <summary>The Wi-Fi Control pill: Active (green) while the UDP service
-    /// runs, Inactive (orange) while stored on but not running, else Disabled.</summary>
+    /// <summary>A control switch's pill: green while the service runs,
+    /// orange while stored on but not running.</summary>
     public static (string Word, WirelessTint Tint) Pill(bool live, bool configEnabled) =>
-        live ? ("Active", WirelessTint.Green)
-        : configEnabled ? ("Inactive", WirelessTint.Orange)
-        : ("Disabled", WirelessTint.Secondary);
+        live ? ("Ready to use", WirelessTint.Green)
+        : configEnabled ? ("Not ready yet", WirelessTint.Orange)
+        : ("Turned off", WirelessTint.Secondary);
 
     /// <summary>The orange line under the control switch, or null.</summary>
     public static string? ControlWarning(bool enabled, bool live, WifiJoinState state) =>
@@ -365,12 +469,12 @@ public static class Wireless
         {
             WifiTokenState.SetOnThisPc => (openMode ? TokenKeptText : TokenSetHere, WirelessTint.Secondary),
             WifiTokenState.SetByAnotherComputer => (TokenSetElsewhere, WirelessTint.Orange),
-            _ => (NotSet, WirelessTint.Secondary),
+            _ => (NoToken, WirelessTint.Secondary),
         };
     }
 
-    /// <summary>"Set Up" while no token is set, else "Regenerate".</summary>
-    public static string TokenButton(WifiTokenState state) => state == WifiTokenState.NotSet ? "Set Up" : "Regenerate";
+    /// <summary>What the Access key button does.</summary>
+    public static string TokenButton(WifiTokenState state) => state == WifiTokenState.NotSet ? "Create access key" : "Replace access key";
 
     /// <summary>"43715 (default)" for the default port, else the number.</summary>
     public static string PortText(ushort port, ushort storedPort)
@@ -385,16 +489,16 @@ public static class Wireless
     public static (string Text, string? Tooltip, WirelessArea Area) FailureLine(WirelessFailure failure, WirelessArea lastAction,
         string? ssid)
     {
-        var name = ssid ?? "The network";
+        var name = ssid ?? "the network";
         return failure.Kind switch
         {
             WirelessErrorKind.WrongPassphrase =>
-                ("The password was not accepted. Check it and try again.", null, WirelessArea.Network),
+                (failure.UserMessage, null, WirelessArea.Network),
             WirelessErrorKind.NetworkNotFound =>
-                ($"{name} was not found. Check the name and that the network is in range.", null, WirelessArea.Network),
+                ($"The device could not find {name}. Check the network name, and that the device is in range of it.", null, WirelessArea.Network),
             WirelessErrorKind.NoAddress =>
-                ($"Joined {name} but the router gave no address. Check that DHCP is on.", null, WirelessArea.Network),
-            WirelessErrorKind.JoinFailed => ($"Could not join {name}.", failure.JoinReason.Text(), WirelessArea.Network),
+                ($"The device connected to {name}, but the router gave it no IP address. Check that the router gives out addresses automatically (DHCP).", null, WirelessArea.Network),
+            WirelessErrorKind.JoinFailed => ($"Could not connect to {name}: {failure.JoinReason.Text()}.", null, WirelessArea.Network),
             WirelessErrorKind.InvalidSsid or WirelessErrorKind.InvalidPassphrase =>
                 (failure.UserMessage, null, WirelessArea.Network),
             WirelessErrorKind.TokenUnknownHere or WirelessErrorKind.TokenStoreUnavailable or WirelessErrorKind.InvalidPort =>
@@ -430,8 +534,8 @@ public static class Wireless
     }
 
     /// <summary>The security byte to commit. The firmware's stage starts from the
-    /// stored record, so an empty password with Automatic would keep the previous
-    /// network's key: send None (open) instead, which clears it.</summary>
-    public static WifiSecurity CommitSecurity(WifiSecurity security, string password) =>
-        security == WifiSecurity.Auto && password.Length == 0 ? WifiSecurity.Open : security;
+    /// stored record, so Automatic with no password keeps the stored key. That is
+    /// right for the same network; any other is joined as open, which clears it.</summary>
+    public static WifiSecurity CommitSecurity(WifiSecurity security, string password, bool sameNetwork) =>
+        security == WifiSecurity.Auto && password.Length == 0 && !sameNetwork ? WifiSecurity.Open : security;
 }

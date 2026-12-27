@@ -34,7 +34,7 @@ public class WirelessModelsTests
     public void ControlConfigDecodesAndEncodes()
     {
         var c = WifiControlConfig.FromReply(new byte[] { 0x05, 0x0D, 0x50, 0xC3, 0x50, 0xC3, 0, 0 })!;
-        Assert.True(c.UdpStored && c.OpenStored);
+        Assert.Equal(WifiControlConfig.UdpBit | WifiControlConfig.OpenBit, c.BitsToHold);
         Assert.True(c.TokenProvisioned && c.UdpLive && c.OpenLive);
         Assert.False(c.WritePending);
         Assert.Equal(50000, c.StoredPort);
@@ -88,28 +88,28 @@ public class WirelessModelsTests
     [Fact]
     public void NetworkStatusLines()
     {
-        Assert.Equal(("Connected, signal good (-58 dBm), channel 6", WirelessTint.Secondary), Wireless.NetworkStatus(Joined));
-        Assert.Equal(("Connected, waiting for an address from the router", WirelessTint.Orange),
+        Assert.Equal(("Connected. Signal strength: good (-58 dBm). Wi-Fi channel: 6.", WirelessTint.Secondary), Wireless.NetworkStatus(Joined));
+        Assert.Equal(("Connected, waiting for an IP address from the router", WirelessTint.Orange),
             Wireless.NetworkStatus(Joined with { IpAddress = null }));
-        Assert.Equal((Wireless.NotSet, WirelessTint.Secondary), Wireless.NetworkStatus(Joined with { Ssid = null }));
-        Assert.Equal("Wi-Fi is off. The device will not join any network.",
+        Assert.Equal((Wireless.NoNetwork, WirelessTint.Secondary), Wireless.NetworkStatus(Joined with { Ssid = null }));
+        Assert.Equal("Wi-Fi is off, so the device is not connected to any network.",
             Wireless.NetworkStatus(Joined with { WifiEnabled = false }).Text);
         Assert.Equal("Connecting to ExampleNet...",
             Wireless.NetworkStatus(Joined with { WifiState = WifiJoinState.Joining }).Text);
-        Assert.Equal(("Could not join ExampleNet (authentication failed).", WirelessTint.Red),
+        Assert.Equal(("Could not connect to ExampleNet: the network did not accept the password.", WirelessTint.Red),
             Wireless.NetworkStatus(Joined with { WifiState = WifiJoinState.Failed, WifiReason = WifiJoinReason.AuthFailed }));
         Assert.Equal(WirelessTint.Orange,
             Wireless.NetworkStatus(Joined with { WifiState = WifiJoinState.RetryWait, WifiReason = WifiJoinReason.NotFound }).Tint);
-        Assert.Equal("Choose...", Wireless.NetworkButton(null));
-        Assert.Equal("Change...", Wireless.NetworkButton("ExampleNet"));
-        Assert.Equal("Change...", Wireless.NetworkButton(null, reachedOverWifi: true));
+        Assert.Equal("Choose network...", Wireless.NetworkButton(null));
+        Assert.Equal("Change network...", Wireless.NetworkButton("ExampleNet"));
+        Assert.Equal("Change network...", Wireless.NetworkButton(null, reachedOverWifi: true));
     }
 
     [Fact]
     public void JoiningLines()
     {
-        Assert.Equal("Sending the network...", Wireless.JoiningText(WifiJoinStage.SendingNetwork, "X"));
-        Assert.Equal("Saving to the device...", Wireless.JoiningText(WifiJoinStage.Saving, "X"));
+        Assert.Equal("Sending the network details to the device...", Wireless.JoiningText(WifiJoinStage.SendingNetwork, "X"));
+        Assert.Equal("Saving the change to the device...", Wireless.JoiningText(WifiJoinStage.Saving, "X"));
         Assert.Equal("Connecting to ExampleNet...", Wireless.JoiningText(WifiJoinStage.Connecting, "ExampleNet"));
         Assert.Equal("Connecting to the network...", Wireless.JoiningText(WifiJoinStage.WaitingForAddress, null));
     }
@@ -117,10 +117,10 @@ public class WirelessModelsTests
     [Fact]
     public void PillAndControlWarning()
     {
-        Assert.Equal(("Active", WirelessTint.Green), Wireless.Pill(live: true, configEnabled: true));
-        Assert.Equal(("Inactive", WirelessTint.Orange), Wireless.Pill(live: false, configEnabled: true));
-        Assert.Equal(("Disabled", WirelessTint.Secondary), Wireless.Pill(live: false, configEnabled: false));
-        Assert.Equal("Inactive until the device joins a network.",
+        Assert.Equal(("Ready to use", WirelessTint.Green), Wireless.Pill(live: true, configEnabled: true));
+        Assert.Equal(("Not ready yet", WirelessTint.Orange), Wireless.Pill(live: false, configEnabled: true));
+        Assert.Equal(("Turned off", WirelessTint.Secondary), Wireless.Pill(live: false, configEnabled: false));
+        Assert.Equal("This starts working once the device is connected to a Wi-Fi network.",
             Wireless.ControlWarning(enabled: true, live: false, WifiJoinState.Joining));
         Assert.Null(Wireless.ControlWarning(enabled: true, live: true, WifiJoinState.Joining));
         Assert.Null(Wireless.ControlWarning(enabled: false, live: false, WifiJoinState.Off));
@@ -129,17 +129,17 @@ public class WirelessModelsTests
     [Fact]
     public void TokenRow()
     {
-        Assert.Equal(("Set on this PC", WirelessTint.Secondary), Wireless.TokenText(WifiTokenState.SetOnThisPc, false));
+        Assert.Equal(("This PC has the key and can control the device", WirelessTint.Secondary), Wireless.TokenText(WifiTokenState.SetOnThisPc, false));
         Assert.Equal(WirelessTint.Orange, Wireless.TokenText(WifiTokenState.SetByAnotherComputer, false).Tint);
-        Assert.StartsWith("Set by another computer.", Wireless.TokenText(WifiTokenState.SetByAnotherComputer, false).Text);
-        Assert.Equal("Not set", Wireless.TokenText(WifiTokenState.NotSet, false).Text);
+        Assert.StartsWith("The key was created on another computer.", Wireless.TokenText(WifiTokenState.SetByAnotherComputer, false).Text);
+        Assert.Equal("No access key has been created yet", Wireless.TokenText(WifiTokenState.NotSet, false).Text);
         // Open mode rewords the row.
-        Assert.Equal("Set on this PC. Not needed while any Console is allowed.",
+        Assert.Equal("This PC has the key, but none is needed while any computer or app is allowed",
             Wireless.TokenText(WifiTokenState.SetOnThisPc, true).Text);
-        Assert.Equal("Not needed while any Console is allowed", Wireless.TokenText(WifiTokenState.NotSet, true).Text);
-        Assert.Equal("Not needed while any Console is allowed", Wireless.TokenText(WifiTokenState.SetByAnotherComputer, true).Text);
-        Assert.Equal("Set Up", Wireless.TokenButton(WifiTokenState.NotSet));
-        Assert.Equal("Regenerate", Wireless.TokenButton(WifiTokenState.SetByAnotherComputer));
+        Assert.Equal("No key is needed while any computer or app is allowed", Wireless.TokenText(WifiTokenState.NotSet, true).Text);
+        Assert.Equal("No key is needed while any computer or app is allowed", Wireless.TokenText(WifiTokenState.SetByAnotherComputer, true).Text);
+        Assert.Equal("Create access key", Wireless.TokenButton(WifiTokenState.NotSet));
+        Assert.Equal("Replace access key", Wireless.TokenButton(WifiTokenState.SetByAnotherComputer));
     }
 
     [Fact]
@@ -154,11 +154,11 @@ public class WirelessModelsTests
     public void FailuresGoUnderTheirSection()
     {
         var (text, _, area) = Wireless.FailureLine(WirelessFailure.Of(WirelessErrorKind.NetworkNotFound), WirelessArea.Control, "ExampleNet");
-        Assert.Equal("ExampleNet was not found. Check the name and that the network is in range.", text);
+        Assert.Equal("The device could not find ExampleNet. Check the network name, and that the device is in range of it.", text);
         Assert.Equal(WirelessArea.Network, area);
 
         var join = Wireless.FailureLine(new WirelessFailure(WirelessErrorKind.JoinFailed, WifiJoinReason.Ioctl), WirelessArea.Network, null);
-        Assert.Equal(("Could not join The network.", "the radio refused the request", WirelessArea.Network), join);
+        Assert.Equal(("Could not connect to the network: the device's Wi-Fi radio refused the request.", null, WirelessArea.Network), join);
 
         Assert.Equal(WirelessArea.Control,
             Wireless.FailureLine(WirelessFailure.Of(WirelessErrorKind.TokenUnknownHere), WirelessArea.Reset, null).Area);
@@ -171,13 +171,25 @@ public class WirelessModelsTests
     }
 
     [Fact]
+    public void BleStatusHasTheAddressOnceTheDeviceMadeOne()
+    {
+        var b = new byte[BleControlStatus.Length];
+        new byte[] { 0xC0, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5 }.CopyTo(b, 4);
+        Assert.Null(BleControlStatus.FromReply(b)!.Address);
+        b[0] = 0x20;
+        Assert.Equal("C0A1B2C3D4E5", BleControlStatus.FromReply(b)!.Address);
+        Assert.Null(BleControlStatus.FromReply(b.AsSpan(1)));
+    }
+
+    [Fact]
     public void CopyIsPlainAndSaysPc()
     {
         var all = Enum.GetValues<WirelessErrorKind>().Select(k => new WirelessFailure(k).UserMessage)
             .Concat(new[]
             {
-                Wireless.OverWifiBanner, Wireless.ControlDetail, Wireless.RegenerateMessage, Wireless.OpenModeAlertMessage,
-                Wireless.ResetAlertMessage, Wireless.TokenSetElsewhere, Wireless.TokenKeptText, Wireless.ResetDetail,
+                Wireless.OverWifiBanner, Wireless.ControlDetail, Wireless.RegenerateMessage, Wireless.OpenModeText(true, true).AlertMessage,
+                Wireless.ResetAlertMessage(false), Wireless.ResetAlertMessage(true), Wireless.OverBluetoothBanner,
+                Wireless.BluetoothControlDetail, Wireless.PcBluetoothOff, Wireless.PcBluetoothDenied, Wireless.PcBluetoothNone, Wireless.TokenSetElsewhere, Wireless.TokenKeptText, Wireless.ResetDetail,
                 Wireless.Footer, Wireless.RadioAbsentText,
             }).ToList();
         foreach (var s in all)
@@ -187,8 +199,8 @@ public class WirelessModelsTests
             Assert.DoesNotContain("Mac ", s);
             Assert.DoesNotContain("Mac.", s);
         }
-        Assert.Contains("This PC can no longer reach this DSPi", Wireless.ResetAlertMessage);
-        Assert.Contains("Wi-Fi control", Wireless.ResetAlertMessage);
+        Assert.Contains("This PC can no longer reach this DSPi over Wi-Fi until control over Wi-Fi is", Wireless.ResetAlertMessage(false));
+        Assert.Contains("over Wi-Fi or Bluetooth until control over them is turned on again", Wireless.ResetAlertMessage(true));
     }
 
     // ── Join dialog ──
@@ -228,11 +240,52 @@ public class WirelessModelsTests
     }
 
     [Fact]
-    public void AutomaticWithNoPasswordCommitsAsOpen()
+    public void AutomaticWithNoPasswordCommitsAsOpenExceptForTheSameNetwork()
     {
-        // The stage starts from the stored record, so Automatic with no password commits as open.
-        Assert.Equal(WifiSecurity.Open, Wireless.CommitSecurity(WifiSecurity.Auto, ""));
-        Assert.Equal(WifiSecurity.Auto, Wireless.CommitSecurity(WifiSecurity.Auto, "12345678"));
-        Assert.Equal(WifiSecurity.Wpa3, Wireless.CommitSecurity(WifiSecurity.Wpa3, "12345678"));
+        Assert.Equal(WifiSecurity.Open, Wireless.CommitSecurity(WifiSecurity.Auto, "", sameNetwork: false));
+        Assert.Equal(WifiSecurity.Auto, Wireless.CommitSecurity(WifiSecurity.Auto, "", sameNetwork: true));
+        Assert.Equal(WifiSecurity.Auto, Wireless.CommitSecurity(WifiSecurity.Auto, "12345678", sameNetwork: false));
+        Assert.Equal(WifiSecurity.Wpa3, Wireless.CommitSecurity(WifiSecurity.Wpa3, "12345678", sameNetwork: false));
+    }
+
+    // ── Country, open mode, reading again ──
+
+    [Fact]
+    public void CountryReadsTheCodeInUse()
+    {
+        var c = WifiCountry.FromReply(new byte[] { 0, 0, (byte)'D', (byte)'E', 0, 0 })!;
+        Assert.Equal("Germany (DE)", c.Text);
+        Assert.False(c.Refused);
+        var refused = WifiCountry.FromReply(new byte[] { 0, 0, (byte)'X', (byte)'X', 1, 0 })!;
+        Assert.Equal(("Worldwide (XX)", true), (refused.Text, refused.Refused));
+        Assert.Null(WifiCountry.FromReply(new byte[6]));
+        Assert.Null(WifiCountry.FromReply(new byte[5]));
+    }
+
+    [Fact]
+    public void OpenModeCopyNamesTheLinksThatAreOn()
+    {
+        Assert.Equal("Let any computer or app on the same network control this DSPi?", Wireless.OpenModeText(true, false).AlertTitle);
+        Assert.Equal("Let any computer or app in Bluetooth range control this DSPi?", Wireless.OpenModeText(false, true).AlertTitle);
+        Assert.Equal("When on, no access key is needed: any computer or app on the same network or in Bluetooth range can control this DSPi.",
+            Wireless.OpenModeText(true, true).Caption);
+    }
+
+    [Fact]
+    public void ThePageReadsAgainWhileTheDeviceSavesOrConnects()
+    {
+        var idle = new RadioSnapshot { Ssid = "N", WifiEnabled = true, WifiState = WifiJoinState.Joined, IpAddress = "192.0.2.1" };
+        Assert.Null(Wireless.FollowUp(idle));
+        Assert.Equal((TimeSpan.FromMilliseconds(250), 24), Wireless.FollowUp(idle with { Saving = true }));
+        var connecting = idle with { IpAddress = null };
+        Assert.Equal((TimeSpan.FromSeconds(2), 15), Wireless.FollowUp(connecting));
+        Assert.NotNull(Wireless.FollowUp(idle with { WifiState = WifiJoinState.Joining, IpAddress = null }));
+        Assert.Null(Wireless.FollowUp(connecting with { WifiEnabled = false }));
+        Assert.Null(Wireless.FollowUp(connecting with { WifiState = WifiJoinState.Failed }));
+
+        var missed = WirelessFailure.Of(WirelessErrorKind.NetworkNotFound);
+        Assert.True(Wireless.JoinedAfterAll(missed, idle));
+        Assert.False(Wireless.JoinedAfterAll(missed, connecting));
+        Assert.False(Wireless.JoinedAfterAll(WirelessFailure.Of(WirelessErrorKind.StillSaving), idle));
     }
 }

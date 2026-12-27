@@ -212,7 +212,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         }
         finally { _suppress = false; }
 
-        RxPinCard0.Header = multi ? "S/PDIF 1 Input" : "S/PDIF Input";
+        RxPinCard0.Header = multi ? "Pin for S/PDIF input 1" : "Pin for the S/PDIF input";
         for (int i = 1; i < _pinCards.Length; i++)
             _pinCards[i].Visibility = (multi && count > i && available > i)
                 ? Visibility.Visible : Visibility.Collapsed;

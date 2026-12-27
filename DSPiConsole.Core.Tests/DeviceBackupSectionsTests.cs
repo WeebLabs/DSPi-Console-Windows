@@ -789,7 +789,7 @@ public class DeviceBackupSectionsTests
         foreach (var start in new[]
                  {
                      "VBAN stream name (", "Bluetooth input settings (", "AirPlay input settings (", "VBAN input settings (",
-                     "Wi-Fi \"Join This Network\" on (", "Wi-Fi control settings (",
+                     "\"Connect to this Wi-Fi network\" switched on (", "Settings for control over Wi-Fi and Bluetooth (",
                  })
             Assert.Single(skipped, l => l.StartsWith(start));
         Assert.Equal(6, skipped.Count);
@@ -815,8 +815,9 @@ public class DeviceBackupSectionsTests
         var backup = new DeviceBackupWireless { Control = new DeviceBackupWifiControl { Udp = true, Ble = true } };
         var writes = DeviceBackupWirelessPlan.Build(backup, Radio(token: false), DeviceBackupLink.Usb, skipped);
 
-        Assert.Equal(WifiControlConfig.BleBit, writes.Single().ControlBits);
-        Assert.Contains(skipped, l => l.Contains("no access token"));
+        Assert.Empty(writes);
+        Assert.Contains(skipped, l => l.Contains("over Wi-Fi") && l.Contains("no access key"));
+        Assert.Contains(skipped, l => l.Contains("over Bluetooth") && l.Contains("no access key"));
     }
 
     [Fact]
@@ -855,11 +856,11 @@ public class DeviceBackupSectionsTests
         Assert.DoesNotContain(writes, w => w.Kind == DeviceBackupWirelessWriteKind.VbanName);
         Assert.Equal(new[]
         {
-            "VBAN stream name (not in this firmware)",
-            "Bluetooth settings this firmware does not know were left out",
-            "AirPlay settings this firmware does not know were left out",
-            "VBAN input (not in this firmware)",
-            "Wireless source 3 input (not in this firmware)",
+            "VBAN stream name (this firmware has no VBAN input)",
+            "Bluetooth input settings that this firmware does not know were left out",
+            "AirPlay input settings that this firmware does not know were left out",
+            "VBAN input (not included in this firmware)",
+            "Wireless source 3 input (not included in this firmware)",
         }, skipped);
 
         skipped.Clear();
@@ -867,7 +868,7 @@ public class DeviceBackupSectionsTests
         writes = DeviceBackupWirelessPlan.Build(new DeviceBackupWireless { Sources = new() { Row(0, 0x09) } },
             Radio() with { Sources = noSwitch }, DeviceBackupLink.Usb, skipped);
         Assert.Equal(new[] { (0, (byte)0x01) }, SourceWrites(writes));
-        Assert.Equal("Bluetooth auto switch (not supported by this firmware)", skipped.Single());
+        Assert.Equal("Switching to Bluetooth automatically (not supported by this firmware)", skipped.Single());
     }
 
     /// <summary>The device keeps the input in use switched on, so turning it off

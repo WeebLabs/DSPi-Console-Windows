@@ -351,10 +351,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly object _lastNotifiedSourceLock = new();
     private InputSource? _lastNotifiedSource;
 
-    // The source the user last picked, until the firmware's notification for
-    // it arrives (see InputSourceNotified). UI-thread only.
-    private InputSource? _requestedInputSource;
-
     // Bumped on the notify thread for every input-source notification, so a
     // bulk read that overlapped one knows its input source is older than the
     // notification's and leaves ActiveInputSource alone.
@@ -675,7 +671,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     _isSwitchingDevice = true;
                     SelectedDeviceItem = _device.SelectedDeviceInfo;
                     _isSwitchingDevice = false;
-                    // USB, Wi-Fi or a hub: a failover changes only this.
+                    // USB, Wi-Fi or a hub: a move to USB in place changes only this.
                     OnDeviceLinkChanged();
                 });
             }
@@ -750,7 +746,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 // A preset load or bulk apply validates its pins as a unit and
                 // may have replaced some.
                 if (src != ParamSource.Unknown) ReportPinSubstitutions();
-                if (src == ParamSource.Preset) FetchPresetInfo();
+                // Unknown: the link moved, and any notification may have been missed.
+                if (src is ParamSource.Preset or ParamSource.Unknown) FetchPresetInfo();
                 // Last, so a wait for this re-read sees the view model with
                 // all of it applied.
                 if (src == ParamSource.Factory) _dispatcher.TryEnqueue(() => CompleteReset(fetched));
@@ -811,10 +808,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 if (ActiveInputSource != newSource)
                     ActiveInputSource = newSource;
                 InputSourceSupported = true;
-                InputSourceChanged?.Invoke(this, EventArgs.Empty);
                 // A load's own source switch can land after its baseline.
                 bool requested = _requestedInputSource == newSource;
                 _requestedInputSource = null;
+                InputSourceChanged?.Invoke(this, EventArgs.Empty);
                 if (!requested && DateTime.UtcNow < _presetSourceSettleUntil && _savedSnapshot != null)
                 {
                     _presetSourceSettleUntil = default;
@@ -1850,12 +1847,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             VisibilityChanged?.Invoke(this, EventArgs.Empty);
             FiltersChanged?.Invoke(this, EventArgs.Empty);
 
-            // Every source the firmware can report, including the optional S/PDIF
-            // inputs — a device sitting on S/PDIF 2 must not read back as unknown.
-            if (bulkInputSource is { } src &&
-                src is InputSource.Usb or InputSource.Spdif or InputSource.I2s
-                    or InputSource.Adat or InputSource.Spdif2 or InputSource.Spdif3
-                    or InputSource.Spdif4 or InputSource.Bluetooth)
+            if (bulkInputSource is { } src)
             {
                 // A source notification since the read started is newer than
                 // the read's value (a preset load's switch can land mid-read):
@@ -2952,33 +2944,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     public Task SetAllXoverBypass(int channel, bool bypass) =>
         SetBypasses(channel, CrossoverFilter.XoverBandBase, _xoverData, p => p.Type.IsCrossover(), bypass);
-
-    /// <summary>
-    /// Switch the active input source. Non-blocking on the firmware side —
-    /// the host transfer returns immediately; the actual hardware switch is
-    /// deferred and audible mute period is ~5–80 ms (USB→S/PDIF can be longer
-    /// while the receiver is acquiring lock).
-    /// </summary>
-    public Task SetInputSourceAsync(InputSource source)
-    {
-        if (!IsDeviceConnected || !InputSourceSupported) return Task.CompletedTask;
-        _requestedInputSource = source;
-        return Task.Run(() =>
-        {
-            if (source == InputSource.Bluetooth) SetBluetoothSource();
-            else _device.SetInputSource(source);
-            // Do NOT preemptively assign ActiveInputSource here — let the
-            // firmware's InputSourceNotified callback drive that update once
-            // the apply lands. The notify path refetches user_volume so the
-            // sidebar slider lands at the right value in a single dispatcher
-            // tick. The source dropdown is already showing the user's choice
-            // from the click itself, so there's no UX cost to waiting.
-            _dispatcher.TryEnqueue(() =>
-            {
-                InputSourceChanged?.Invoke(this, EventArgs.Empty);
-            });
-        });
-    }
 
     private int _refusalResyncPending;
 

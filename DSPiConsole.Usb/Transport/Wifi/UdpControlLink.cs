@@ -1,4 +1,5 @@
 using DSPiConsole.Core.Link;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.Usb.Transport.Wifi;
 
@@ -29,9 +30,28 @@ public sealed record UdpControlTuning
     public IReadOnlyList<TimeSpan> TelemetryRetryBackoff { get; init; } = WifiTuning.TelemetryRetryBackoff;
     /// <summary>How often the subscription is compared with what the display reads.</summary>
     public TimeSpan TelemetryEvaluateInterval { get; init; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>The largest bulk piece either way.</summary>
+    public int ChunkSize { get; init; } = WifiTuning.ChunkSize;
+
+    // ── Bluetooth (Ble/BleTuning) ──
+
+    /// <summary>The carrier is a Bluetooth connection: one request on the air at
+    /// a time, polls included; nothing is sent before it is up; and a drop is
+    /// known at once and waits for the next connect.</summary>
+    public bool OverBluetooth { get; init; }
+    /// <summary>How long the carrier may take to open.</summary>
+    public TimeSpan ConnectTimeout { get; init; }
+    /// <summary>A display poll repeated sooner than this is answered from the last reply.</summary>
+    public TimeSpan PollFloor { get; init; }
+    /// <summary>With one request at a time: after an answer polls wait this
+    /// long, so the caller's next write (queued a moment later) goes first. A
+    /// poll that has waited <see cref="PollDeadline"/> goes ahead of the
+    /// writes, so the meters still move during a drag.</summary>
+    public TimeSpan PollHold { get; init; }
 }
 
-/// <summary>How a request is delivered over Wi-Fi.</summary>
+/// <summary>How a request is delivered.</summary>
 public enum UdpDelivery
 {
     /// <summary>Resent on the same seq until answered or the schedule runs out.
@@ -54,13 +74,15 @@ public readonly record struct UdpControlResult(UdpControlReply? Reply, LinkStatu
 }
 
 /// <summary>
-/// The datagram engine for one device's UDP control port: a reliable lane (one
+/// The datagram engine for one device's control port, over Wi-Fi or Bluetooth
+/// (<see cref="IControlCarrier"/>): a reliable lane (one
 /// request in flight, resends on the same seq at 150/300/600/1200 ms) and a
 /// disposable lane for display polls (one send, 200 ms deadline, never resent),
 /// access refusals, notification, control-taken and telemetry datagrams,
 /// liveness, and this PC's claim on the device's one network controller
 /// (HELLO with identity, the take flag, BYE). The device side is the
-/// firmware's radio/ctrl_wire.c. Port of the macOS Console's UDPControlLink.
+/// firmware's radio/ctrl_wire.c. Over Bluetooth the lanes share one request in
+/// flight, with longer waits. Port of the macOS Console's UDPControlLink.
 ///
 /// All state changes run under one lock; sends and completions are collected
 /// while it is held and run after it is released, in order, so a completion
@@ -71,27 +93,34 @@ public readonly record struct UdpControlResult(UdpControlReply? Reply, LinkStatu
 /// </summary>
 public sealed class UdpControlLink : IDisposable
 {
+    /// <summary>Empty over Bluetooth.</summary>
     public string Host { get; }
     public ushort Port { get; }
     public UdpControlTuning Tuning { get; }
 
     private readonly object _gate = new();
     private readonly IWifiClock _clock;
-    private readonly WifiSocketFactory _socketFactory;
+    private readonly Func<IControlCarrier> _makeCarrier;
     /// <summary>Null: a client from before the one-controller rule (no HELLO first).</summary>
     private readonly WifiClientIdentity? _identity;
     // Memory only: never logged or persisted.
     private byte[] _token;
 
-    private IWifiDatagramSocket? _socket;
-    /// <summary>A socket is being made outside the lock (the factory may look a name up).</summary>
-    private bool _socketPending;
-    /// <summary>Bumped on every stop, so a socket made for an earlier run is thrown away.</summary>
-    private int _socketEpoch;
-    private TimeSpan _socketRetryAt;
+    /// <summary>Events of any other carrier are ignored.</summary>
+    private IControlCarrier? _carrier;
+    private bool _carrierOpen;
+    /// <summary>The Bluetooth connection failed or dropped: everything is
+    /// refused until <see cref="Start"/> is asked to try again.</summary>
+    private bool _carrierDown;
+    private TimeSpan _carrierRetryAt;
+    /// <summary>The last carrier's close. A new Bluetooth connection waits for
+    /// it: a BYE still on its way would end the new one's claim.</summary>
+    private volatile Task _closing = Task.CompletedTask;
     private bool _running;
+    private bool _paused;
+    private TaskCompletionSource? _drained;
     private ushort _seq;
-    /// <summary>The next request goes after a HELLO: a fresh socket has a new source port.</summary>
+    /// <summary>The next request goes after a HELLO: a fresh carrier is a new client to the device.</summary>
     private bool _helloDue = true;
     /// <summary>The next HELLO carries the take flag (a person pressed Take Control).</summary>
     private bool _takeNext;
@@ -110,6 +139,8 @@ public sealed class UdpControlLink : IDisposable
     private readonly List<Pending> _polls = new();
     private InFlight? _pollInFlight;
     private IDisposable? _pollTimer;
+    private TimeSpan _pollHoldUntil;
+    private IDisposable? _pollHoldTimer;
     private IDisposable? _livenessTimer;
 
     private TimeSpan? _lastReply;
@@ -135,6 +166,7 @@ public sealed class UdpControlLink : IDisposable
         public bool Claims;
         /// <summary>A HELLO that carried the take flag.</summary>
         public bool Take;
+        public TimeSpan QueuedAt;
     }
 
     private sealed class InFlight
@@ -151,10 +183,7 @@ public sealed class UdpControlLink : IDisposable
     {
         private readonly List<Action> _actions = new();
         private readonly List<Action> _events = new();
-        public void Send(IWifiDatagramSocket? socket, byte[] datagram)
-        {
-            if (socket != null) _actions.Add(() => socket.Send(datagram));
-        }
+        public void Send(IControlCarrier carrier, byte[] datagram) => _actions.Add(() => carrier.Send(datagram));
         /// <summary>A completion: runs on the flushing thread. It must not block.</summary>
         public void Call(Action action) => _actions.Add(action);
         /// <summary>An event or handler: runs on the event queue, in order.</summary>
@@ -164,7 +193,7 @@ public sealed class UdpControlLink : IDisposable
             foreach (var a in _actions)
             {
                 try { a(); }
-                catch (Exception ex) { LinkLog.Write($"wifi: callback threw {ex.GetType().Name}: {ex.Message}"); }
+                catch (Exception ex) { LinkLog.Write($"link: callback threw {ex.GetType().Name}: {ex.Message}"); }
             }
             foreach (var e in _events) events.Post(e);
         }
@@ -172,13 +201,22 @@ public sealed class UdpControlLink : IDisposable
 
     public UdpControlLink(string host, ushort port, byte[]? token, WifiClientIdentity? identity = null,
         UdpControlTuning? tuning = null, WifiSocketFactory? socketFactory = null, IWifiClock? clock = null)
+        : this(() => new UdpCarrier(host, port, socketFactory ?? UdpWifiSocket.Create, clock?.RunsEventsInline == true),
+            token, identity, tuning, clock)
     {
         Host = host;
         Port = port;
+    }
+
+    /// <param name="makeCarrier">A fresh carrier to the device, not yet opened.</param>
+    public UdpControlLink(Func<IControlCarrier> makeCarrier, byte[]? token, WifiClientIdentity? identity = null,
+        UdpControlTuning? tuning = null, IWifiClock? clock = null)
+    {
+        Host = "";
+        _makeCarrier = makeCarrier;
         _token = token ?? Array.Empty<byte>();
         _identity = identity;
         Tuning = tuning ?? new UdpControlTuning();
-        _socketFactory = socketFactory ?? UdpWifiSocket.Create;
         _clock = clock ?? SystemWifiClock.Instance;
         _events = new WifiEventQueue(_clock.RunsEventsInline);
         // A random start keeps a seq from an earlier run from reading as a resend.
@@ -209,6 +247,8 @@ public sealed class UdpControlLink : IDisposable
     public int StaleReplies { get { lock (_gate) return _stale; } }
     public TimeSpan? TimeSinceLastReply { get { lock (_gate) return _lastReply is { } t ? _clock.Now - t : null; } }
     public bool IsRunning { get { lock (_gate) return _running; } }
+    /// <summary>Connected or connecting: false once stopped, or over Bluetooth once the connection dropped.</summary>
+    public bool HasCarrier { get { lock (_gate) return _running && !_carrierDown; } }
     /// <summary>True once a HELLO was answered OK, until BYE, a stop or a displacement.</summary>
     public bool HoldsControl { get { lock (_gate) return _holding; } }
     /// <summary>The token in use is empty or all zero: open mode.</summary>
@@ -232,48 +272,97 @@ public sealed class UdpControlLink : IDisposable
 
     // ── Lifecycle ──
 
-    /// <summary>Opens the socket. True when it was not already running.</summary>
-    public bool Start() => Run(o =>
+    /// <summary>Opens the carrier. True when it was not already running.
+    /// <paramref name="again"/> also opens a new one after a Bluetooth drop,
+    /// which no mere request does.</summary>
+    public bool Start(bool again = false) => Run(o =>
     {
-        if (_running) return false;
+        if (_running && !(again && _carrierDown)) return false;
         _running = true;
+        _carrierDown = false;
+        _paused = false;
         _lastReply = null;
         _lastPush = null;
         _startedAt = _clock.Now;
         _disabledHelloAt = null;
         _helloDue = true;
-        _socket = null;
-        EnsureSocket(o);
+        _carrier = null;
+        _carrierOpen = false;
+        EnsureCarrier(o);
         ScheduleLiveness();
         EvaluateLiveness(o);
         return true;
     });
 
-    /// <summary>Closes the socket and answers everything outstanding NO_DEVICE.
+    /// <summary>Closes the carrier and answers everything outstanding NO_DEVICE.
     /// While holding control it says BYE first (once, unacknowledged), so the
-    /// next client needs no takeover. The BYE leaves before this returns.</summary>
-    public void Stop() => Run(o =>
+    /// next client needs no takeover. The task ends once the BYE has left:
+    /// over Wi-Fi before this returns, over Bluetooth a moment later.</summary>
+    public Task Stop()
     {
-        if (!_running) return;
-        _running = false;
-        var socket = _socket;
-        _socket = null;
-        bool wasHolding = _holding;
-        _holding = false;
-        if (wasHolding && _identity != null && socket != null)
+        var closed = Task.CompletedTask;
+        Run(o =>
         {
-            _seq++;
-            _sent++;
-            o.Send(socket, new WifiRequest(WifiPacketType.Bye, _seq, _token).Encode());
-        }
-        if (socket != null) o.Call(socket.Dispose);
-        _socketPending = false;
-        _socketEpoch++;
-        _livenessTimer?.Dispose();
-        _livenessTimer = null;
-        FailAll(LinkStatus.NoDevice, o);
-        SetLiveness(WifiLiveness.Idle, o);
+            if (!_running) return;
+            _running = false;
+            _paused = false;
+            var carrier = _carrier;
+            _carrier = null;
+            bool sayBye = _holding && _identity != null && _carrierOpen;
+            _holding = false;
+            _carrierOpen = false;
+            byte[]? bye = null;
+            if (sayBye)
+            {
+                _seq++;
+                _sent++;
+                bye = new WifiRequest(WifiPacketType.Bye, _seq, _token).Encode();
+            }
+            if (carrier != null) o.Call(() => _closing = closed = carrier.Close(bye));
+            _livenessTimer?.Dispose();
+            _livenessTimer = null;
+            FailAll(LinkStatus.NoDevice, o);
+            SetLiveness(WifiLiveness.Idle, o);
+        });
+        return closed;
+    }
+
+    /// <summary>Before the device's other link claims it with this PC's client
+    /// ID, which would answer this link's next request IN_USE: requests wait
+    /// from here on, polls are dropped, and this returns once nothing is on the
+    /// air (or after <paramref name="wait"/>). <see cref="Resume"/> or <see cref="Stop"/> ends it.</summary>
+    public void Pause(TimeSpan wait)
+    {
+        var drained = Run<Task?>(_ =>
+        {
+            if (!_running) return null;
+            _paused = true;
+            if (_inFlight == null && _pollInFlight == null) return null;
+            _drained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _drained.Task;
+        });
+        drained?.Wait(wait);
+    }
+
+    /// <summary>The other link did not come up: claim the device again and go on.</summary>
+    public void Resume() => Run(o =>
+    {
+        if (!_paused) return;
+        _paused = false;
+        _helloDue = true;
+        Pump(o);
+        PumpPoll(o);
     });
+
+    private void NoteDrained()
+    {
+        if (_drained == null || _inFlight != null || _pollInFlight != null) return;
+        _drained.TrySetResult();
+        _drained = null;
+    }
+
+    /// <summary>A take that was not sent is not sent later by an attempt nobody asked for.</summary>
+    public void CancelTake() { lock (_gate) _takeNext = false; }
 
     /// <summary>A person pressed Take Control: clear a displacement and make
     /// the next HELLO carry the take flag. Nothing is sent until a request is.</summary>
@@ -333,9 +422,16 @@ public sealed class UdpControlLink : IDisposable
         {
             // After AUTH the device mutes bad-token replies, and after IN_USE this
             // PC is not the controller: nothing more is sent until a person acts.
-            if (!_running || _access?.IsTerminal == true)
+            if (!_running || _carrierDown || _access?.IsTerminal == true)
             {
                 o.Call(() => p.Completion(UdpControlResult.Fail(LinkStatus.NoDevice)));
+                return;
+            }
+            p.QueuedAt = _clock.Now;
+            // The keepalive too: it would only be answered IN_USE after the handover.
+            if (_paused && (p.Delivery == UdpDelivery.Disposable || p.Type == WifiPacketType.Hello))
+            {
+                o.Call(() => p.Completion(UdpControlResult.Fail(LinkStatus.Timeout)));
                 return;
             }
             if (p.Delivery == UdpDelivery.Disposable)
@@ -345,11 +441,39 @@ public sealed class UdpControlLink : IDisposable
             }
             else
             {
+                ReplaceOlderWrite(p);
                 _queue.Add(p);
                 Pump(o);
             }
         });
     }
+
+    /// <summary>A value write takes the place of one still waiting for the same
+    /// address, which then gets this one's answer, so a drag never lags behind
+    /// a slow link. Not across another kind of write (a save stores what the
+    /// writes before it set).</summary>
+    private void ReplaceOlderWrite(Pending p)
+    {
+        if (!Coalesces(p)) return;
+        for (int i = _queue.Count - 1; i >= 0; i--)
+        {
+            var older = _queue[i];
+            if (older.Type != WifiPacketType.Set) continue;
+            if (!Coalesces(older)) return;
+            if (older.BRequest != p.BRequest || older.WIndex != p.WIndex || older.WValue != p.WValue) continue;
+            _queue.RemoveAt(i);
+            var completion = p.Completion;
+            p.Completion = result =>
+            {
+                completion(result);
+                older.Completion(result);
+            };
+            return;
+        }
+    }
+
+    private static bool Coalesces(Pending p) => p.Type == WifiPacketType.Set
+        && LinkCommandIds.CoalescesRepeats(LinkDirection.Set, VendorGate.CommandId(p.BRequest, p.WIndex), p.Payload.Length);
 
     public Task<UdpControlResult> SendAsync(WifiPacketType type, byte bRequest = 0, ushort wValue = 0, ushort wIndex = 0,
         ushort wLength = 0, byte[]? payload = null, UdpDelivery delivery = UdpDelivery.Reliable) =>
@@ -376,7 +500,8 @@ public sealed class UdpControlLink : IDisposable
     /// after the caller was told it timed out.</summary>
     public UdpControlResult RoundTrip(WifiPacketType type, byte bRequest = 0, ushort wValue = 0, ushort wIndex = 0,
         ushort wLength = 0, byte[]? payload = null, UdpDelivery delivery = UdpDelivery.Reliable) =>
-        RoundTrip(type, bRequest, wValue, wIndex, wLength, payload, delivery, Tuning.ReliableBudget + TimeSpan.FromSeconds(5));
+        RoundTrip(type, bRequest, wValue, wIndex, wLength, payload, delivery,
+            Tuning.ConnectTimeout + Tuning.ReliableBudget + TimeSpan.FromSeconds(5));
 
     internal UdpControlResult RoundTrip(WifiPacketType type, byte bRequest, ushort wValue, ushort wIndex,
         ushort wLength, byte[]? payload, UdpDelivery delivery, TimeSpan bound)
@@ -403,7 +528,7 @@ public sealed class UdpControlLink : IDisposable
     private bool DisabledBackoff =>
         _disabledHelloAt is { } at && _clock.Now - at < Tuning.HelloInterval;
 
-    /// <summary>A HELLO is due on a new socket and after a silence the device
+    /// <summary>A HELLO is due on a new carrier and after a silence the device
     /// may have lapsed us in; without it a GET from a new port would meet
     /// IN_USE, or claim control anonymously when free.</summary>
     private bool NeedsHello =>
@@ -413,7 +538,12 @@ public sealed class UdpControlLink : IDisposable
     /// is due the polls are dropped and the reliable lane is given a HELLO.</summary>
     private void PumpPoll(Outbox o)
     {
-        if (_pollInFlight != null || !_running || _polls.Count == 0) return;
+        if (_pollInFlight != null || !_running || _paused || _polls.Count == 0) return;
+        if (Tuning.OverBluetooth)
+        {
+            if (_inFlight != null) return;
+            if (!PollStarved && (_queue.Count > 0 || _clock.Now < _pollHoldUntil)) return;
+        }
         if (_identity != null && NeedsHello)
         {
             bool helloQueued = _inFlight?.Pending.Type == WifiPacketType.Hello || _queue.Any(q => q.Type == WifiPacketType.Hello);
@@ -434,8 +564,7 @@ public sealed class UdpControlLink : IDisposable
         var datagram = new WifiRequest(p.Type, _seq, _token, p.BRequest, p.WValue, p.WIndex, p.WLength).Encode();
         _pollInFlight = new InFlight { Pending = p, Seq = _seq, Datagram = datagram, Sends = 1 };
         _sent++;
-        EnsureSocket(o);
-        o.Send(_socket, datagram);
+        SendOrOpen(datagram, o);
         ushort sent = _seq;
         _pollTimer?.Dispose();
         _pollTimer = _clock.Schedule(Tuning.PollDeadline, () => Run(o2 =>
@@ -452,13 +581,24 @@ public sealed class UdpControlLink : IDisposable
         _pollTimer?.Dispose();
         _pollTimer = null;
         _pollInFlight = null;
+        NoteDrained();
         o.Call(() => f.Pending.Completion(result));
+        if (Tuning.OverBluetooth) Pump(o);
         PumpPoll(o);
     }
 
+    /// <summary>Over Bluetooth: the oldest poll has waited its whole deadline behind writes.</summary>
+    private bool PollStarved => _polls.Count > 0 && _clock.Now - _polls[0].QueuedAt >= Tuning.PollDeadline;
+
     private void Pump(Outbox o)
     {
-        if (_inFlight != null || !_running || _queue.Count == 0) return;
+        if (_inFlight != null || !_running || _paused || _queue.Count == 0) return;
+        if (Tuning.OverBluetooth)
+        {
+            if (_pollInFlight != null) return;
+            // Waits for the connection rather than spend its resends on it.
+            if (!_carrierOpen) { EnsureCarrier(o); return; }
+        }
         if (_identity != null && NeedsHello && _queue[0].Type is not (WifiPacketType.Hello or WifiPacketType.Bye))
         {
             // Control is off on the device: answer what needs a HELLO now
@@ -493,8 +633,7 @@ public sealed class UdpControlLink : IDisposable
         if (_inFlight is not { } f) return;
         f.Sends++;
         _sent++;
-        EnsureSocket(o);
-        o.Send(_socket, f.Datagram);
+        SendOrOpen(f.Datagram, o);
         var schedule = Tuning.ResendSchedule;
         var wait = schedule[Math.Min(f.Sends, schedule.Count) - 1];
         ushort seq = f.Seq;
@@ -515,6 +654,7 @@ public sealed class UdpControlLink : IDisposable
         _resendTimer?.Dispose();
         _resendTimer = null;
         _inFlight = null;
+        NoteDrained();
         o.Call(() => f.Pending.Completion(result));
         // The device did not answer the HELLO: the request it guarded fails the same way.
         if (f.Pending.GuardHello && !result.HasReply && _queue.Count > 0)
@@ -523,7 +663,20 @@ public sealed class UdpControlLink : IDisposable
             _queue.RemoveAt(0);
             o.Call(() => guarded.Completion(result));
         }
+        if (Tuning.OverBluetooth)
+        {
+            if (PollStarved) PumpPoll(o);
+            else HoldPolls();
+        }
         Pump(o);
+        if (Tuning.OverBluetooth) PumpPoll(o);
+    }
+
+    private void HoldPolls()
+    {
+        _pollHoldUntil = _clock.Now + Tuning.PollHold;
+        _pollHoldTimer?.Dispose();
+        _pollHoldTimer = _clock.Schedule(Tuning.PollHold, () => Run(PumpPoll));
     }
 
     /// <summary>Answers the reliable queue and the polls waiting (not those in flight).</summary>
@@ -541,6 +694,8 @@ public sealed class UdpControlLink : IDisposable
         _resendTimer = null;
         _pollTimer?.Dispose();
         _pollTimer = null;
+        _pollHoldTimer?.Dispose();
+        _pollHoldTimer = null;
         var waiting = new List<Pending>();
         if (_inFlight != null) waiting.Add(_inFlight.Pending);
         waiting.AddRange(_queue);
@@ -550,6 +705,7 @@ public sealed class UdpControlLink : IDisposable
         _queue.Clear();
         _pollInFlight = null;
         _polls.Clear();
+        NoteDrained();
         foreach (var p in waiting) o.Call(() => p.Completion(UdpControlResult.Fail(status)));
     }
 
@@ -559,58 +715,86 @@ public sealed class UdpControlLink : IDisposable
         _holding = false;
         _takeNext = false;
         SetAccess(problem, o);
+        if (Tuning.OverBluetooth) { BluetoothDown(o); return; }
         SetLiveness(WifiLiveness.Offline, o);
         FailAll(LinkStatus.NoDevice, o);
     }
 
-    // ── Socket ──
+    // ── Carrier ──
 
-    /// <summary>Asks for a socket if there is none. Called under the lock; the
-    /// factory runs after it is released (it may look a name up and block), on
-    /// the thread pool unless the host is an address. A failed attempt is
-    /// tried again a second later, on the next send.</summary>
-    private void EnsureSocket(Outbox o)
+    private void SendOrOpen(byte[] datagram, Outbox o)
     {
-        if (_socket != null || _socketPending || !_running) return;
-        if (_clock.Now < _socketRetryAt) return;
-        _socketPending = true;
-        int epoch = _socketEpoch;
-        if (_clock.RunsEventsInline || System.Net.IPAddress.TryParse(Host, out _))
-            o.Call(() => CreateSocket(epoch));
-        else
-            o.Call(() => Task.Run(() => CreateSocket(epoch)));
+        if (_carrierOpen) o.Send(_carrier!, datagram);
+        else EnsureCarrier(o);
     }
 
-    private void CreateSocket(int epoch)
+    /// <summary>Asks for a carrier if there is none. Called under the lock; it
+    /// opens after the lock is released (looking a name up may block). A socket
+    /// that failed is tried again a second later, on the next send; a Bluetooth
+    /// connection only by <see cref="Start"/>.</summary>
+    private void EnsureCarrier(Outbox o)
     {
-        IWifiDatagramSocket? s = null;
-        try { s = _socketFactory(Host, Port); }
-        catch (Exception ex) { LinkLog.Write($"wifi: no socket to {Host}:{Port}: {ex.GetType().Name}"); }
-        // Receiving before it is adopted: datagrams from a socket that is not
-        // the current one are ignored, and the resend below needs its reply heard.
-        s?.Start(data => OnDatagram(s, data));
-        bool keep = Run(o =>
+        if (_carrier != null || _carrierDown || !_running) return;
+        if (!Tuning.OverBluetooth && _clock.Now < _carrierRetryAt) return;
+        var c = _carrier = _makeCarrier();
+        o.Call(() =>
         {
-            if (epoch != _socketEpoch) return false;
-            _socketPending = false;
-            if (s == null)
-            {
-                _socketRetryAt = _clock.Now + TimeSpan.FromSeconds(1);
-                return false;
-            }
-            if (!_running || _socket != null) return false;
-            _socket = s;
-            _helloDue = true;
-            // Whatever went out while there was no socket was lost: send it now.
-            if (_inFlight != null && _inFlight.Sends > 0) o.Send(s, _inFlight.Datagram);
-            return true;
+            var closing = _closing;
+            if (closing.IsCompleted) Open();
+            else closing.ContinueWith(_ => Open(), TaskScheduler.Default);
         });
-        if (s != null && !keep) s.Dispose();
+        void Open() => c.Open(() => CarrierOpened(c), data => OnDatagram(c, data), reason => CarrierLost(c, reason));
     }
 
-    private void OnDatagram(IWifiDatagramSocket from, byte[] data) => Run(o =>
+    private void CarrierOpened(IControlCarrier c) => Run(o =>
     {
-        if (!_running || !ReferenceEquals(from, _socket)) return;
+        if (!ReferenceEquals(c, _carrier)) return;
+        _carrierOpen = true;
+        _helloDue = true;
+        if (Tuning.OverBluetooth)
+        {
+            _startedAt = _clock.Now;
+            Pump(o);
+        }
+        // Whatever went out while there was no socket was lost: send it now.
+        else if (_inFlight != null && _inFlight.Sends > 0) o.Send(c, _inFlight.Datagram);
+    });
+
+    private void CarrierLost(IControlCarrier c, string reason)
+    {
+        LinkLog.Write($"{(Tuning.OverBluetooth ? "bluetooth" : "wifi")}: {reason}");
+        Run(o =>
+        {
+            if (!ReferenceEquals(c, _carrier)) return;
+            _carrier = null;
+            _carrierOpen = false;
+            if (!Tuning.OverBluetooth)
+            {
+                _carrierRetryAt = _clock.Now + TimeSpan.FromSeconds(1);
+                return;
+            }
+            BluetoothDown(o);
+        });
+    }
+
+    /// <summary>Lets go of the Bluetooth connection, if it is still up, and
+    /// refuses everything until the next connect. A refused or silent one goes
+    /// too: the device serves one connection, and does not advertise during it.</summary>
+    private void BluetoothDown(Outbox o)
+    {
+        if (_carrier is { } c) o.Call(() => c.Close());
+        _carrier = null;
+        _carrierOpen = false;
+        _carrierDown = true;
+        _holding = false;
+        _helloDue = true;
+        SetLiveness(WifiLiveness.Offline, o);
+        FailAll(LinkStatus.NoDevice, o);
+    }
+
+    private void OnDatagram(IControlCarrier from, byte[] data) => Run(o =>
+    {
+        if (!_running || !ReferenceEquals(from, _carrier)) return;
         Handle(data, o);
     });
 
@@ -631,7 +815,7 @@ public sealed class UdpControlLink : IDisposable
             {
                 // A notice racing this PC's own take is from before it.
                 bool taking = _inFlight is { } x && x.Pending.Type == WifiPacketType.Hello && _takeNext;
-                if (!_holding || taking) return;
+                if (!_holding || taking || _paused) return;
                 BecomeTerminal(WifiAccessProblem.ControlTaken(taken.Holder), o);
                 return;
             }
@@ -770,9 +954,15 @@ public sealed class UdpControlLink : IDisposable
     private void EvaluateLiveness(Outbox o)
     {
         if (!_running) return;
-        if (_access != null)
+        if (_access != null || _carrierDown)
         {
             SetLiveness(WifiLiveness.Offline, o);
+            return;
+        }
+        // Still connecting; the attempt has its own time limit.
+        if (Tuning.OverBluetooth && !_carrierOpen)
+        {
+            SetLiveness(WifiLiveness.Idle, o);
             return;
         }
         var now = _clock.Now;
@@ -794,6 +984,12 @@ public sealed class UdpControlLink : IDisposable
         {
             next = now - _startedAt < Tuning.OfflineAfter ? WifiLiveness.Idle : WifiLiveness.Offline;
         }
+        if (next == WifiLiveness.Offline && Tuning.OverBluetooth)
+        {
+            LinkLog.Write("bluetooth: the device stopped answering");
+            BluetoothDown(o);
+            return;
+        }
         SetLiveness(next, o);
     }
 
@@ -806,6 +1002,7 @@ public sealed class UdpControlLink : IDisposable
 
     private void SetAccess(WifiAccessProblem? value, Outbox o)
     {
+        if (Tuning.OverBluetooth && value != null) value = value with { OverBluetooth = true };
         if (Equals(_access, value)) return;
         _access = value;
         o.Raise(() => AccessProblemChanged?.Invoke(this, value));

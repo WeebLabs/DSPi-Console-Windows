@@ -31,26 +31,26 @@
                        VerticalAlignment="Center"/>
         </Grid>
 
-        <controls:SettingsCard Header="Enable UART"
+        <controls:SettingsCard Header="Control over a serial port (UART)"
                                Description="Asynchronous 3.3 V serial link, fixed 8N1 framing.">
             <ToggleSwitch x:Name="UartEnableToggle" OnContent="On" OffContent="Off"
                           Toggled="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="UartTxCard" Header="TX pin" Description="GPIO with UART TX mux (pin mod 4 = 0).">
+        <controls:SettingsCard x:Name="UartTxCard" Header="Pin the device sends on (TX)" Description="GPIO with UART TX mux (pin mod 4 = 0).">
             <ComboBox x:Name="UartTxCombo" MinWidth="140" SelectionChanged="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="UartRxCard" Header="RX pin" Description="GPIO with UART RX mux (pin mod 4 = 1), same instance.">
+        <controls:SettingsCard x:Name="UartRxCard" Header="Pin the device receives on (RX)" Description="GPIO with UART RX mux (pin mod 4 = 1), same instance.">
             <ComboBox x:Name="UartRxCombo" MinWidth="140" SelectionChanged="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Baud rate">
+        <controls:SettingsCard Header="Serial port speed (baud)">
             <ComboBox x:Name="UartBaudCombo" MinWidth="140" SelectionChanged="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Push notifications"
-                               Description="Stream async parameter-change frames over the UART link.">
+        <controls:SettingsCard Header="Report changes over the serial port"
+                               Description="The device sends a message whenever a setting changes, without being asked.">
             <ToggleSwitch x:Name="UartNotifyToggle" OnContent="On" OffContent="Off"
                           Toggled="OnUartFieldChanged"/>
         </controls:SettingsCard>
@@ -93,21 +93,21 @@
                        VerticalAlignment="Center"/>
         </Grid>
 
-        <controls:SettingsCard Header="Enable I2C target"
+        <controls:SettingsCard Header="Control over I2C"
                                Description="Device acts as an I2C slave; the controller is bus master. Poll-only (no async notifications).">
             <ToggleSwitch x:Name="I2cEnableToggle" OnContent="On" OffContent="Off"
                           Toggled="OnI2cFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="I2cSdaCard" Header="SDA pin" Description="GPIO with I2C SDA mux (even pin).">
+        <controls:SettingsCard x:Name="I2cSdaCard" Header="Pin for I2C data (SDA)" Description="GPIO with I2C SDA mux (even pin).">
             <ComboBox x:Name="I2cSdaCombo" MinWidth="140" SelectionChanged="OnI2cFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="I2cSclCard" Header="SCL pin" Description="GPIO with I2C SCL mux (next odd pin), same instance.">
+        <controls:SettingsCard x:Name="I2cSclCard" Header="Pin for the I2C clock (SCL)" Description="GPIO with I2C SCL mux (next odd pin), same instance.">
             <ComboBox x:Name="I2cSclCombo" MinWidth="140" SelectionChanged="OnI2cFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Target address" Description="7-bit address, 0x08–0x77.">
+        <controls:SettingsCard Header="I2C address of this device" Description="7-bit address, 0x08–0x77.">
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock x:Name="I2cAddrHex" VerticalAlignment="Center" FontFamily="Consolas"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

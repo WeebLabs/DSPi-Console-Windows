@@ -20,20 +20,20 @@ public readonly record struct VendorRefusal(VendorCommand Command, ushort WValue
         LinkStatus.VcUnsupported => "not supported on this board",
         LinkStatus.VcAddress => "no such channel, output or slot",
         LinkStatus.VcUnknown => "not supported by this firmware",
-        LinkStatus.VcLength or LinkStatus.VcDirection => "malformed request",
+        LinkStatus.VcLength or LinkStatus.VcDirection => "the device could not read the request",
         LinkStatus.VcBlocked => "available over USB only",
         LinkStatus.VcPinInvalid => "that pin cannot be used for this",
         LinkStatus.VcPinInUse => "that pin is already in use",
         LinkStatus.VcBusy or LinkStatus.Busy or LinkStatus.BulkLocked => "the device stayed busy",
         LinkStatus.RateLimited => "the hub was overloaded",
-        LinkStatus.Denied => "not permitted for this console",
+        LinkStatus.Denied => "this Console is only allowed to look, not to change settings",
         LinkStatus.Unsupported => "not supported by this hub",
         LinkStatus.TooLarge or LinkStatus.Oversize => "too large for this connection",
         LinkStatus.Blocked => "not allowed over this connection",
         LinkStatus.Timeout => "no answer in time; it may not have been applied",
-        LinkStatus.CrcError or LinkStatus.FrameError or LinkStatus.BadFrame => "damaged in transit",
+        LinkStatus.CrcError or LinkStatus.FrameError or LinkStatus.BadFrame => "it was damaged on the way",
         // A firmware or Link code this build does not name (spec 8.1).
-        _ => $"status 0x{(byte)Status:X2}",
+        _ => $"unknown reason (code 0x{(byte)Status:X2})",
     };
 
     /// <summary>The status row's line.</summary>

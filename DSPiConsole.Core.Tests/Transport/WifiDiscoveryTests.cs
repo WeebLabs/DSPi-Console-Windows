@@ -116,8 +116,8 @@ public class WifiDiscoveryTests
         discovery.Start();
         Assert.Single(sockets);
         sockets[0].Handler!(Reply(Serial, holderFlags: 2), "192.168.1.30");
+        var device = Assert.Single(published!);   // as it arrives, not at the end of the round
         clock.AdvanceMs(1000);
-        var device = Assert.Single(published!);
         Assert.Equal($"sn:{Serial}", device.Id);
         Assert.Equal("192.168.1.30", device.Host);
         Assert.Equal("Studio Mac", device.Holder!.Name);
@@ -128,6 +128,47 @@ public class WifiDiscoveryTests
         discovery.Stop();
         Assert.Empty(published!);
         Assert.True(sockets[1].Disposed);
+    }
+
+    [Fact]
+    public void RoundsRunEverySecondWhileFast()
+    {
+        var clock = new ManualWifiClock();
+        int rounds = 0;
+        using var discovery = new WifiDiscovery(() => { rounds++; return new FakeDiscoverSocket(); }, () => Array.Empty<WifiInterfaceRecord>(), null, clock);
+        discovery.Start();
+        clock.AdvanceMs(1000);
+        Assert.Equal(1, rounds);
+        discovery.FastRounds = true;   // one at once, then each second
+        Assert.Equal(2, rounds);
+        clock.AdvanceMs(1000);
+        clock.AdvanceMs(1000);
+        Assert.Equal(4, rounds);
+        discovery.FastRounds = false;
+        clock.AdvanceMs(1000);   // already booked
+        clock.AdvanceMs(4000);
+        Assert.Equal(5, rounds);
+        clock.AdvanceMs(1000);
+        Assert.Equal(6, rounds);
+    }
+
+    [Fact]
+    public async Task ANewDnsSdAdvertStartsARound()
+    {
+        var dns = new FakeDns();
+        const string full = "DSPi-0001._dspi._udp.local";
+        dns.Services[full] = new DnsSdService(full, "dspi-0001.local.", 43715,
+            new Dictionary<string, string> { ["wire"] = "1", ["sn"] = Serial }, new[] { IPAddress.Parse("192.0.2.10") }, 3);
+        var clock = new ManualWifiClock();
+        int rounds = 0;
+        using var discovery = new WifiDiscovery(() => { Interlocked.Increment(ref rounds); return new FakeDiscoverSocket(); },
+            () => Array.Empty<WifiInterfaceRecord>(), dns, clock);
+        discovery.Start();
+        clock.AdvanceMs(1000);
+        Assert.Equal(1, rounds);
+        dns.Announce(full);
+        for (int i = 0; i < 100 && Volatile.Read(ref rounds) < 2; i++) await Task.Delay(10);
+        Assert.Equal(2, rounds);
     }
 
     // ── Merging ──
@@ -193,6 +234,18 @@ public class WifiDiscoveryTests
         table.ApplyRound(Array.Empty<WifiAdvert>(), TimeSpan.FromSeconds(10));
         Assert.Single(table.Devices);
         table.ApplyRound(Array.Empty<WifiAdvert>(), TimeSpan.FromSeconds(15));
+        Assert.Empty(table.Devices);
+    }
+
+    /// <summary>Rounds a second apart: three misses alone say little.</summary>
+    [Fact]
+    public void QuickMissesDoNotExpireASightingBefore10Seconds()
+    {
+        var table = new WifiSightingTable();
+        table.ApplyRound(new[] { Discover("192.0.2.10", Serial) }, TimeSpan.Zero);
+        for (int s = 1; s < 10; s++) table.ApplyRound(Array.Empty<WifiAdvert>(), TimeSpan.FromSeconds(s));
+        Assert.Single(table.Devices);
+        table.ApplyRound(Array.Empty<WifiAdvert>(), TimeSpan.FromSeconds(10));
         Assert.Empty(table.Devices);
     }
 

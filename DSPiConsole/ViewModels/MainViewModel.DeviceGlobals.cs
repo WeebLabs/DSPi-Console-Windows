@@ -137,48 +137,9 @@ public partial class MainViewModel
         InputSource.I2s => "I2S",
         InputSource.Adat => "ADAT",
         InputSource.Bluetooth => "Bluetooth",
+        InputSource.AirPlay => "AirPlay",
+        InputSource.Vban => "VBAN",
         _ => $"Source {source}",
-    };
-
-    /// <summary>The sources offered for selection, in menu order: USB, the
-    /// S/PDIF inputs in the block, I2S, ADAT, then Bluetooth. The device refuses a source
-    /// whose input block is off (VC_ERR_STATE), so those are never offered; the
-    /// live source stays listed whatever its block says, so the picker always
-    /// shows what is playing. After the macOS Console's inputSourceOptions.</summary>
-    public IReadOnlyList<InputSource> InputSourceOptions =>
-        AllInputSources.Where(s => InputSourceSelectable(s) || s == ActiveInputSource).ToList();
-
-    /// <summary>Every source this board has, selectable or not, in menu order.
-    /// Source names are independent of the input blocks, so they list these.</summary>
-    public IReadOnlyList<InputSource> AllInputSources
-    {
-        get
-        {
-            var list = new List<InputSource> { InputSource.Usb, InputSource.Spdif };
-            if (MultiSpdifSupported)
-                for (int i = 1; i < SpdifInputCount && i <= 3; i++)
-                    list.Add((InputSource)((int)InputSource.Spdif2 + i - 1));
-            if (InputI2sSupported) list.Add(InputSource.I2s);
-            if (AdatInputSupported) list.Add(InputSource.Adat);
-            if (BluetoothInputSupported) list.Add(InputSource.Bluetooth);
-            return list;
-        }
-    }
-
-    /// <summary>Whether the device would accept <paramref name="source"/> now
-    /// (firmware input_source_selectable): its block is on and, for S/PDIF,
-    /// within the count. ADAT also needs a pin.</summary>
-    public bool InputSourceSelectable(InputSource source) => source switch
-    {
-        InputSource.Usb => true,
-        InputSource.I2s => InputI2sSupported && I2sInputEnabled,
-        InputSource.Adat => AdatInputSelectable,
-        InputSource.Bluetooth => BluetoothInputSupported && BluetoothInputEnabled,
-        InputSource.Spdif => SpdifInputEnabled(0),
-        InputSource.Spdif2 => MultiSpdifSupported && SpdifInputEnabled(1),
-        InputSource.Spdif3 => MultiSpdifSupported && SpdifInputEnabled(2),
-        InputSource.Spdif4 => MultiSpdifSupported && SpdifInputEnabled(3),
-        _ => false,
     };
 
     /// <summary>Where a source physically comes in, so similar sources can be
@@ -343,6 +304,7 @@ public partial class MainViewModel
     private void FetchDeviceGlobals()
     {
         FetchOutputLatency(probe: true);
+        FetchInputSourceMasks();
         FetchBluetooth();   // unapplied edits survive; another device drops them
         FetchWireless();
         FetchInputSourceNames();
@@ -367,6 +329,7 @@ public partial class MainViewModel
         }
         DeviceNameSupported = false;
         DeviceName = "";
+        ResetInputSources();
         ResetBluetooth();
         ResetWireless();
     }
@@ -376,6 +339,7 @@ public partial class MainViewModel
     /// whoever caused it, this app's own write included.</summary>
     private void SubscribeDeviceGlobals()
     {
+        SubscribeInputSources();
         SubscribeBluetooth();
         SubscribeWireless();
         SubscribeWifiLink();

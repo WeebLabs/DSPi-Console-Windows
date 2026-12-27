@@ -89,6 +89,8 @@ public sealed class UsbTransport : IDspTransport
     public VendorProtocolInfo? ProtocolInfo => _protocolInfo;
     /// <summary>A legacy board's 7-byte GET_PLATFORM reply, its version.</summary>
     public byte[]? LegacyPlatformReply => _legacyPlatformReply;
+    public ExpectedReturn Expected { get; } = new();
+    ExpectedReturn? IDspTransport.Expected => Expected;
 
     /// <summary>The old ENTER_BOOTLOADER (C1 F0, wIndex 2, one byte), only to a
     /// board this connection classified legacy. A STALL counts as sent.</summary>
@@ -97,6 +99,7 @@ public sealed class UsbTransport : IDspTransport
         lock (_lock)
         {
             if (_device == null || _protocol != VendorProtocolState.Legacy) return LinkStatus.Unsupported;
+            Expected.Expect(_openDeviceSerial);
             Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
             var err = RawIn(_device, VendorGate.LegacyEnterBootloader, 0, VendorInterfaceNumber, 1, out _);
             return err is Error.Success or Error.Pipe ? LinkStatus.Ok : LinkStatus.Error;
@@ -109,6 +112,19 @@ public sealed class UsbTransport : IDspTransport
     public event EventHandler? ErrorMessageChanged;
     public event EventHandler? SelectedDeviceChanged;
     public event EventHandler<LinkNotification>? NotificationReceived;
+
+    /// <summary>Connected and Disconnected, queued under <see cref="_lock"/> as
+    /// they happen and raised in that order once it is free: a handler may wait
+    /// for a thread that is itself waiting to send something over USB.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _connectionEvents = new();
+    private readonly object _raiseLock = new();
+
+    /// <summary>Call without <see cref="_lock"/>.</summary>
+    private void RaiseConnectionEvents()
+    {
+        lock (_raiseLock)
+            while (_connectionEvents.TryDequeue(out var raise)) raise();
+    }
 
     private void SetError(string? message)
     {
@@ -275,7 +291,7 @@ public sealed class UsbTransport : IDspTransport
             if (_deviceLost)
             {
                 _deviceLost = false;
-                lock (_lock) { if (_device != null) HandleDisconnect(); }
+                if (_device != null) Disconnect();
             }
 
             using var allDevicesList = _context.List();
@@ -337,15 +353,19 @@ public sealed class UsbTransport : IDspTransport
 
             var oldSerials = _availableDevices.Select(d => d.Serial).ToHashSet();
             var newSerials = currentDevices.Select(d => d.Serial).ToHashSet();
+            // Before the events below, whose handlers ask what is awaited.
+            var selected = _selectedDeviceInfo?.Serial;
+            bool gone = selected != null && !newSerials.Contains(selected);
+            Expected.Scanned(open: _isConnected && !gone ? _openDeviceSerial : null, dropped: gone ? selected : null);
             if (!oldSerials.SetEquals(newSerials))
             {
                 _availableDevices = currentDevices;
                 AvailableDevicesChanged?.Invoke(this, EventArgs.Empty);
             }
 
-            if (_selectedDeviceInfo != null && !newSerials.Contains(_selectedDeviceInfo.Serial))
+            if (gone)
             {
-                lock (_lock) { HandleDisconnect(); }
+                Disconnect();
                 if (currentDevices.Count == 0)
                 {
                     _selectedDeviceInfo = null;
@@ -356,7 +376,7 @@ public sealed class UsbTransport : IDspTransport
             if (_device != null && _isConnected)
             {
                 if (matching.Count == 0)
-                    lock (_lock) { HandleDisconnect(); }
+                    Disconnect();
                 else
                     ProbeIfIdle();
                 return;
@@ -364,10 +384,7 @@ public sealed class UsbTransport : IDspTransport
 
             if (_device == null && currentDevices.Count > 0)
             {
-                var reconnectTarget = _lastSelectedSerial != null
-                    ? currentDevices.FirstOrDefault(d => d.Serial == _lastSelectedSerial)
-                    : null;
-                OpenDevice(reconnectTarget ?? currentDevices[0]);
+                if (Expected.Choose(currentDevices, _lastSelectedSerial) is { } next) OpenDevice(next);
             }
             else if (currentDevices.Count == 0)
             {
@@ -434,135 +451,130 @@ public sealed class UsbTransport : IDspTransport
     /// </summary>
     private void OpenDevice(DSPiDeviceInfo deviceInfo)
     {
+        if (_device != null) Disconnect();
+        string? error;
         lock (_lock)
         {
             try
             {
-                if (_device != null)
-                {
-                    HandleDisconnect();
-                }
-
-                // libusb-1.0 wrapper detail: UsbDeviceCollection.Dispose() also
-                // disposes every IUsbDevice instance it contains. Retaining one
-                // past the listing's `using` block leaves us with a disposed
-                // wrapper — every subsequent ControlTransfer raises
-                // ObjectDisposedException, which the viewmodels' broad try/catch
-                // swallows silently (so the device looks "connected" but no GETs
-                // ever return data). Clone() the candidates first so they
-                // outlive the collection.
-                List<IUsbDevice> candidates = new();
-                using (var devices = _context.List())
-                {
-                    foreach (var d in devices.Where(d => d.VendorId == VendorId && d.ProductId == ProductId))
-                        candidates.Add(d.Clone());
-                }
-
-                IUsbDevice? opened = null;
-                bool openedClaimed = false;
-                (byte bus, byte addr) openedKey = (0, 0);
-
-                foreach (var dev in candidates)
-                {
-                    if (opened != null)
-                    {
-                        // Already found our match — discard remaining clones.
-                        Discard(dev);
-                        continue;
-                    }
-
-                    if (!dev.TryOpen())
-                    {
-                        Discard(dev);
-                        continue;
-                    }
-
-                    bool claimed = false;
-                    try
-                    {
-                        if (!ConfigureAndClaim(dev))
-                        {
-                            Discard(dev);
-                            continue;
-                        }
-                        claimed = true;
-
-                        var serial = ReadSerialFromDevice(dev);
-                        if (serial == deviceInfo.Serial)
-                        {
-                            opened = dev;
-                            openedClaimed = true;
-                            openedKey = GetBusAddr(dev);
-                            // Don't release/close — keep this clone alive.
-                        }
-                        else
-                        {
-                            try { dev.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                            Discard(dev);
-                        }
-                    }
-                    catch
-                    {
-                        if (claimed)
-                            try { dev.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                        Discard(dev);
-                    }
-                }
-
-                if (opened == null)
-                {
-                    SetError("Failed to open device");
-                    return;
-                }
-
-                // Nothing else may reach the board until the probe has said
-                // which protocol it speaks. No answer yet (still booting, a
-                // transient STALL): close it and let the next scan try again.
-                var (protocol, protocolInfo, legacyPlatform) = Probe(opened);
-                if (protocol == VendorProtocolState.Unknown)
-                {
-                    try { opened.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                    Discard(opened);
-                    SetError("The DSPi is not answering");
-                    return;
-                }
-
-                _protocol = protocol;
-                _protocolInfo = protocolInfo;
-                _legacyPlatformReply = legacyPlatform;
-                _device = opened;
-                _interfaceClaimed = openedClaimed;
-                _openBusNumber = openedKey.bus;
-                _openAddress = openedKey.addr;
-                _openDeviceSerial = deviceInfo.Serial;
-                _selectedDeviceInfo = deviceInfo;
-                _lastSelectedSerial = deviceInfo.Serial;
-
-                _deviceLost = false;
-                _consecutiveIoErrors = 0;
-                Interlocked.Increment(ref _generation);
-                _isConnected = true;
-                _errorMessage = null; // reported with Connected
-
-                StartNotifyListener(opened);
-                Connected?.Invoke(this, deviceInfo);
+                error = OpenAndProbe();
             }
             catch (Exception ex)
             {
-                SetError($"Error: {ex.Message}");
-                if (_device != null)
-                {
-                    if (_interfaceClaimed)
-                        try { _device.ReleaseInterface(VendorInterfaceNumber); } catch { }
-                    Discard(_device);
-                }
-                _device = null;
-                _interfaceClaimed = false;
-                _openBusNumber = 0;
-                _openAddress = 0;
-                _openDeviceSerial = null;
-                ResetProtocol();
+                error = $"Error: {ex.Message}";
+                CloseHandle();
             }
+        }
+        try { RaiseConnectionEvents(); }
+        catch (Exception ex)
+        {
+            error = $"Error: {ex.Message}";
+            lock (_lock) CloseHandle();
+        }
+        if (error != null) SetError(error);
+
+        // What went wrong, or null with the device open and its Connected queued.
+        string? OpenAndProbe()
+        {
+            // libusb-1.0 wrapper detail: UsbDeviceCollection.Dispose() also
+            // disposes every IUsbDevice instance it contains. Retaining one
+            // past the listing's `using` block leaves us with a disposed
+            // wrapper — every subsequent ControlTransfer raises
+            // ObjectDisposedException, which the viewmodels' broad try/catch
+            // swallows silently (so the device looks "connected" but no GETs
+            // ever return data). Clone() the candidates first so they
+            // outlive the collection.
+            List<IUsbDevice> candidates = new();
+            using (var devices = _context.List())
+            {
+                foreach (var d in devices.Where(d => d.VendorId == VendorId && d.ProductId == ProductId))
+                    candidates.Add(d.Clone());
+            }
+
+            IUsbDevice? opened = null;
+            bool openedClaimed = false;
+            (byte bus, byte addr) openedKey = (0, 0);
+
+            foreach (var dev in candidates)
+            {
+                if (opened != null)
+                {
+                    // Already found our match — discard remaining clones.
+                    Discard(dev);
+                    continue;
+                }
+
+                if (!dev.TryOpen())
+                {
+                    Discard(dev);
+                    continue;
+                }
+
+                bool claimed = false;
+                try
+                {
+                    if (!ConfigureAndClaim(dev))
+                    {
+                        Discard(dev);
+                        continue;
+                    }
+                    claimed = true;
+
+                    var serial = ReadSerialFromDevice(dev);
+                    if (serial == deviceInfo.Serial)
+                    {
+                        opened = dev;
+                        openedClaimed = true;
+                        openedKey = GetBusAddr(dev);
+                        // Don't release/close — keep this clone alive.
+                    }
+                    else
+                    {
+                        try { dev.ReleaseInterface(VendorInterfaceNumber); } catch { }
+                        Discard(dev);
+                    }
+                }
+                catch
+                {
+                    if (claimed)
+                        try { dev.ReleaseInterface(VendorInterfaceNumber); } catch { }
+                    Discard(dev);
+                }
+            }
+
+            if (opened == null) return "Failed to open device";
+
+            // Nothing else may reach the board until the probe has said
+            // which protocol it speaks. No answer yet (still booting, a
+            // transient STALL): close it and let the next scan try again.
+            var (protocol, protocolInfo, legacyPlatform) = Probe(opened);
+            if (protocol == VendorProtocolState.Unknown)
+            {
+                try { opened.ReleaseInterface(VendorInterfaceNumber); } catch { }
+                Discard(opened);
+                return "The DSPi is not answering";
+            }
+
+            _protocol = protocol;
+            _protocolInfo = protocolInfo;
+            _legacyPlatformReply = legacyPlatform;
+            _device = opened;
+            _interfaceClaimed = openedClaimed;
+            _openBusNumber = openedKey.bus;
+            _openAddress = openedKey.addr;
+            _openDeviceSerial = deviceInfo.Serial;
+            _selectedDeviceInfo = deviceInfo;
+            _lastSelectedSerial = deviceInfo.Serial;
+
+            _deviceLost = false;
+            _consecutiveIoErrors = 0;
+            Interlocked.Increment(ref _generation);
+            _isConnected = true;
+            _errorMessage = null; // reported with Connected
+
+            StartNotifyListener(opened);
+            _connectionEvents.Enqueue(() => Connected?.Invoke(this, deviceInfo));
+            return null;
         }
     }
 
@@ -610,12 +622,9 @@ public sealed class UsbTransport : IDspTransport
         try { device.Dispose(); } catch { }
     }
 
-    private void HandleDisconnect()
+    /// <summary>Under <see cref="_lock"/>.</summary>
+    private void CloseHandle()
     {
-        StopNotifyListener();
-
-        var wasConnected = _isConnected;
-
         if (_device != null)
         {
             if (_interfaceClaimed)
@@ -628,30 +637,28 @@ public sealed class UsbTransport : IDspTransport
         _openAddress = 0;
         _openDeviceSerial = null;
         ResetProtocol();
-
-        _isConnected = false;
-
-        if (wasConnected)
-        {
-            _errorMessage = "Disconnected"; // reported with Disconnected
-            Disconnected?.Invoke(this, EventArgs.Empty);
-        }
     }
 
     public void Disconnect()
     {
         lock (_lock)
         {
-            HandleDisconnect();
+            StopNotifyListener();
+            var wasConnected = _isConnected;
+            CloseHandle();
+            _isConnected = false;
+            if (wasConnected)
+            {
+                _errorMessage = "Disconnected"; // reported with Disconnected
+                _connectionEvents.Enqueue(() => Disconnected?.Invoke(this, EventArgs.Empty));
+            }
         }
+        RaiseConnectionEvents();
     }
 
     public void Reconnect()
     {
-        lock (_lock)
-        {
-            HandleDisconnect();
-        }
+        Disconnect();
         ScanDevices();
     }
 
@@ -664,6 +671,9 @@ public sealed class UsbTransport : IDspTransport
             if (_device == null) return LinkStatus.NoDevice;
             if (VendorGate.Refusal(_protocol, isGet: false, request, index) is { } refused) return refused;
             Interlocked.Exchange(ref _lastTransferTicks, Environment.TickCount64);
+            // Whoever sends it (this Console, or a client of its hub), the board drops to restart.
+            int command = VendorGate.CommandId(request, index);
+            if (command == VC.SYS.ENTER_BOOTLOADER.Id || command == VC.STORE.ERASE.Id) Expected.Expect(_openDeviceSerial);
 
             var buffer = data.ToArray();
             var setupPacket = new UsbSetupPacket(RequestTypeOut, request, value, index, buffer.Length);
@@ -796,7 +806,7 @@ public sealed class UsbTransport : IDspTransport
     private void StopNotifyListener()
     {
         _notifyStop = true;
-        // Closing the device handle (in HandleDisconnect, right after this call)
+        // Closing the device handle (in Disconnect, right after this call)
         // will cause any pending Read() to error out and the loop to exit. We
         // join with a short timeout so a stuck thread doesn't block disconnect.
         var thread = _notifyThread;

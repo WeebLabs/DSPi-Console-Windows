@@ -40,6 +40,24 @@ public class LinkCommandIdsTests
         Assert.Equal(VendorCommandRegistry.All.Where(i => i.Flags.HasFlag(VendorCommandFlags.Bulk)).Select(i => i.Command.Id).Order(),
                      LinkCommandIds.Bulk.Order());
 
+    /// <summary>The Mac's rule, which reads the flags: none of the commands the
+    /// pages cover may carry one that forbids merging.</summary>
+    [Fact]
+    public void OnlyPlainValueWritesCoalesce()
+    {
+        const VendorCommandFlags never = VendorCommandFlags.Bulk | VendorCommandFlags.Flash | VendorCommandFlags.Restart
+            | VendorCommandFlags.Keepalive | VendorCommandFlags.UsbOnly | VendorCommandFlags.SetUsbOnly | VendorCommandFlags.WiredOnly;
+        byte[] pages = { VC.ROUTE.PREAMP.Page, VC.FILTER.BAND.Page, VC.DYN.TONE_BASS.Page, VC.FX.TUBE_MIX.Page, VC.CS.CAPS.Page };
+        foreach (var i in VendorCommandRegistry.All)
+        {
+            bool wanted = i.HasSet && (i.Flags & never) == 0
+                && (pages.Contains(i.Command.Page) || i.Command == VC.LINK.CHANNEL_GAIN || i.Command == VC.LINK.CHANNEL_DELAY);
+            if (i.HasSet) Assert.Equal(wanted, LinkCommandIds.CoalescesRepeats(LinkDirection.Set, i.Command.Id, 4));
+            Assert.False(LinkCommandIds.CoalescesRepeats(LinkDirection.Set, i.Command.Id, 0));
+            Assert.False(LinkCommandIds.CoalescesRepeats(LinkDirection.Get, i.Command.Id, 4));
+        }
+    }
+
     [Fact]
     public void SilentSetsAreTheOnesTheFirmwareNeverAnnounces()
     {

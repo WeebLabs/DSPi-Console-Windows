@@ -232,6 +232,7 @@ public sealed class HubLocalTransport : IDspTransport
     /// straight to USB.</summary>
     public byte[]? LegacyPlatformReply => _usb.LegacyPlatformReply;
     public LinkStatus EnterLegacyBootloader() => _usb.EnterLegacyBootloader();
+    public ExpectedReturn? Expected => _usb.Expected;
 
     public byte[]? ReadBulkParams() =>
         Route(new LinkCmdRequest(0, _hub.CurrentHandle, LinkDirection.Get, VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.WIndex(2), ushort.MaxValue), out var blob) == LinkStatus.Ok

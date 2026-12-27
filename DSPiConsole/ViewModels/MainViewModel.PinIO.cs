@@ -118,7 +118,7 @@ public partial class MainViewModel
             PinIOOp.I2sChannels o => vm.SetI2sInputChannels(o.Channels),
             PinIOOp.I2sRxPin o => vm.SetI2sRxPin(o.Pin, o.Pair),
             PinIOOp.I2sRate o => vm.SetI2sInputRate(o.Rate) ? PinIO.PinConfigSuccess : PinIO.NoAnswer,
-            PinIOOp.InputSource o => vm._device.SetInputSource((InputSource)o.Source) ? PinIO.PinConfigSuccess : PinIO.NoAnswer,
+            PinIOOp.InputSource o => vm.RequestInputSource((InputSource)o.Source) == LinkStatus.Ok ? PinIO.PinConfigSuccess : PinIO.NoAnswer,
             PinIOOp.AdatPin o => vm.SetAdatPin(o.Pin),
             PinIOOp.AdatEnable o => vm.SetAdatEnable(o.On),
             PinIOOp.AdatInPin o => vm.SetAdatInputPin(o.Pin),

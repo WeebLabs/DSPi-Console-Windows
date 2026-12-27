@@ -3,8 +3,10 @@ using DSPiConsole.Core.Link.Hub;
 using DSPiConsole.Models;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Transport;
+using DSPiConsole.Usb.Transport.Ble;
 using DSPiConsole.Usb.Transport.Wifi;
 using Microsoft.UI.Dispatching;
+using Microsoft.Windows.System.Power;
 
 namespace DSPiConsole.Services;
 
@@ -30,8 +32,12 @@ public sealed class LinkNetwork : IDisposable
 
     /// <summary>Wi-Fi devices on the network (radio builds): DISCOVER rounds and DNS-SD.</summary>
     public WifiDiscovery WifiDiscovery { get; }
-    /// <summary>One Wi-Fi path per adopted (or open-mode) device, for the composite's routes and failover.</summary>
+    /// <summary>One Wi-Fi path per adopted (or open-mode) device, for the composite's routes.</summary>
     public WifiLinkCoordinator WifiLinks { get; }
+
+    /// <summary>One Bluetooth path per device with Bluetooth control on. Leaves
+    /// this PC's Bluetooth alone until there is one.</summary>
+    public BleLinkCoordinator BluetoothLinks { get; }
 
     /// <summary>The name this PC gives hubs (hello, pairing): the computer's name.</summary>
     public static string ClientName => Environment.MachineName;
@@ -53,9 +59,18 @@ public sealed class LinkNetwork : IDisposable
         Transport.HubUnreachable += (_, hubId) => Browser.Reresolve(hubId);
 
         WifiDiscovery = WifiDiscovery.CreateDefault();
-        WifiLinks = WifiLinkCoordinator.CreateDefault(WifiDeviceRecords.Shared, WifiTokenStore.Shared, WifiClientIdentity.Current());
+        var identity = WifiClientIdentity.Current();
+        WifiLinks = WifiLinkCoordinator.CreateDefault(WifiDeviceRecords.Shared, WifiTokenStore.Shared, identity);
         WifiLinks.Follow(WifiDiscovery);
+        Transport.LastAttachedSerial = AppSettings.Instance.LastAttachedSerial;
+        // With no device, a board that comes up is found within about a second.
+        WifiDiscovery.FastRounds = true;
+        Transport.Connected += (_, _) => WifiDiscovery.FastRounds = false;
+        Transport.Disconnected += (_, _) => WifiDiscovery.FastRounds = true;
         Transport.AttachWifi(WifiLinks);
+        // The same client ID on both links, so the device sees one controller.
+        BluetoothLinks = BleLinkCoordinator.CreateDefault(BleDeviceRecords.Shared, WifiTokenStore.Shared, identity);
+        Transport.AttachBluetooth(BluetoothLinks);
         // The first adoption starts discovery; forgetting the last may stop it.
         WifiDeviceRecords.Shared.Changed += (_, _) => ApplyWifiDiscoveryRule();
     }
@@ -109,6 +124,12 @@ public sealed class LinkNetwork : IDisposable
         Transport.PairingPrompt = pairingPrompt;
         _started = true;
         ApplySettings();
+        BluetoothLinks.Start();
+        PowerManager.SystemSuspendStatusChanged += (_, _) =>
+        {
+            if (PowerManager.SystemSuspendStatus == SystemSuspendStatus.Entering) Transport.SystemSuspending();
+            else Transport.SystemResumed();
+        };
         var s = AppSettings.Instance;
         LinkLog.Write($"app: launch; find hubs {(s.LinkLookForHubs ? "on" : "off")}, {s.LinkManualHubs?.Count ?? 0} hub(s) by address" +
                       (s.LinkSharingEnabled ? ", resuming sharing" : ""));
@@ -171,7 +192,7 @@ public sealed class LinkNetwork : IDisposable
     {
         try { Sharing.Dispose(); }
         catch (Exception ex) { LinkLog.Write($"hub: stopping sharing at exit threw {ex.GetType().Name}"); }
-        // BYE to a device held over Wi-Fi, so the next Console connects with no prompt.
+        // BYE to a device held over Wi-Fi or Bluetooth, so the next Console connects with no prompt.
         try { Transport.ReleaseWifiForQuit(); }
         catch (Exception ex) { LinkLog.Write($"wifi: release at exit threw {ex.GetType().Name}"); }
     }
@@ -180,6 +201,7 @@ public sealed class LinkNetwork : IDisposable
     {
         WifiDiscovery.Dispose();
         WifiLinks.Dispose();
+        BluetoothLinks.Dispose();
         Browser.Dispose();
         Sharing.Dispose();
         Hub.Dispose();

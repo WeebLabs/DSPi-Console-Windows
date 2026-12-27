@@ -103,14 +103,34 @@ public sealed class WirelessSources
         _ => $"Wireless source {index}",
     };
 
+    /// <summary>INPUT.SOURCE values run on from Bluetooth's 7 in row order.</summary>
+    public static int InputSourceOf(int index) => Models.Bluetooth.InputSource + index;
+
+    /// <summary>The row behind an input source, or null for a wired one.</summary>
+    public static int? RowOf(int inputSource) =>
+        inputSource - Models.Bluetooth.InputSource is >= Bluetooth and <= Vban and var row ? row : null;
+
+    private static string SettingsPage(int index) =>
+        index == Bluetooth ? "Settings > Connectivity > Bluetooth" : "Settings > Connectivity > Wi-Fi Inputs";
+
+    /// <summary>Shown when the device refuses a source because its input is off.</summary>
+    public static string SourceOffMessage(int index) =>
+        $"The {Name(index)} input is turned off. Turn it on in {SettingsPage(index)}.";
+
+    /// <summary>Why a document's wireless source cannot be selected here; null
+    /// for a wired source.</summary>
+    public static string? SourceSkip(int inputSource, bool exists) => RowOf(inputSource) is not { } index ? null
+        : exists ? $"Input source {Name(index)} (the {Name(index)} input is turned off; turn it on in {SettingsPage(index)})"
+        : $"Input source {Name(index)} (this device has no {Name(index)} input)";
+
     /// <summary>The refusals the firmware documents for a row's SET, in words;
     /// null for any other status.</summary>
     public static string? RefusalText(LinkStatus status, int index, bool turningOff) => status switch
     {
         LinkStatus.VcState when turningOff =>
-            $"{Name(index)} is the input source. Choose another source before turning this input off.",
-        LinkStatus.VcUnsupported => $"This firmware does not include {Name(index)}.",
-        LinkStatus.VcValue => $"This firmware does not accept that {Name(index)} setting.",
+            $"{Name(index)} is the selected input. Choose another input source before turning this one off.",
+        LinkStatus.VcUnsupported => $"This device's firmware does not include the {Name(index)} input.",
+        LinkStatus.VcValue => $"This device's firmware does not accept that setting for the {Name(index)} input.",
         _ => null,
     };
 }
@@ -130,7 +150,7 @@ public sealed record VbanStreamName(string InEffect, string Stored, bool WriteQu
 
     /// <summary>Up to the first NUL. A byte the field could not hold reads as
     /// "?", so the name still shows.</summary>
-    private static string Decode(ReadOnlySpan<byte> field)
+    internal static string Decode(ReadOnlySpan<byte> field)
     {
         var name = new StringBuilder();
         foreach (byte b in field)
@@ -144,6 +164,10 @@ public sealed record VbanStreamName(string InEffect, string Stored, bool WriteQu
     /// <summary>What the field accepts: printable ASCII, at most 16 characters.</summary>
     public static string Sanitize(string name) =>
         new(name.Where(c => c is >= ' ' and < (char)0x7F).Take(MaxLength).ToArray());
+
+    /// <summary>The name a person typed. The device compares names byte for
+    /// byte, so a space around one would keep it from ever matching.</summary>
+    public static string Typed(string text) => Sanitize(text).Trim(' ');
 
     /// <summary>The name's bytes, or one NUL for no name (the SET takes 1 to 16 bytes).</summary>
     public static byte[] SetPayload(string name) =>

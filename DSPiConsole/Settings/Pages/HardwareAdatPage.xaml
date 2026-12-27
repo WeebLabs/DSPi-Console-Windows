@@ -42,7 +42,7 @@
         <TextBlock x:Name="ClockHeading" Text="Clock" FontWeight="SemiBold"
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
-        <controls:SettingsCard x:Name="ClockModeCard" Header="Clock Mode"
+        <controls:SettingsCard x:Name="ClockModeCard" Header="Where the ADAT input clock comes from"
                                Description="Master: the DSPi sets the rate and the far end follows the lightpipe it sends. Use this when the ADAT output feeds an outboard DAC/ADC whose return comes back in.&#x0A;Slave: the DSPi locks to the incoming lightpipe from an external ADAT master, which then owns the rate (44.1/48 kHz, auto-detected)."
                                Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="10">

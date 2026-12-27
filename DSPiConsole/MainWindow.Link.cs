@@ -9,8 +9,8 @@ namespace DSPiConsole;
 /// <summary>
 /// DSPi Link in the main window: the pairing prompt a hub's PIN mode asks
 /// for, and the status-row notices: another console holding the device, a
-/// refused write, and this PC's Wi-Fi link (another controller holding the
-/// device, the device refusing this PC, failover and return to USB).
+/// refused write, and this PC's Wi-Fi or Bluetooth link (another controller holding the
+/// device, the device refusing this PC, a move to another link).
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -87,7 +87,7 @@ public sealed partial class MainWindow
         string? conflict = vm.WifiConflictMessage;
         string? problem = !vm.IsOverWifi ? null
             : vm.WifiLinkProblem?.UserMessage
-              ?? (vm.WifiLinkLiveness == WifiLiveness.Offline ? CompositeTransport.WifiLostMessage : null);
+              ?? (vm.WifiLinkLiveness == WifiLiveness.Offline ? vm.WifiLostText : null);
         int shown = conflict != null ? 0
             : problem != null ? 1
             : _lockNoticeActive ? 2

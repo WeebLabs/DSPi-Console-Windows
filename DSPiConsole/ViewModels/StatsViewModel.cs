@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using DSPiConsole.Core.Link;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 using Microsoft.UI.Dispatching;
 
 namespace DSPiConsole.ViewModels;
@@ -79,6 +81,10 @@ public sealed class StatsViewModel : IDisposable
     public (bool Enabled, bool Present, byte Volume, bool Muted)? LgSoundSync { get; private set; }
     public AdatStatus? Adat { get; private set; }
     public I2sSlaveStatus? I2sSlave { get; private set; }
+    /// <summary>BluetoothStats, AirPlayStats or VbanStats of the wireless input in use, else null.</summary>
+    public object? WirelessInput { get; private set; }
+    /// <summary>The device's Wi-Fi link, read while a Wi-Fi input is in use.</summary>
+    public WifiStatus? Wifi { get; private set; }
 
     /// <summary>The 2 s figures changed.</summary>
     public event Action? Changed;
@@ -175,12 +181,13 @@ public sealed class StatsViewModel : IDisposable
                 int index = ext is >= 1 and <= 3 ? ext : 0;
                 if (_device.GetSpdifRxPin(index) is { } pin && pin != 0) activePin = pin;
             }
-            var bitstream = InputSourceSupported && _device.Implements(Usb.Protocol.VC.INPUT.SPDIF_RX_BITSTREAM_STATUS)
+            var bitstream = InputSourceSupported && _device.Implements(VC.INPUT.SPDIF_RX_BITSTREAM_STATUS)
                 ? _device.GetBitstreamStatus() : null;
             var ring = ReadRingHealth();
             var lg = _device.GetLgSoundSyncStatus();
             var adat = _device.GetAdatStatus();
             var i2s = _device.GetI2SSlaveStatus();
+            var (wireless, wifi) = ReadWirelessInput(rx.ActiveSource);
             var now = DateTime.Now;
 
             _dispatcher.TryEnqueue(() =>
@@ -204,6 +211,8 @@ public sealed class StatsViewModel : IDisposable
                 // ADAT output exists on the RP2350 only; RP2040 answers zeros.
                 Adat = adat != null && Platform == "RP2350" ? adat : null;
                 I2sSlave = i2s;
+                WirelessInput = wireless;
+                Wifi = wifi;
                 Changed?.Invoke();
             });
         }
@@ -242,6 +251,47 @@ public sealed class StatsViewModel : IDisposable
             VcxoTrimCentiPpm: input?.VcxoTrimCentiPpm ?? 0,
             PwmLateWrites: pipeline?.PwmLateWrites ?? 0);
     }
+
+    /// <summary>Only the input in use is read: these replies are large for a
+    /// wireless link. A lost poll keeps the last figures.</summary>
+    private (object? Stats, WifiStatus? Wifi) ReadWirelessInput(InputSource source)
+    {
+        byte[] Read(VendorCommand command, int length, out bool lost)
+        {
+            var status = _device.Get(command, 0, length, out var data);
+            lost = status == LinkStatus.Timeout;
+            return status == LinkStatus.Ok ? data : Array.Empty<byte>();
+        }
+        bool lost;
+        object? stats;
+        switch (source)
+        {
+            case InputSource.Bluetooth:
+                var audio = Read(VC.RADIO.BT_AUDIO_STATUS, BluetoothStats.AudioLength, out lost);
+                stats = lost ? WirelessInput as BluetoothStats
+                    : BluetoothStats.FromReplies(audio, Read(VC.RADIO.BT_AAC_STATUS, BluetoothStats.AacLength, out _));
+                return (stats, null);
+            case InputSource.AirPlay:
+                var status = Read(VC.RADIO.AIRPLAY_STATUS, AirPlayStats.StatusLength, out lost);
+                stats = lost ? WirelessInput as AirPlayStats
+                    : AirPlayStats.FromReplies(status, Read(VC.RADIO.AIRPLAY_STREAM, AirPlayStats.StreamLength, out _));
+                break;
+            case InputSource.Vban:
+                var vban = Read(VC.RADIO.VBAN_STATUS, VbanStats.Length, out lost);
+                stats = lost ? WirelessInput as VbanStats : VbanStats.FromReply(vban);
+                break;
+            default:
+                return (null, null);
+        }
+        return (stats, WifiStatus.FromReply(Read(VC.RADIO.WIFI_STATUS, WifiStatus.Length, out _)) ?? Wifi);
+    }
+
+    /// <summary>The device clears them only while VBAN is the input.</summary>
+    public void ClearVbanCounters() => Task.Run(() =>
+    {
+        if (!_disposed && _device.IsConnected) _device.SetAndWait(VC.RADIO.VBAN_STATUS, 0, new byte[] { 1 });
+        Poll();
+    });
 
     private void PollBuffers()
     {

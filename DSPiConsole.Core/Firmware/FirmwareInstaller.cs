@@ -78,6 +78,12 @@ public sealed class FirmwareInstaller
     /// commits or after; only one of those orders is a state change.</summary>
     private bool _armed;
 
+    private static readonly HashSet<FirmwareInstaller> Active = new();
+
+    /// <summary>Some installer <see cref="HoldsABoard"/>: the Console picks no
+    /// other device meanwhile. Any thread.</summary>
+    public static bool IsAnyActive { get { lock (Active) return Active.Count > 0; } }
+
     public FirmwareInstallState State { get; private set; } = new FirmwareInstallState.Idle();
 
     /// <summary>Raised on the UI thread when <see cref="State"/> changes.</summary>
@@ -116,6 +122,22 @@ public sealed class FirmwareInstaller
         _locator.Changed -= ApplyBoards;
         _locator.Stop();
         _stop.Cancel();
+        NoteActivity();
+    }
+
+    /// <summary>A board is in BOOTSEL or being written, or the flashed one is
+    /// coming back. Merely watching for a board does not count.</summary>
+    public bool HoldsABoard => State is FirmwareInstallState.Writing
+        || (!_stop.IsCancellationRequested
+            && State is FirmwareInstallState.WaitingForVolume or FirmwareInstallState.Ready or FirmwareInstallState.WaitingForDevice);
+
+    private void NoteActivity()
+    {
+        lock (Active)
+        {
+            if (HoldsABoard) Active.Add(this);
+            else Active.Remove(this);
+        }
     }
 
     /// <summary>Returns a finished install to detection so another can run. The
@@ -285,6 +307,7 @@ public sealed class FirmwareInstaller
     {
         if (State == next) return;
         State = next;
+        NoteActivity();
         StateChanged?.Invoke();
     }
 }

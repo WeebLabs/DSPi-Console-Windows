@@ -240,6 +240,24 @@ public class NetworkTransportTests : IDisposable
         Assert.Equal(1, last.WValue);
     }
 
+    /// <summary>What a save stores must not depend on a change made after it.</summary>
+    [Fact]
+    public async Task AWriteBeforeASaveIsStillSent()
+    {
+        await using var hub = new FakeLinkHub();
+        using var t = await Connected(hub, Hello(maxInflight: 1));
+        t.ControlOut(0x60, 0, 0x0502, [1]);
+        var first = await hub.ExpectAsync<LinkCmdRequest>();
+        t.ControlOut(0x60, 0, 0x0502, [2]);
+        t.ControlOut((byte)VC.STORE.SAVE_NOW.Number, 0, (ushort)(VC.STORE.SAVE_NOW.Page << 8 | 2), []);
+        t.ControlOut(0x60, 0, 0x0502, [3]);
+        await hub.SendAsync(new LinkCmdResponse(first.Tag, LinkStatus.Ok));
+        var second = await hub.ExpectAsync<LinkCmdRequest>();
+        Assert.Equal(new byte[] { 2 }, second.Payload);
+        await hub.SendAsync(new LinkCmdResponse(second.Tag, LinkStatus.Ok));
+        Assert.Equal(VC.STORE.SAVE_NOW.Id, (await hub.ExpectAsync<LinkCmdRequest>()).CommandId);
+    }
+
     /// <summary>The Mac's 0adb7f1: a UI-thread GET with no session fails at once.</summary>
     [Fact]
     public async Task AUiThreadGetWithNoSessionFailsAtOnce()

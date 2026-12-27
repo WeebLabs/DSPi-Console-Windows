@@ -19,24 +19,23 @@ public static class Bluetooth
 
     public static readonly string InputSourceHoldsMessage =
         WirelessSources.RefusalText(LinkStatus.VcState, WirelessSources.Bluetooth, turningOff: true)!;
-    public const string SourceOffMessage = "Bluetooth input is off. Turn it on in Settings > Connectivity > Bluetooth.";
     public const string EnableCaption =
-        "Lets Bluetooth devices play audio to this DSPi. Turn it on, then choose Bluetooth as the input source.";
+        "Lets phones, tablets and computers play audio through this DSPi over Bluetooth. Turn it on, then choose Bluetooth as the input source.";
     public const string AutoSwitchDetail =
-        "Reachable while another input is selected. A device that starts playing takes the input, and the previous input comes back when it disconnects.";
-    public const string ReachableText = "Reachable while another input is selected";
-    public const string SavingText = "Saving to the device...";
+        "When on, devices can connect while another input is selected. The DSPi switches to Bluetooth when one starts playing, and back to the previous input when it disconnects.";
+    public const string ReachableText = "Devices can connect while another input is selected.";
+    public const string SavingText = Wireless.SavingToDevice;
     public const string MemoryHeldText =
-        "Inactive while the current input source or AirPlay needs its memory. Choosing Bluetooth as the source starts it.";
+        "Bluetooth is paused because the selected input or AirPlay is using the memory it needs. Choose Bluetooth as the input source to start it.";
     public const string Footer =
-        "Devices pair with this DSPi as a Bluetooth speaker. These settings change only over USB.";
-    public const string UsbOnlyCaption = "Connect over USB to change these settings.";
+        "Phones and other devices see this DSPi as a Bluetooth speaker. These settings can only be changed over USB.";
+    public const string UsbOnlyCaption = Wireless.WiredOnlySectionCaption;
     public const string PairingsForgotten =
-        "Pairings forgotten. On each device, forget this DSPi before pairing it again.";
-    public const string ForgetTitle = "Forget all Bluetooth pairings?";
+        "All paired devices were forgotten. Before pairing a device again, forget this DSPi in that device's Bluetooth settings.";
+    public const string ForgetTitle = "Forget all paired Bluetooth devices?";
     public const string ForgetMessage =
         "Every paired device is removed from this DSPi, and a device connected now is disconnected. Before a device can pair again, forget this DSPi in that device's Bluetooth settings.";
-    public const string ForgetAction = "Forget Pairings";
+    public const string ForgetAction = "Forget paired devices";
 
     /// <summary>"No devices paired", "1 device paired", "3 devices paired".</summary>
     public static string PairedText(int bonds) => bonds switch
@@ -47,13 +46,6 @@ public static class Bluetooth
     };
 
     public static bool CanForgetPairings(int bonds, bool locked) => bonds > 0 && !locked;
-
-    /// <summary>Why a document's Bluetooth source cannot be selected here, or
-    /// null when it can (or the source is not Bluetooth).</summary>
-    public static string? SourceSkip(int source, bool selectable, bool supported) =>
-        source != InputSource || selectable ? null
-        : supported ? "Input source Bluetooth (the Bluetooth input is off; turn it on in Settings > Connectivity > Bluetooth)"
-        : "Input source Bluetooth (this device has no Bluetooth input)";
 }
 
 /// <summary>The Bluetooth switches (its RADIO.WL_SOURCES row). Bits this app does
@@ -128,12 +120,12 @@ public sealed record BluetoothLive
         if (IsInputSource)
         {
             string source = row?.Live.HasFlag(WirelessSourceLive.ReturnArmed) == true
-                ? "Switched here automatically" : "Input source";
-            if (!Playing) return ("Waiting", Tint.Yellow, source + ", no audio yet");
-            string rate = RateHz > 0 ? FormattableString.Invariant($", {RateHz / 1000.0:0.0} kHz") : "";
-            return ("Playing", Tint.Green, source + rate);
+                ? "The DSPi switched to Bluetooth automatically." : "Bluetooth is the selected input.";
+            if (!Playing) return ("Waiting for audio", Tint.Yellow, source + " No audio has arrived yet.");
+            string rate = RateHz > 0 ? FormattableString.Invariant($" Sample rate: {RateHz / 1000.0:0.0} kHz.") : "";
+            return ("Playing audio", Tint.Green, source + rate);
         }
         string? detail = row is { AutoSwitch: true } r && r.Live.HasFlag(WirelessSourceLive.Reachable) ? Bluetooth.ReachableText : null;
-        return On && !MemoryHeldElsewhere ? ("Active", Tint.Green, detail) : ("Inactive", Tint.Orange, detail);
+        return On && !MemoryHeldElsewhere ? ("Ready for devices", Tint.Green, detail) : ("Not ready", Tint.Orange, detail);
     }
 }

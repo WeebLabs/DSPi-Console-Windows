@@ -9,8 +9,8 @@ using static DSPiConsole.Core.Tests.Transport.DspDeviceTransportTests;
 namespace DSPiConsole.Core.Tests.Transport;
 
 /// <summary>This PC's Wi-Fi links as routes of the composite: listing, picking,
-/// failover from USB with the view model kept connected, the return to USB,
-/// and one controller at a time. Port of the composite half of the Mac's
+/// the move to USB in place, the automatic connect of a known board, and one
+/// controller at a time. Port of the composite half of the Mac's
 /// WiFiFailoverTests and WiFiControlHolderTests (the Mac runs these through
 /// its LinkHub; here the composite does the hub's part).</summary>
 public class CompositeWifiTests : IDisposable
@@ -33,6 +33,10 @@ public class CompositeWifiTests : IDisposable
     private readonly List<string> _log = new();
     private readonly List<LinkChangeNotice> _notices = new();
     private int _bulkInvalidated;
+    /// <summary>What <see cref="Seen"/> reports counts as answered just now,
+    /// which starts the automatic connect.</summary>
+    private volatile bool _answering;
+    private volatile bool _installing;
     private readonly FakeLinkHub _hub = new();
     private int _hubSessions;
     private const string HubSerial = "FEDCBA9876543210";
@@ -47,7 +51,9 @@ public class CompositeWifiTests : IDisposable
         var token = _board.Token.ToArray();   // this PC's copy, set at adoption
         _wifi = new WifiLinkCoordinator(_records, s => _tokens.Contains(s), Me.ClientId, (serial, host, port, open) =>
             new WifiTransport(serial, host, port, _ => open ? new byte[WifiWire.TokenLength] : token, Me,
-                new UdpControlTuning { TelemetryEnabled = false, BusyRetryDelay = TimeSpan.Zero }, _board.Factory, _clock));
+                new UdpControlTuning { TelemetryEnabled = false, BusyRetryDelay = TimeSpan.Zero }, _board.Factory, _clock),
+            now: () => _answering ? TimeSpan.Zero : TimeSpan.FromHours(1));
+        _local.Expected = new ExpectedReturn(installing: () => _installing);
         var linkTokens = new LinkTokenStore(_linkTokensPath);
         _composite = new CompositeTransport(_local, linkTokens, (id, hub) =>
         {
@@ -56,7 +62,7 @@ public class CompositeWifiTests : IDisposable
                 { BackgroundWait = TimeSpan.FromSeconds(3) };
         })
         {
-            FailoverWindow = TimeSpan.FromMilliseconds(1500),   // roomy: the suite runs in parallel
+            ConnectWindow = TimeSpan.FromMilliseconds(1500),   // roomy: the suite runs in parallel
             WifiRetryInterval = TimeSpan.FromMilliseconds(50),
         };
         _composite.AttachWifi(_wifi);
@@ -144,7 +150,7 @@ public class CompositeWifiTests : IDisposable
         Assert.Equal(DeviceLinkKind.Usb, list[0].Kind);
         var wifi = list[1];
         Assert.Equal((DeviceLinkKind.Wifi, _board.Serial, "Bench DSPi"), (wifi.Kind, wifi.Serial, wifi.DisplayName));
-        Assert.Equal("via Wi-Fi", wifi.RouteLabel);
+        Assert.Equal("Connect over Wi-Fi", wifi.RouteLabel);
         Assert.Null(wifi.InUseBy);
 
         // Plugged in here too: one entry, by USB.
@@ -230,39 +236,29 @@ public class CompositeWifiTests : IDisposable
         Assert.Null(_board.HolderPort);
     }
 
-    // ── Failover ──
+    // ── USB ──
 
+    /// <summary>A board that leaves USB has almost always lost power, so
+    /// nothing is sent to it over Wi-Fi.</summary>
     [Fact]
-    public async Task UsbUnplugContinuesOverWifiWithNoDisconnect()
+    public void UnpluggingIsAnOrdinaryDisconnect()
     {
         OnUsbWithWifi();
-        ulong generation = _composite.Generation;
-        int resyncs = _bulkInvalidated;
-
         Unplug();
-        Assert.True(_composite.IsConnected);   // held while the path is tried
-        // The switch, then the notice and the re-read.
-        await Until(() => _composite.IsWifiActive && Volatile.Read(ref _bulkInvalidated) > resyncs);
-
-        Assert.Equal(new[] { "connected:Usb" }, Events());
-        Assert.True(_device.IsConnected);
-        Assert.True(_device.IsOverWifi);
-        Assert.Equal(_board.Serial, _device.SelectedDeviceInfo!.Serial);
-        Assert.Equal(generation, _composite.Generation);
-        Assert.Equal(LinkChangeNotice.FailedOverToWifi, Assert.Single(_notices));
-        Assert.Equal(resyncs + 1, _bulkInvalidated);   // the view model re-reads the board
+        Assert.Equal(new[] { "connected:Usb", "disconnected" }, Events());
+        Assert.Empty(_board.Log);
+        Assert.Null(_composite.WifiConflict);
+        Assert.Empty(_notices);
         Assert.Equal(DeviceLinkKind.Wifi, Assert.Single(_composite.AvailableDevices).Kind);
-        // Commands now go over Wi-Fi.
-        Assert.Equal(LinkStatus.Ok, _composite.ControlOut(VC.ROUTE.MASTER_VOLUME.Number, 0, VC.ROUTE.MASTER_VOLUME.WIndex(2), new byte[4]));
-        Assert.Single(_board.SetsRun);
     }
 
     [Fact]
-    public async Task UsbReturningTakesBackAndSaysBye()
+    public void ABoardHeldOverWifiMovesToUsbInPlace()
     {
-        OnUsbWithWifi();
-        Unplug();
-        await Until(() => _composite.IsWifiActive && Volatile.Read(ref _bulkInvalidated) == 1);
+        Adopt();
+        Seen();
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
+        ulong generation = _composite.Generation;
         int resyncs = _bulkInvalidated;
 
         _local.List(UsbBoard);
@@ -270,92 +266,249 @@ public class CompositeWifiTests : IDisposable
 
         Assert.False(_composite.IsWifiActive);
         Assert.True(_device.IsLocalUsb);
-        Assert.Equal(new[] { "connected:Usb" }, Events());
-        Assert.Equal(resyncs + 1, _bulkInvalidated);
+        Assert.Equal(new[] { "connected:Wifi" }, Events());
+        Assert.Equal(generation, _composite.Generation);
+        Assert.Equal(resyncs + 1, _bulkInvalidated);   // the view model re-reads the board
         Assert.Single(_board.Requests(WifiPacketType.Bye));
         Assert.Null(_board.HolderPort);
-        Assert.Equal(new[] { LinkChangeNotice.FailedOverToWifi, LinkChangeNotice.BackOnUsb }, _notices);
+        Assert.Equal(LinkChangeNotice.BackOnUsb, Assert.Single(_notices));
         Assert.Equal(DeviceLinkKind.Usb, Assert.Single(_composite.AvailableDevices).Kind);
     }
 
+    /// <summary>Letting a link go never waits for whoever is being told it
+    /// connected: that one may in turn be waiting for the caller's USB board.</summary>
     [Fact]
-    public async Task AFailoverTheDeviceDoesNotAnswerIsAnOrdinaryDisconnect()
+    public async Task LettingALinkGoDoesNotWaitForItsConnectedHandlers()
     {
-        OnUsbWithWifi();
-        _board.Silent = true;
-        Unplug();
-        await Until(() => Events().Contains("disconnected"));
-        Assert.False(_composite.IsWifiActive);
-        Assert.False(_device.IsConnected);
-        Assert.Equal(CompositeTransport.FailoverFailedMessage, _composite.ErrorMessage);
-        Assert.Equal(CompositeTransport.FailoverFailedMessage, _device.ErrorMessage);
-        Assert.Empty(_notices);
+        using var path = new WifiTransport(_board.Serial, Host, WifiTuning.DefaultPort, _ => _board.Token, Me,
+            new UdpControlTuning { TelemetryEnabled = false }, _board.Factory, _clock);
+        var log = new List<string>();
+        using var inHandler = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        path.Connected += (_, _) => { inHandler.Set(); finish.Wait(5000); lock (log) log.Add("connected"); };
+        path.Disconnected += (_, _) => { lock (log) log.Add("disconnected"); };
+        var connect = Task.Run(path.Connect);
+        Assert.True(inHandler.Wait(5000));
+
+        var bye = Task.Run(() => path.Bye());
+        Assert.Same(bye, await Task.WhenAny(bye, Task.Delay(2000)));
+        Assert.False(path.IsConnected);
+        finish.Set();
+        await connect;
+        Assert.Equal(new[] { "connected", "disconnected" }, log);
     }
 
-    /// <summary>USB opened another board while the failover held the view
-    /// model: once the failover gives up, that board is the one connected.</summary>
     [Fact]
-    public async Task AFailedFailoverFallsBackToTheBoardUsbOpenedMeanwhile()
+    public void APickOverWifiOutlastsAnotherUsbBoard()
     {
-        OnUsbWithWifi();
-        _board.Silent = true;
-        Unplug();
+        Adopt();
+        Seen();
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
         _local.List(OtherUsbBoard);
         _local.Connect(OtherUsbBoard);
-        Assert.Equal(new[] { "connected:Usb" }, Events());
-        await Until(() => Events().Length == 3);
-        Assert.Equal(new[] { "connected:Usb", "disconnected", "connected:Usb" }, Events());
-        Assert.Equal(OtherUsbBoard.Serial, _device.SelectedDeviceInfo!.Serial);
+        Assert.True(_device.IsOverWifi);
+        Assert.Equal(new[] { "connected:Wifi" }, Events());
+    }
+
+    [Fact]
+    public void AUsbBoardTakesOverFromAPickThatDidNotConnect()
+    {
+        Adopt();
+        Seen();
+        _board.Token = new byte[] { 9, 9, 9, 9, 9, 9, 9, 9 };
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
+        Assert.False(_device.IsConnected);
+        _local.List(OtherUsbBoard);
+        _local.Connect(OtherUsbBoard);
+        Assert.True(_device.IsLocalUsb);
         Assert.True(_device.IsConnected);
     }
 
+    [Theory]
+    [InlineData("silent")]
+    [InlineData("given up")]
+    [InlineData("taken")]
+    public void ALostWifiBoardGivesWayToTheOneOpenOnUsb(string how)
+    {
+        Adopt();
+        Seen();
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
+        _local.List(OtherUsbBoard);
+        _local.Connect(OtherUsbBoard);
+        Assert.True(_device.IsOverWifi);
+
+        if (how == "taken")
+        {
+            var other = new WifiTransport(_board.Serial, Host, WifiTuning.DefaultPort, _ => _board.Token, Them,
+                new UdpControlTuning { TelemetryEnabled = false }, _board.Factory, _clock);
+            other.Link.TakeControl();
+            other.Connect();
+            other.Bye();   // so that it adds nothing to the log below
+        }
+        else if (how == "silent")
+        {
+            _board.Silent = true;
+            _clock.AdvanceMs(30_000);
+        }
+        else _composite.MarkDisconnected();
+
+        Assert.True(_device.IsLocalUsb);
+        Assert.True(_device.IsConnected);
+        Assert.Equal(new[] { "connected:Wifi", "disconnected", "connected:Usb" }, Events());
+        Assert.Equal(how == "taken", _composite.WifiConflict != null);
+
+        // The lost board is left alone from then on.
+        _board.Silent = false;
+        Thread.Sleep(50);
+        int asked = _board.Log.Count;
+        _clock.AdvanceMs(30_000);
+        Thread.Sleep(50);
+        Assert.Equal(asked, _board.Log.Count);
+        Assert.True(_device.IsLocalUsb);
+    }
+
     [Fact]
-    public void WithNoWifiPathUsbDropsAtOnce()
+    public void ALostWifiBoardKeepsTheChoiceWhileABoardIsAwaited()
+    {
+        Adopt();
+        Seen();
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
+        _local.List(OtherUsbBoard);
+        _local.Connect(OtherUsbBoard);
+        _local.Expected!.Expect(_board.Serial);
+        _local.Expected.Scanned(open: OtherUsbBoard.Serial, dropped: null);
+        _board.Silent = true;
+        _clock.AdvanceMs(30_000);
+        Assert.False(_device.IsConnected);
+        Assert.False(_device.IsLocalUsb);
+    }
+
+    /// <summary>While a restarted board is awaited, a hub's lone device is not
+    /// picked on its own; the end of the wait gives it its chance.</summary>
+    [Fact]
+    public async Task NoHubDeviceIsPickedWhileABoardIsAwaited()
     {
         _local.List(UsbBoard);
         _local.Connect(UsbBoard);
+        _composite.UpdateHubs(new[] { HubWith(LinkAuthMode.None, HubSerial) });
+        _local.Expected!.Expect(_board.Serial);
+        _local.Expected.Scanned(open: null, dropped: _board.Serial);
         Unplug();
-        Assert.Equal(new[] { "connected:Usb", "disconnected" }, Events());
-        Assert.False(_composite.IsFailingOver);
+        _local.Vanish();   // as UsbTransport.ScanDevices does
+        Assert.Equal(0, Volatile.Read(ref _hubSessions));
+
+        _local.Expected.End();
+        await Until(() => _composite.IsRemoteActive);
     }
 
     [Fact]
-    public void ASwitchBetweenUsbBoardsIsNotAFailover()
+    public void PickingADeviceEndsTheWait()
+    {
+        Adopt();
+        Seen();
+        _local.Expected!.Expect("E46058388B1A2E2C");
+        _local.Expected.Scanned(open: null, dropped: null);
+        Assert.NotNull(_local.Expected.Awaited);
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
+        Assert.Null(_local.Expected.Awaited);
+    }
+
+    // ── Automatic connect ──
+
+    [Fact]
+    public async Task ABoardThatAnswersIsConnectedWhenNothingIsAttached()
+    {
+        Adopt();
+        _answering = true;
+        Seen();
+        await Until(() => _device.IsConnected);
+        Assert.True(_device.IsOverWifi);
+        Assert.Equal(new[] { "connected:Wifi" }, Events());
+        Assert.Equal(_board.Serial, _composite.LastAttachedSerial);
+        Assert.Empty(_notices);
+    }
+
+    [Fact]
+    public async Task ABoardThatLeftUsbComesBackWhenItAnswers()
     {
         OnUsbWithWifi();
-        _local.List(UsbBoard, OtherUsbBoard);
-        _composite.SelectDevice(OtherUsbBoard);
-        _local.Drop();   // the old board closes for the switch
-        Assert.False(_composite.IsFailingOver);
-        _local.Connect(OtherUsbBoard);
-        Assert.Equal(new[] { "connected:Usb", "disconnected", "connected:Usb" }, Events());
+        Unplug();
+        _answering = true;
+        Seen();
+        await Until(() => _device.IsConnected);
+        Assert.Equal(new[] { "connected:Usb", "disconnected", "connected:Wifi" }, Events());
+    }
+
+    /// <summary>A USB board, a holder, an install, or another board expected
+    /// back each keep the network quiet.</summary>
+    [Theory]
+    [InlineData("usb")]
+    [InlineData("held")]
+    [InlineData("install")]
+    [InlineData("awaited")]
+    [InlineData("open")]
+    public void NothingIsContactedWhile(string reason)
+    {
+        _answering = true;
+        if (reason == "open") _board.Open = true;
+        else Adopt();
+        if (reason == "usb") _local.List(OtherUsbBoard);
+        _installing = reason == "install";
+        if (reason == "awaited")
+        {
+            _local.Expected!.Expect(OtherUsbBoard.Serial);
+            _local.Expected.Scanned(open: null, dropped: OtherUsbBoard.Serial);
+        }
+        Seen(reason == "held" ? HeldByThem : null, open: reason == "open");
+        Thread.Sleep(100);
         Assert.Empty(_board.Log);
+        Assert.Null(_composite.WifiConflict);
+        Assert.False(_device.IsConnected);
+    }
+
+    [Fact]
+    public async Task ALastAttachedOpenBoardIsConnected()
+    {
+        _composite.LastAttachedSerial = _board.Serial;
+        _board.Open = true;
+        _answering = true;
+        Seen(open: true);
+        await Until(() => _device.IsConnected);
+    }
+
+    [Fact]
+    public async Task AFailedAutomaticConnectIsSilentAndRests()
+    {
+        Adopt();
+        _board.Token = new byte[] { 9, 9, 9, 9, 9, 9, 9, 9 };
+        _answering = true;
+        Seen();
+        await Until(() => _wifi.PathFor(_board.Serial)!.AccessProblem != null);
+        await Task.Delay(50);
+        int sent = _board.Log.Count;
+        Seen();
+        await Task.Delay(100);
+        Assert.Equal(sent, _board.Log.Count);
+        Assert.Null(_composite.ErrorMessage);
+        Assert.Null(_composite.WifiAccessProblem);
+        Assert.Empty(Events());
+    }
+
+    [Fact]
+    public async Task AnyUsbBoardTakesOverFromAnAutomaticConnect()
+    {
+        Adopt();
+        _answering = true;
+        Seen();
+        await Until(() => _device.IsConnected);
+        _local.List(OtherUsbBoard);
+        _local.Connect(OtherUsbBoard);
+        Assert.True(_device.IsLocalUsb);
+        Assert.Equal(new[] { "connected:Wifi", "disconnected", "connected:Usb" }, Events());
+        Assert.Single(_board.Requests(WifiPacketType.Bye));
     }
 
     // ── One controller at a time ──
-
-    [Fact]
-    public void FailoverWhileAnotherControllerHoldsTheDeviceShowsInUseAndDoesNotContactIt()
-    {
-        var other = OtherController();
-        OnUsbWithWifi();
-        Seen(HeldByThem);
-        int sent = _board.Log.Count;
-
-        Unplug();
-
-        Assert.Equal(new[] { "connected:Usb", "disconnected" }, Events());
-        Assert.Equal(sent, _board.Log.Count);
-        var conflict = _composite.WifiConflict!;
-        Assert.Equal(WifiAccessProblemKind.InUse, conflict.Problem.Kind);
-        Assert.Equal("Living Room is in use by Studio Mac.", conflict.Message("Living Room"));
-        Assert.Equal("This DSPi is in use by Studio Mac.", conflict.Message(null));
-        Assert.Equal("Disconnects Studio Mac and controls this DSPi from this PC.", conflict.TakeControlHelp);
-        // Listed, marked, for Take Control.
-        var entry = Assert.Single(_composite.AvailableDevices);
-        Assert.Equal((DeviceLinkKind.Wifi, "Studio Mac"), (entry.Kind, entry.InUseBy));
-        Assert.True(other.IsConnected);
-    }
 
     [Fact]
     public void PickingAHeldDeviceShowsInUseAndKeepsTheCurrentOne()
@@ -436,7 +589,7 @@ public class CompositeWifiTests : IDisposable
         _composite.SelectDevice(_composite.AvailableDevices.Single());
         Assert.False(_device.IsConnected);
         Assert.Equal(WifiAccessProblemKind.TokenRejected, _composite.WifiAccessProblem!.Kind);
-        Assert.Equal("The device rejected this PC's access token. Connect it over USB to set it up again.", _composite.ErrorMessage);
+        Assert.Equal(WifiAccessProblem.TokenRejected.UserMessage, _composite.ErrorMessage);
         Assert.Null(_composite.WifiConflict);
     }
 
@@ -454,7 +607,7 @@ public class CompositeWifiTests : IDisposable
         });
         var routes = _composite.RoutesFor(_board.Serial);
         Assert.Equal(new[] { DeviceLinkKind.Wifi, DeviceLinkKind.Remote }, routes.Select(r => r.Kind));
-        Assert.Equal(new[] { "via Wi-Fi", "via Studio Mac" }, routes.Select(r => r.RouteLabel));
+        Assert.Equal(new[] { "Connect over Wi-Fi", "Connect through Studio Mac" }, routes.Select(r => r.RouteLabel));
         Assert.Equal(DeviceLinkKind.Wifi, Assert.Single(_composite.AvailableDevices).Kind);
 
         // Another controller holds it: the hub route is used silently instead of a takeover.
@@ -470,133 +623,11 @@ public class CompositeWifiTests : IDisposable
     private static LinkHubRecord HubWith(LinkAuthMode auth, params string[] serials) =>
         new(HubId, "Studio Mac", LinkHubKind.Console, auth, serials.Length, serials, new LinkEndpoint("studio.local"));
 
-    /// <summary>USB's own rescan clears its selection while the board is tried
-    /// over Wi-Fi: a hub's lone device must not be picked on its own meanwhile.</summary>
     [Fact]
-    public async Task NoHubDeviceIsAutoSelectedDuringAFailover()
+    public void TakeControlWithNoPathSaysTheDeviceIsUnreachable()
     {
-        OnUsbWithWifi();
-        _composite.UpdateHubs(new[] { HubWith(LinkAuthMode.None, HubSerial) });
-        _local.List();
-        _local.Drop();
-        _local.Vanish();   // as UsbTransport.ScanDevices does
-        await Until(() => _composite.IsWifiActive && Volatile.Read(ref _bulkInvalidated) > 0);
-        Assert.Equal(0, Volatile.Read(ref _hubSessions));
-        Assert.False(_composite.IsRemoteActive);
-        Assert.Equal(new[] { "connected:Usb" }, Events());
-        Assert.True(_device.IsOverWifi);
-    }
-
-    /// <summary>A failover that fails ends in a plain disconnect with nothing
-    /// half-attached: the auto-select runs again, and (as on the Mac) stays
-    /// off while the board is listed over Wi-Fi and being tried again.</summary>
-    [Fact]
-    public async Task AFailedFailoverSettlesWithNoHubDeviceAttached()
-    {
-        OnUsbWithWifi();
-        _board.Silent = true;
-        _composite.UpdateHubs(new[] { HubWith(LinkAuthMode.None, HubSerial) });
-        _local.List();
-        _local.Drop();
-        _local.Vanish();
-        await Until(() => Events().Contains("disconnected"));
-        Assert.False(_composite.IsFailingOver);
-        Assert.False(_composite.IsRemoteActive);
-        Assert.False(_composite.IsWifiActive);
-        Assert.Equal(0, Volatile.Read(ref _hubSessions));
-        Assert.Equal(new[] { "connected:Usb", "disconnected" }, Events());
-        Assert.Equal(CompositeTransport.FailoverFailedMessage, _device.ErrorMessage);
-        Assert.Contains(_composite.AvailableDevices, d => d.Kind == DeviceLinkKind.Wifi && d.Serial == _board.Serial);
-    }
-
-    /// <summary>Picking the board USB opened on its own during a failover: the
-    /// view model sees the old board's disconnect, then the new board.</summary>
-    [Fact]
-    public void PickingAnotherUsbBoardDuringAFailoverDisconnectsThenConnects()
-    {
-        OnUsbWithWifi();
-        _board.Silent = true;
-        Unplug();
-        Assert.True(_composite.IsFailingOver);
-        _local.List(OtherUsbBoard);
-        _local.Connect(OtherUsbBoard);
-        Assert.Equal(new[] { "connected:Usb" }, Events());   // held back by the failover
-
-        _composite.SelectDevice(OtherUsbBoard);
-
-        Assert.False(_composite.IsFailingOver);
-        Assert.Equal(new[] { "connected:Usb", "disconnected", "connected:Usb" }, Events());
-        Assert.Equal(OtherUsbBoard.Serial, _device.SelectedDeviceInfo!.Serial);
-        Assert.True(_device.IsConnected);
-    }
-
-    /// <summary>Picking a held Wi-Fi device during a failover: the dropped
-    /// board's disconnect is seen, and the held device is not contacted.</summary>
-    [Fact]
-    public void PickingAHeldDeviceDuringAFailoverEndsInADisconnect()
-    {
-        const string Second = "1111222233334444";
-        OnUsbWithWifi();
-        _board.Silent = true;
-        Unplug();
-        _tokens.Add(Second);
-        _records.Save(new WifiDeviceRecord { Serial = Second, LastHost = "192.0.2.11", Port = WifiTuning.DefaultPort, AdoptedAt = DateTimeOffset.UtcNow });
-        _wifi.Update(new[]
-        {
-            new WifiDiscoveredDevice("sn:" + Second, Second, null, "192.0.2.11", WifiTuning.DefaultPort, "Kitchen",
-                1, null, null, null, true, null, new HashSet<WifiAdvertSource> { WifiAdvertSource.Discover }, TimeSpan.Zero,
-                new WifiControlAdvert(false, HeldByThem)),
-        });
-
-        _composite.SelectDevice(_composite.AvailableDevices.Single(d => d.Serial == Second));
-
-        Assert.False(_composite.IsFailingOver);
-        Assert.Equal(new[] { "connected:Usb", "disconnected" }, Events());
-        Assert.False(_device.IsConnected);
-        Assert.Equal(Second, _composite.WifiConflict!.Serial);
-    }
-
-    /// <summary>Take Control with no path for the device: disconnect seen, an
-    /// error shown, nothing left "connected".</summary>
-    [Fact]
-    public void TakeControlWithThePathGoneDuringAFailoverDisconnects()
-    {
-        OnUsbWithWifi();
-        _board.Silent = true;
-        Unplug();
         _composite.TakeWifiControl("9999888877776666");
-        Assert.Equal(new[] { "connected:Usb", "disconnected" }, Events());
         Assert.Equal(CompositeTransport.WifiUnreachableMessage, _composite.ErrorMessage);
-    }
-
-    /// <summary>After a failover the device did not answer, the board is tried
-    /// again (the Mac's startWiFiRetry), on whichever path the coordinator
-    /// has for it, here one at a new address.</summary>
-    [Fact]
-    public async Task AFailedFailoverKeepsTryingAndConnectsOnTheReplacementPath()
-    {
-        OnUsbWithWifi();
-        _board.Silent = true;
-        Unplug();
-        await Until(() => Events().Contains("disconnected"));
-        Assert.Equal(_board.Serial, _composite.WifiRetrySerial);
-        var first = _wifi.PathFor(_board.Serial);
-
-        // Back on the network at a new address.
-        _wifi.Update(new[]
-        {
-            new WifiDiscoveredDevice("sn:" + _board.Serial, _board.Serial, null, "192.0.2.20", WifiTuning.DefaultPort, "Bench DSPi",
-                1, null, null, null, true, null, new HashSet<WifiAdvertSource> { WifiAdvertSource.Discover }, TimeSpan.Zero,
-                new WifiControlAdvert(false, null)),
-        });
-        Assert.NotSame(first, _wifi.PathFor(_board.Serial));
-        _board.Silent = false;
-
-        await Until(() => _device.IsConnected);
-        Assert.True(_device.IsOverWifi);
-        Assert.Equal("192.0.2.20", _composite.WifiHost);
-        Assert.Equal(new[] { "connected:Usb", "disconnected", "connected:Wifi" }, Events());
-        Assert.Null(_composite.WifiRetrySerial);
     }
 
     /// <summary>The path in use dropped by the coordinator (it went quiet and
@@ -622,6 +653,21 @@ public class CompositeWifiTests : IDisposable
         });
 
         await Until(() => _composite.WifiHost == "192.0.2.20" && _device.IsConnected);
+        Assert.True(_device.IsOverWifi);
+    }
+
+    /// <summary>The device takes only the new token, so the link on the old one
+    /// is replaced at once.</summary>
+    [Fact]
+    public async Task ANewTokenReplacesTheLinkInUse()
+    {
+        Adopt();
+        Seen();
+        _composite.SelectDevice(_composite.AvailableDevices.Single());
+        var first = _wifi.PathFor(_board.Serial)!;
+        _wifi.TokenChanged(_board.Serial);
+        Assert.NotSame(first, _wifi.PathFor(_board.Serial));
+        await Until(() => _device.IsConnected && _wifi.PathFor(_board.Serial)!.IsConnected);
         Assert.True(_device.IsOverWifi);
     }
 
