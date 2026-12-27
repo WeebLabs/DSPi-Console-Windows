@@ -27,8 +27,6 @@ public static class Bluetooth
     public const string SavingText = Wireless.SavingToDevice;
     public const string MemoryHeldText =
         "Bluetooth is paused because the selected input or AirPlay is using the memory it needs. Choose Bluetooth as the input source to start it.";
-    public const string Footer =
-        "Phones and other devices see this DSPi as a Bluetooth speaker. These settings can only be changed over USB.";
     public const string UsbOnlyCaption = Wireless.WiredOnlySectionCaption;
     public const string PairingsForgotten =
         "All paired devices were forgotten. Before pairing a device again, forget this DSPi in that device's Bluetooth settings.";

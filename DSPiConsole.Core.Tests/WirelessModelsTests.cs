@@ -163,6 +163,10 @@ public class WirelessModelsTests
         Assert.Equal(WirelessArea.Control,
             Wireless.FailureLine(WirelessFailure.Of(WirelessErrorKind.TokenUnknownHere), WirelessArea.Reset, null).Area);
         // Anything else goes where the action was.
+        // Bluetooth control is on another page, so its failures stay there.
+        Assert.Equal(WirelessArea.BluetoothControl,
+            Wireless.FailureLine(WirelessFailure.Of(WirelessErrorKind.TokenUnknownHere), WirelessArea.BluetoothControl, null).Area);
+
         Assert.Equal(WirelessArea.Reset,
             Wireless.FailureLine(WirelessFailure.Of(WirelessErrorKind.StillSaving), WirelessArea.Reset, null).Area);
         var refused = new WirelessFailure(WirelessErrorKind.DeviceRefused, Status: LinkStatus.VcState, Refusal: "not allowed in the current state");
@@ -190,7 +194,7 @@ public class WirelessModelsTests
                 Wireless.OverWifiBanner, Wireless.ControlDetail, Wireless.RegenerateMessage, Wireless.OpenModeText(true, true).AlertMessage,
                 Wireless.ResetAlertMessage(false), Wireless.ResetAlertMessage(true), Wireless.OverBluetoothBanner,
                 Wireless.BluetoothControlDetail, Wireless.PcBluetoothOff, Wireless.PcBluetoothDenied, Wireless.PcBluetoothNone, Wireless.TokenSetElsewhere, Wireless.TokenKeptText, Wireless.ResetDetail,
-                Wireless.Footer, Wireless.RadioAbsentText,
+                Wireless.Footer, Wireless.RadioAbsentText, Wireless.AccessCoversBluetooth, Wireless.BluetoothKeyNote,
             }).ToList();
         foreach (var s in all)
         {

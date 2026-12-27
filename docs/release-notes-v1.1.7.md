@@ -16,9 +16,10 @@ This is the first full release of version 1.1.7, collecting the entire version 1
 - **Auxiliary outputs:** An auxiliary output may return after a power cycle to the state in which it was left.
 - **Controls for several channels:** One control may act on any set of channels, which replaces channel groups.
 - **AirPlay and network audio inputs:** On a Pico W or Pico 2 W, the board may receive audio over Wi-Fi by AirPlay or VBAN, in addition to Bluetooth.
-- **Control over Bluetooth:** A board with a radio may be controlled over Bluetooth Low Energy. This connection has been tested only against a simulated board and should be regarded as experimental.
+- **Control over Bluetooth:** A board with a radio may be controlled over Bluetooth Low Energy. It is switched on under Settings > Connectivity > Bluetooth. This connection has been tested only against a simulated board and should be regarded as experimental.
 - **Erase Device:** The presets, the device settings or the wireless settings of a board may be erased separately.
 - **Clearer wording:** Labels, help texts and messages throughout the application have been shortened and rewritten in plain language, so that each one states what it sets.
+- **Bluetooth audio input:** The switches of the Bluetooth page take effect immediately. They no longer have to be applied.
 - **New controls start on free pins:** A control that is added under Control Surfaces is given pins that are not in use, and its step size is shown.
 
 ## What's new in v1.1.7

@@ -5,6 +5,7 @@ using DSPiConsole.Core.Models;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
@@ -15,7 +16,8 @@ namespace DSPiConsole.Settings.Pages;
 /// Settings › Connectivity › Bluetooth: the Bluetooth input on radio builds (firmware 1.1.7).
 /// Port of the macOS Console's BluetoothInputSection, which the Mac shows on its
 /// Inputs page after ADAT; on Windows each input has its own page, so it sits
-/// beside ADAT. Edits are staged and stored with Apply, over USB only.
+/// beside ADAT. Changes are written at once, over USB only. Control over
+/// Bluetooth is below it (<see cref="BluetoothControlSection"/>).
 /// Refreshes in place.
 /// </summary>
 public sealed class HardwareBluetoothPage : ISettingsPage
@@ -26,7 +28,7 @@ public sealed class HardwareBluetoothPage : ISettingsPage
     public string IconGlyph => ""; // Bluetooth
     public int Order => 20;
     public bool CanUndo => false;
-    public bool IsAvailable(MainViewModel vm) => vm.BluetoothInputSupported;
+    public bool IsAvailable(MainViewModel vm) => vm.BluetoothInputSupported || vm.BluetoothControlSupported;
     public UIElement BuildContent(MainViewModel vm) => new BluetoothPanel(vm);
 }
 
@@ -50,10 +52,10 @@ internal sealed class BluetoothPanel : UserControl
     private readonly SettingsCard _discoverableCard, _connectableCard, _autoSwitchCard, _pairedCard;
     private readonly Button _forget = new() { Content = "Forget paired devices..." };
     private readonly ProgressRing _forgetRing = new() { Width = 16, Height = 16, IsActive = true };
-    private readonly TextBlock _errorLine, _forgottenLine, _applyText;
-    private readonly ProgressRing _applyRing = new() { Width = 16, Height = 16, IsActive = true };
-    private readonly Button _revert = new() { Content = "Discard changes" };
-    private readonly Button _apply = new() { Content = "Apply changes", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+    private readonly TextBlock _errorLine, _forgottenLine;
+    private readonly ProgressRing _saving = new() { Width = 14, Height = 14 };
+    private readonly StackPanel _input = new() { Spacing = 4 };
+    private readonly BluetoothControlSection _control;
     private bool _syncing;
 
     public BluetoothPanel(MainViewModel vm)
@@ -87,7 +89,7 @@ internal sealed class BluetoothPanel : UserControl
 
         _discoverableCard = new SettingsCard
         {
-            Header = "Let new devices find this DSPi", Description = "Nearby phones and other devices can see this DSPi and pair with it.",
+            Header = "Let new devices find this DSPi", Description = "Nearby phones and other devices see this DSPi as a Bluetooth speaker and can pair with it.",
             HeaderIcon = new FontIcon { Glyph = "" }, Content = _discoverable,
         };
         _connectableCard = new SettingsCard
@@ -116,42 +118,33 @@ internal sealed class BluetoothPanel : UserControl
             Margin = new Thickness(2, 4, 2, 0),
         };
 
-        _applyText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
-        var applyRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 8, 0, 0) };
-        applyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        applyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        applyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        applyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        applyRow.Children.Add(_applyText);
-        Grid.SetColumn(_applyRing, 1); applyRow.Children.Add(_applyRing);
-        Grid.SetColumn(_revert, 2); applyRow.Children.Add(_revert);
-        Grid.SetColumn(_apply, 3); applyRow.Children.Add(_apply);
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(1, 0, 0, 4) };
+        title.Children.Add(new TextBlock { Text = "Audio input over Bluetooth", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        AutomationProperties.SetName(_saving, Bluetooth.SavingText);
+        title.Children.Add(_saving);
 
-        var root = new StackPanel { Spacing = 4 };
-        root.Children.Add(new TextBlock
-        {
-            Text = "Audio input over Bluetooth", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
-            Margin = new Thickness(1, 0, 0, 4),
-        });
+        _input.Children.Add(title);
+        _input.Children.Add(_sinkCard);
+        _input.Children.Add(_statusCard);
+        _input.Children.Add(_discoverableCard);
+        _input.Children.Add(_connectableCard);
+        _input.Children.Add(_autoSwitchCard);
+        _input.Children.Add(_pairedCard);
+        _input.Children.Add(_errorLine);
+        _input.Children.Add(_forgottenLine);
+        _control = new BluetoothControlSection(vm);
+
+        var root = new StackPanel { Spacing = 16 };
         root.Children.Add(_usbOnly);
-        root.Children.Add(_sinkCard);
-        root.Children.Add(_statusCard);
-        root.Children.Add(_discoverableCard);
-        root.Children.Add(_connectableCard);
-        root.Children.Add(_autoSwitchCard);
-        root.Children.Add(_pairedCard);
-        root.Children.Add(_errorLine);
-        root.Children.Add(_forgottenLine);
-        root.Children.Add(applyRow);
-        root.Children.Add(Caption(Bluetooth.Footer, top: 8));
+        root.Children.Add(_input);
+        root.Children.Add(_control);
+        root.Children.Add(Caption(Wireless.Footer));
         Content = root;
 
-        _sink.Toggled += (_, _) => Edit(c => c with { Sink = _sink.IsOn });
-        _discoverable.Toggled += (_, _) => Edit(c => c with { Discoverable = _discoverable.IsOn });
-        _connectable.Toggled += (_, _) => Edit(c => c with { Connectable = _connectable.IsOn });
-        _autoSwitch.Toggled += (_, _) => Edit(c => c with { AutoSwitch = _autoSwitch.IsOn });
-        _revert.Click += (_, _) => _vm.RevertBluetooth();
-        _apply.Click += async (_, _) => await _vm.ApplyBluetoothAsync();
+        _sink.Toggled += (_, _) => Write(c => c with { Sink = _sink.IsOn });
+        _discoverable.Toggled += (_, _) => Write(c => c with { Discoverable = _discoverable.IsOn });
+        _connectable.Toggled += (_, _) => Write(c => c with { Connectable = _connectable.IsOn });
+        _autoSwitch.Toggled += (_, _) => Write(c => c with { AutoSwitch = _autoSwitch.IsOn });
         _forget.Click += async (_, _) => await ConfirmForgetAsync();
 
         Loaded += (_, _) =>
@@ -177,10 +170,9 @@ internal sealed class BluetoothPanel : UserControl
         }
     }
 
-    private void Edit(System.Func<BluetoothConfig, BluetoothConfig> change)
+    private void Write(System.Func<BluetoothConfig, BluetoothConfig> change)
     {
-        if (_syncing) return;
-        _vm.EditBluetooth(change(_vm.BluetoothDraft));
+        if (!_syncing) _ = _vm.WriteBluetoothAsync(change(_vm.BluetoothShown));
     }
 
     private async Task ConfirmForgetAsync()
@@ -203,17 +195,18 @@ internal sealed class BluetoothPanel : UserControl
     {
         _syncing = true;
         var stored = _vm.BluetoothStored;
-        var draft = _vm.BluetoothDraft;
+        var shown = _vm.BluetoothShown;
         var row = _vm.BluetoothRow;
         var live = _vm.BluetoothLive;
         bool locked = _vm.BluetoothLocked;
         bool held = _vm.BluetoothSinkHeld;
-        bool dirty = _vm.BluetoothDirty;
 
         _usbOnly.Visibility = Show(_vm.IsDeviceConnected && !_vm.BluetoothWritable);
+        _control.Visibility = Show(_vm.BluetoothControlSupported);
+        _input.Visibility = Show(_vm.BluetoothInputSupported || !_vm.BluetoothControlSupported);
 
-        _sink.IsOn = draft.Sink;
-        _sinkCard.IsEnabled = !locked && stored != null && !(held && draft.Sink);
+        _sink.IsOn = shown.Sink;
+        _sinkCard.IsEnabled = !locked && stored != null && !(held && shown.Sink);
         _heldWarning.Visibility = Show(held);
         ToolTipService.SetToolTip(_sinkCard, held ? Bluetooth.InputSourceHoldsMessage : null);
 
@@ -232,33 +225,26 @@ internal sealed class BluetoothPanel : UserControl
         else _statusDetail.Text = "";
         _statusDetail.Visibility = Show(_statusDetail.Text.Length > 0);
 
-        _discoverable.IsOn = draft.Discoverable;
-        _connectable.IsOn = draft.Connectable;
-        _autoSwitch.IsOn = draft.AutoSwitch;
+        _discoverable.IsOn = shown.Discoverable;
+        _connectable.IsOn = shown.Connectable;
+        _autoSwitch.IsOn = shown.AutoSwitch;
         _discoverableCard.Visibility = _connectableCard.Visibility =
-            Show(draft.Sink && row?.Caps.HasFlag(WirelessSourceCaps.ScanModes) == true);
-        _autoSwitchCard.Visibility = Show(draft.Sink && _vm.BluetoothAutoSwitchSupported);
+            Show(shown.Sink && row?.Caps.HasFlag(WirelessSourceCaps.ScanModes) == true);
+        _autoSwitchCard.Visibility = Show(shown.Sink && _vm.BluetoothAutoSwitchSupported);
         _discoverableCard.IsEnabled = _connectableCard.IsEnabled = _autoSwitchCard.IsEnabled = !locked;
 
         // Pairings outlive the sink switch, so the row stays while any are stored.
-        _pairedCard.Visibility = Show(draft.Sink || live.Bonds > 0);
+        _pairedCard.Visibility = Show(shown.Sink || live.Bonds > 0);
         _pairedCard.Description = Bluetooth.PairedText(live.Bonds) + (live.DeviceConnected ? ", one is connected now" : "");
         _forget.IsEnabled = Bluetooth.CanForgetPairings(live.Bonds, locked || stored == null);
         _forgetRing.Visibility = Show(_vm.BluetoothForgetting);
 
         _errorLine.Text = _vm.BluetoothError ?? "";
-        // A refused draft stays unapplied, and the line beside Apply says that instead.
-        _errorLine.Visibility = Show(_vm.BluetoothError != null && (dirty || _vm.BluetoothApplyStatus == null));
+        _errorLine.Visibility = Show(_vm.BluetoothError != null);
         _forgottenLine.Visibility = Show(_vm.BluetoothPairingsForgotten);
 
-        if (dirty) { _applyText.Text = "Your changes have not been applied yet"; _applyText.Foreground = _secondary; }
-        else if (_vm.BluetoothApplyStatus is { IsError: true } failed) { _applyText.Text = failed.Message; _applyText.Foreground = Red; }
-        else if (row is { WriteQueued: true }) { _applyText.Text = Bluetooth.SavingText; _applyText.Foreground = _secondary; }
-        else if (_vm.BluetoothApplyStatus is { } done) { _applyText.Text = done.Message; _applyText.Foreground = Green; }
-        else _applyText.Text = "";
-        _applyRing.Visibility = Show(_vm.BluetoothBusy);
-        _revert.IsEnabled = dirty && !_vm.BluetoothBusy;
-        _apply.IsEnabled = dirty && !locked && !(held && !draft.Sink);
+        _saving.IsActive = _vm.BluetoothSaving;
+        _saving.Visibility = Show(_vm.BluetoothSaving);
         _syncing = false;
     }
 

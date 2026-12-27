@@ -29,7 +29,7 @@ public partial class MainViewModel
     {
         None, Reading, Joining, ForgettingNetwork, ChangingJoinSwitch,
         EnablingControl, DisablingControl, ChangingOpenMode, Resetting,
-        EnablingBluetooth, DisablingBluetooth,
+        EnablingBluetooth, DisablingBluetooth, ReplacingKey,
     }
 
     private readonly WifiTokenStore _wifiTokens = WifiTokenStore.Shared;
@@ -75,14 +75,18 @@ public partial class MainViewModel
     /// which Windows does not announce.</summary>
     public void RefreshPcBluetooth() => Composite?.BluetoothLinks?.Refresh();
 
+    /// <summary>The firmware has control over Bluetooth. Reaching the device over
+    /// Bluetooth proves it, without a read.</summary>
+    public bool BluetoothControlSupported => WirelessSnapshot?.BluetoothControlSupported == true || IsOverBluetooth;
+
     /// <summary>The banner over a read-only page, or null when writable.</summary>
     public string? WirelessReadOnlyReason =>
         !IsDeviceConnected || WirelessWritable ? null
         : IsOverBluetooth ? Wireless.OverBluetoothBanner
         : WirelessReachedOverWifi ? Wireless.OverWifiBanner
-        : Wireless.NotOverUsbBanner(WirelessSnapshot?.BluetoothControlSupported == true);
+        : Wireless.NotOverUsbBanner(BluetoothControlSupported);
 
-    public bool WirelessLocked => !WirelessWritable || WirelessBusy || BluetoothBusy || BluetoothForgetting;
+    public bool WirelessLocked => !WirelessWritable || WirelessBusy || BluetoothForgetting || _sourceWritesSending > 0;
 
     /// <summary>Read the radio's state. Blocks: call off the UI thread. Skipped
     /// (apart from the gate) while an action runs; it reads at its end.</summary>
@@ -184,15 +188,16 @@ public partial class MainViewModel
     public Task RegenerateWifiTokenAsync()
     {
         var name = DeviceName;
-        return RunWireless(WirelessActivity.EnablingControl, WirelessArea.Control, Wireless.SavedToDevice,
+        return RunWireless(WirelessActivity.ReplacingKey, WirelessArea.Control, Wireless.SavedToDevice,
             () => _device.RegenerateWifiToken(_wifiTokens, _wifiRecords, name));
     }
 
-    /// <summary>The user declined to replace another computer's token.</summary>
-    public void DeclineWifiTokenReplace()
+    /// <summary>The user declined to replace another computer's token,
+    /// asked in <paramref name="area"/>.</summary>
+    public void DeclineWifiTokenReplace(WirelessArea area)
     {
         WirelessFailure = WirelessFailure.Of(WirelessErrorKind.TokenUnknownHere);
-        WirelessFailureArea = WirelessArea.Control;
+        WirelessFailureArea = area;
         WirelessDone = null;
         OnPropertyChanged(WirelessProperty);
     }
@@ -215,13 +220,13 @@ public partial class MainViewModel
     public Task EnableBluetoothControlAsync(bool allowReplace = false)
     {
         var name = DeviceName;
-        return RunWireless(WirelessActivity.EnablingBluetooth, WirelessArea.Control, Wireless.SavedToDevice,
+        return RunWireless(WirelessActivity.EnablingBluetooth, WirelessArea.BluetoothControl, Wireless.SavedToDevice,
             () => _device.EnableBluetoothControl(_wifiTokens, _wifiRecords, allowReplace, name));
     }
 
     /// <summary>Bluetooth control off. The record read after it ends this PC's path.</summary>
     public Task DisableBluetoothControlAsync() =>
-        RunWireless(WirelessActivity.DisablingBluetooth, WirelessArea.Control, null,
+        RunWireless(WirelessActivity.DisablingBluetooth, WirelessArea.BluetoothControl, null,
             () => _device.DisableBluetoothControl(_wifiTokens.HasToken));
 
     /// <summary>Open mode on (ask first) or off.</summary>
@@ -234,24 +239,21 @@ public partial class MainViewModel
     /// and pairings go too, so its state is read again.</summary>
     public async Task ResetWirelessSettingsAsync()
     {
-        bool accepted = await RunWireless(WirelessActivity.Resetting, WirelessArea.Reset, Wireless.ResetDone,
+        await RunWireless(WirelessActivity.Resetting, WirelessArea.Reset, Wireless.ResetDone,
             () => _device.ResetWirelessSettings(_wifiTokens, _wifiRecords, _bleRecords));
-        // Only a reset the device took replaces unapplied Bluetooth edits: one that
-        // never ran (busy, not on USB, refused, timed out) leaves them alone.
-        await Task.Run(() => FetchBluetooth(discardEdits: accepted));
+        await Task.Run(FetchBluetooth);
     }
 
-    /// <summary>Runs one Wireless action. True when the device took it: it
-    /// finished, or only the wait for its flash write ran out.</summary>
-    private async Task<bool> RunWireless(WirelessActivity action, WirelessArea area, string? done, Func<RadioSnapshot> body)
+    /// <summary>Runs one Wireless action.</summary>
+    private async Task RunWireless(WirelessActivity action, WirelessArea area, string? done, Func<RadioSnapshot> body)
     {
-        if (WirelessBusy) return false;
+        if (WirelessBusy) return;
         if (!WirelessWritable)
         {
             WirelessFailure = WirelessFailure.Of(WirelessErrorKind.NotOverUsb);
             WirelessFailureArea = area;
             OnPropertyChanged(WirelessProperty);
-            return false;
+            return;
         }
         var serial = _device.SelectedDeviceInfo?.Serial;
         WirelessAction = action;
@@ -276,8 +278,7 @@ public partial class MainViewModel
 
         WirelessAction = WirelessActivity.None;
         WirelessJoinStage = null;
-        bool accepted = snap != null || failure?.Kind == WirelessErrorKind.StillSaving;
-        if (_device.SelectedDeviceInfo?.Serial != serial) { OnPropertyChanged(WirelessProperty); return accepted; }
+        if (_device.SelectedDeviceInfo?.Serial != serial) { OnPropertyChanged(WirelessProperty); return; }
         WirelessFailure = failure;
         if (failure?.Kind == WirelessErrorKind.RadioAbsent) WirelessRadioAbsent = true;
         if (snap != null)
@@ -289,7 +290,6 @@ public partial class MainViewModel
         OnPropertyChanged(WirelessProperty);
         // A failure leaves the device somewhere in between: show where.
         if (snap == null) _ = Task.Run(FetchWireless);
-        return accepted;
     }
 
     private void ClearWireless()

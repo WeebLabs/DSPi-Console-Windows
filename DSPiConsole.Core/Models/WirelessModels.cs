@@ -39,7 +39,8 @@ public enum WifiJoinStage { SendingNetwork, Saving, Connecting, WaitingForAddres
 public enum WirelessTint { Secondary, Green, Orange, Red }
 
 /// <summary>The page section a failure shows under.</summary>
-public enum WirelessArea { Network, Control, Reset }
+/// <summary>BluetoothControl is on the Bluetooth page, the rest on the Wi-Fi page.</summary>
+public enum WirelessArea { Network, Control, Reset, BluetoothControl }
 
 public static class WifiJoinReasonText
 {
@@ -298,8 +299,12 @@ public static class Wireless
     // ── Page copy ──
     public const string PageTitle = "Wi-Fi";
     public const string NetworkSection = "Wi-Fi network";
-    /// <summary>The control section, wider where the firmware has Bluetooth control too.</summary>
-    public static string ControlSection(bool bluetooth) => bluetooth ? "Control over Wi-Fi and Bluetooth" : "Control over Wi-Fi";
+    public const string ControlSection = "Control over Wi-Fi";
+    public const string BluetoothControlSection = "Control over Bluetooth";
+    /// <summary>The access key and open mode, which serve both control links.</summary>
+    public const string AccessSection = "Who can control this device wirelessly";
+    public const string AccessCoversBluetooth = "These settings apply to control over both Wi-Fi and Bluetooth.";
+    public const string BluetoothKeyNote = "The access key for wireless control is on the Wi-Fi page.";
     public const string OverWifiBanner =
         "Connect the device over USB to change these settings. A change made over Wi-Fi could cut off this PC's own connection.";
     public const string OverBluetoothBanner =
@@ -502,7 +507,7 @@ public static class Wireless
             WirelessErrorKind.InvalidSsid or WirelessErrorKind.InvalidPassphrase =>
                 (failure.UserMessage, null, WirelessArea.Network),
             WirelessErrorKind.TokenUnknownHere or WirelessErrorKind.TokenStoreUnavailable or WirelessErrorKind.InvalidPort =>
-                (failure.UserMessage, null, WirelessArea.Control),
+                (failure.UserMessage, null, lastAction == WirelessArea.BluetoothControl ? lastAction : WirelessArea.Control),
             _ => (failure.UserMessage, null, lastAction),
         };
     }

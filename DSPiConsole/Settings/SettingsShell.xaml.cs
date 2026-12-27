@@ -62,11 +62,11 @@ public sealed partial class SettingsShell : UserControl
             _vm.PropertyChanged += OnVmPropertyChanged;
 
             Loaded += OnShellLoaded;
-            PinNavigationRequested += OnPinNavigationRequested;
+            NavigationRequested += OnNavigationRequested;
             Unloaded += (_, _) =>
             {
                 _vm.PropertyChanged -= OnVmPropertyChanged;
-                PinNavigationRequested -= OnPinNavigationRequested;
+                NavigationRequested -= OnNavigationRequested;
             };
 
             // The Control Interfaces page gates on a device probe (0xF9) that
@@ -188,7 +188,8 @@ public sealed partial class SettingsShell : UserControl
                  || e.PropertyName == nameof(MainViewModel.ControlSurfacesSupported)
                  || e.PropertyName == nameof(MainViewModel.BluetoothInputSupported)
                  || e.PropertyName == nameof(MainViewModel.WifiInputsSupported)
-                 || e.PropertyName == nameof(MainViewModel.WirelessSupported))
+                 || e.PropertyName == nameof(MainViewModel.WirelessSupported)
+                 || e.PropertyName == MainViewModel.WirelessProperty)   // control over Bluetooth brings its page
         {
             DispatcherQueue.TryEnqueue(RebuildNavMenu);
         }
@@ -249,24 +250,27 @@ public sealed partial class SettingsShell : UserControl
 
     /// <summary>Raised when something asks to be shown where a GPIO is set —
     /// the Overview's map, which is read-only and so has nowhere to send a click
-    /// except the page that owns the pin. Static because the settings window is
-    /// single-instance, the same reason <see cref="HardwarePins"/> broadcasts its
+    /// except the page that owns the pin — or for a page alone. Static
+    /// because the settings window is single-instance, the same reason <see cref="HardwarePins"/> broadcasts its
     /// pin changes that way.</summary>
-    internal static event Action<string, byte>? PinNavigationRequested;
+    internal static event Action<string, byte?>? NavigationRequested;
 
     /// <summary>Ask the open settings window to show where <paramref name="pin"/>
     /// is set. Does nothing if no shell is listening.</summary>
     internal static void RequestPin(string pageId, byte pin) =>
-        PinNavigationRequested?.Invoke(pageId, pin);
+        NavigationRequested?.Invoke(pageId, pin);
 
-    private void OnPinNavigationRequested(string pageId, byte pin) =>
+    /// <summary>Ask the open settings window for another page.</summary>
+    internal static void RequestPage(string pageId) => NavigationRequested?.Invoke(pageId, null);
+
+    private void OnNavigationRequested(string pageId, byte? pin) =>
         DispatcherQueue.TryEnqueue(() =>
         {
             if (FindMenuItem(pageId) is not { } item) return;
             // Selecting the item builds (or reuses) the page through the same
             // path a click down the sidebar takes.
             Nav.SelectedItem = item;
-            HighlightWhenReady(pin, attempts: 8);
+            if (pin is { } gpio) HighlightWhenReady(gpio, attempts: 8);
         });
 
     /// <summary>Flash the control that sets the pin, once the page has one to

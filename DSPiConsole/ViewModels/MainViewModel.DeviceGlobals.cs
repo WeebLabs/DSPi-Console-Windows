@@ -305,7 +305,7 @@ public partial class MainViewModel
     {
         FetchOutputLatency(probe: true);
         FetchInputSourceMasks();
-        FetchBluetooth();   // unapplied edits survive; another device drops them
+        FetchBluetooth();
         FetchWireless();
         FetchInputSourceNames();
         FetchDeviceName();

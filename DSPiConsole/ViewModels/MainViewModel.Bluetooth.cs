@@ -14,8 +14,8 @@ namespace DSPiConsole.ViewModels;
 /// Bluetooth row of RADIO.WL_SOURCES), the live state (RADIO.BT_AUDIO_STATUS),
 /// Bluetooth as input source 7 and forgetting the pairings. Gated on
 /// RADIO.PRESENCE: every 1.1.7 board has the RADIO page, a plain Pico included.
-/// Writes are USB only (the firmware refuses them off USB), and unapplied edits
-/// survive a refresh.
+/// Each change is written at once, over USB only (the firmware refuses it off
+/// USB), and shows until a read has seen it.
 /// </summary>
 public partial class MainViewModel
 {
@@ -27,8 +27,6 @@ public partial class MainViewModel
     private bool _bluetoothInputSupported;
 
     private WirelessSources? _wirelessSources;
-    private BluetoothConfig? _btEdits;
-    private string? _btEditsSerial;
     private BluetoothLive _btLive = BluetoothLive.None;
 
     /// <summary>Bluetooth's row as last read; null when the firmware was built without it.</summary>
@@ -38,19 +36,18 @@ public partial class MainViewModel
     public BluetoothConfig? BluetoothStored => BluetoothRow is { } row ? BluetoothConfig.FromRaw(row.InEffect) : null;
     public BluetoothLive BluetoothLive => _btLive;
 
-    /// <summary>What the controls show: the edits, else the device's switches.</summary>
-    public BluetoothConfig BluetoothDraft => _btEdits ?? BluetoothStored ?? new BluetoothConfig();
-    public bool BluetoothDirty => _btEdits != null && BluetoothRow != null;
+    /// <summary>What the switches show: a write still under way, else the device's.</summary>
+    public BluetoothConfig BluetoothShown =>
+        BluetoothRow != null && _sourceWrites.Values.TryGetValue(WirelessSources.Bluetooth, out var wrote)
+            ? BluetoothConfig.FromRaw(wrote) : BluetoothStored ?? new BluetoothConfig();
 
-    /// <summary>A write or a pairing reset is under way.</summary>
-    public bool BluetoothBusy { get; private set; }
+    /// <summary>A write is being sent, or the device has yet to store one.</summary>
+    public bool BluetoothSaving => _sourceWritesSending > 0 || BluetoothRow is { WriteQueued: true };
+
     public bool BluetoothForgetting { get; private set; }
 
-    /// <summary>The last write's failure, or null.</summary>
+    /// <summary>Why the last change or pairing reset failed, or null.</summary>
     public string? BluetoothError { get; private set; }
-
-    /// <summary>The last outcome to show beside Apply ("Saved to the device"), or null.</summary>
-    public (string Message, bool IsError)? BluetoothApplyStatus { get; private set; }
 
     /// <summary>Pairings were forgotten by the last reset.</summary>
     public bool BluetoothPairingsForgotten { get; private set; }
@@ -66,25 +63,20 @@ public partial class MainViewModel
     public bool BluetoothSinkHeld => BluetoothIsInputSource && BluetoothRow is { Enabled: true };
 
     /// <summary>A Wireless action (the wireless reset clears Bluetooth too) also locks it.</summary>
-    public bool BluetoothLocked => !BluetoothWritable || BluetoothBusy || BluetoothForgetting || WirelessBusy;
+    public bool BluetoothLocked => !BluetoothWritable || BluetoothForgetting || WirelessBusy;
 
-    /// <summary>Read the switches and the live state. Blocks: call off the UI
-    /// thread. <paramref name="discardEdits"/> drops unapplied edits (after a
-    /// confirmed reset or a device change).</summary>
-    public void FetchBluetooth(bool discardEdits = false)
-    {
-        ReadBluetooth(discardEdits);
-    }
+    /// <summary>Read the switches and the live state. Blocks: call off the UI thread.</summary>
+    public void FetchBluetooth() => ReadBluetooth();
 
     /// <summary><see cref="FetchBluetooth"/>, returning whether the device still
     /// has a write of a wireless source's settings to store.</summary>
-    private bool ReadBluetooth(bool discardEdits = false)
+    private bool ReadBluetooth()
     {
         var serial = _device.SelectedDeviceInfo?.Serial;
         WirelessSources? sources = null;
         BluetoothLive? live = null;
         VbanStreamName? vbanName = null;
-        int wroteRows = _wifiInputWrites.Clock, wroteName = _vbanNameWrites.Clock;
+        int wroteRows = _sourceWrites.Clock, wroteName = _vbanNameWrites.Clock;
         if (IsDeviceConnected && _device.Implements(VC.RADIO.WL_SOURCES, get: true)
             && _device.GetRadioPresent() != false)
         {
@@ -98,13 +90,9 @@ public partial class MainViewModel
             bool wasSupported = BluetoothInputSupported;
             _wirelessSources = sources;
             _btLive = live ?? BluetoothLive.None;
-            // Edits made for another device, or now matching the device, are no edits.
-            var stored = BluetoothStored;
-            if (discardEdits || stored == null || _btEditsSerial != serial || _btEdits == stored)
-                _btEdits = null;
-            BluetoothInputSupported = stored != null;
+            BluetoothInputSupported = BluetoothStored != null;
             _vbanName = vbanName;
-            if (sources != null) _wifiInputWrites.Reconcile(wroteRows);
+            if (sources != null) _sourceWrites.Reconcile(wroteRows);
             if (vbanName != null) _vbanNameWrites.Reconcile(wroteName);
             WifiInputsSupported = WifiInputs.IsShown;
             OnPropertyChanged(BluetoothProperty);
@@ -132,48 +120,19 @@ public partial class MainViewModel
         }
     }
 
-    /// <summary>Stage an edit. UI thread.</summary>
-    public void EditBluetooth(BluetoothConfig value)
+    /// <summary>Send a change of the switches. UI thread; the write runs off it.</summary>
+    public async Task WriteBluetoothAsync(BluetoothConfig config)
     {
-        if (BluetoothStored is not { } stored) return;
-        _btEdits = value == stored ? null : value;
-        _btEditsSerial = _device.SelectedDeviceInfo?.Serial;
-        BluetoothError = null;
-        BluetoothApplyStatus = null;
-        OnPropertyChanged(BluetoothProperty);
-    }
-
-    public void RevertBluetooth()
-    {
-        _btEdits = null;
-        BluetoothError = null;
-        BluetoothApplyStatus = null;
-        OnPropertyChanged(BluetoothProperty);
-    }
-
-    /// <summary>Store the draft. UI thread; the write runs off it.</summary>
-    public async Task ApplyBluetoothAsync()
-    {
-        if (!BluetoothDirty || BluetoothBusy || !BluetoothWritable || BluetoothRow is not { } row) return;
-        var config = BluetoothDraft;
+        if (BluetoothRow is not { } row || config == BluetoothShown || BluetoothLocked) return;
         byte settings = (byte)(config.Raw & row.WritableBits);
-        BluetoothBusy = true;
         BluetoothError = null;
-        BluetoothApplyStatus = null;
-        OnPropertyChanged(BluetoothProperty);
-        // Read back before the outcome shows, so it does not say saved while the write is queued.
-        var (status, queued) = await Task.Run(() =>
+        int ticket = _sourceWrites.Begin(WirelessSources.Bluetooth, settings);
+        await SendWirelessSourceWriteAsync(async current =>
         {
-            var result = _device.SetWirelessSource(WirelessSources.Bluetooth, settings);
-            return (result, ReadBluetooth());
+            if (await WriteSourceAsync(WirelessSources.Bluetooth, settings, ticket, current) is { } refusal)
+                BluetoothError = refusal;
+            if (current()) await Task.Run(FetchInputSourceMasks);   // the picker offers only sources that are on
         });
-        BluetoothBusy = false;
-        if (status != LinkStatus.Ok)
-            BluetoothError = WirelessSources.RefusalText(status, WirelessSources.Bluetooth, turningOff: !config.Sink)
-                ?? RefusedText(VC.RADIO.WL_SOURCES, status);
-        BluetoothApplyStatus = BluetoothError is { } e ? (e, true) : (Wireless.SavedToDevice, false);
-        OnPropertyChanged(BluetoothProperty);
-        if (queued) await Task.Run(FollowBluetoothWrite);
     }
 
     /// <summary>Forget every Bluetooth pairing (RADIO.WIFI_FORGET scope 2), then
@@ -183,8 +142,6 @@ public partial class MainViewModel
         if (BluetoothLocked) return;
         BluetoothForgetting = true;
         BluetoothError = null;
-        // An earlier Apply's success line would hide this one's error.
-        BluetoothApplyStatus = null;
         BluetoothPairingsForgotten = false;
         OnPropertyChanged(BluetoothProperty);
         string? error = await Task.Run(() =>
@@ -212,18 +169,14 @@ public partial class MainViewModel
         BluetoothError = error;
         BluetoothPairingsForgotten = error == null;
         OnPropertyChanged(BluetoothProperty);
-        // A confirmed reset replaces unapplied edits unless the device refused it.
-        bool refused = error?.StartsWith("The device refused") == true;
-        await Task.Run(() => FetchBluetooth(discardEdits: !refused));
+        await Task.Run(FetchBluetooth);
     }
 
     private void ResetBluetooth()
     {
         _wirelessSources = null;
-        _btEdits = null;
         _btLive = BluetoothLive.None;
         BluetoothError = null;
-        BluetoothApplyStatus = null;
         BluetoothPairingsForgotten = false;
         BluetoothInputSupported = false;
         ResetWifiInputs();

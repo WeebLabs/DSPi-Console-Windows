@@ -20,18 +20,19 @@ public partial class MainViewModel
     private bool _wifiInputsSupported;
 
     private VbanStreamName? _vbanName;
-    private readonly PendingWrites<byte> _wifiInputWrites = new();
+    /// <summary>By row of RADIO.WL_SOURCES, Bluetooth's included.</summary>
+    private readonly PendingWrites<byte> _sourceWrites = new();
     private readonly PendingWrites<string> _vbanNameWrites = new();
-    private readonly DeviceWriteQueue _wifiInputWriter = new();
-    private int _wifiInputsWriting;
+    private readonly DeviceWriteQueue _sourceWriter = new();
+    private int _sourceWritesSending;
 
     /// <summary>The name to show, null when the device reports none.</summary>
     private string? ShownVbanName => _vbanName == null ? null : _vbanNameWrites.Values.GetValueOrDefault(0, _vbanName.InEffect);
 
-    public WifiInputs WifiInputs => new(_wirelessSources, _wifiInputWrites.Values, (int)ActiveInputSource, ShownVbanName);
+    public WifiInputs WifiInputs => new(_wirelessSources, _sourceWrites.Values, (int)ActiveInputSource, ShownVbanName);
 
     /// <summary>A write is being sent, or the device has yet to store one.</summary>
-    public bool WifiInputsSaving => _wifiInputsWriting > 0 || _vbanName?.WriteQueued == true
+    public bool WifiInputsSaving => _sourceWritesSending > 0 || _vbanName?.WriteQueued == true
         || WifiInputs.Items.Any(i => i.WriteQueued);
 
     /// <summary>The first refused row write, shown under its own row.</summary>
@@ -48,17 +49,14 @@ public partial class MainViewModel
     {
         if (writes.Count == 0 || WifiInputsLocked) return;
         WifiInputsError = null;
-        var tickets = writes.Select(w => _wifiInputWrites.Begin(w.Index, w.Settings)).ToList();
-        await SendWifiInputWriteAsync(async current =>
+        var tickets = writes.Select(w => _sourceWrites.Begin(w.Index, w.Settings)).ToList();
+        await SendWirelessSourceWriteAsync(async current =>
         {
             for (int i = 0; i < writes.Count; i++)
             {
                 var (index, settings) = writes[i];
-                var status = await Task.Run(() => current() ? _device.SetWirelessSource(index, settings) : LinkStatus.NoDevice);
-                _wifiInputWrites.Finish(index, tickets[i], status == LinkStatus.Ok);
-                if (status != LinkStatus.Ok && current())
-                    WifiInputsError ??= (index, WirelessSources.RefusalText(status, index,
-                        turningOff: (settings & WirelessSources.EnabledBit) == 0) ?? RefusedText(VC.RADIO.WL_SOURCES, status));
+                if (await WriteSourceAsync(index, settings, tickets[i], current) is { } refusal)
+                    WifiInputsError ??= (index, refusal);
             }
             if (current()) await Task.Run(FetchInputSourceMasks);   // the picker offers only sources that are on
         });
@@ -71,7 +69,7 @@ public partial class MainViewModel
         if (ShownVbanName is not { } shown || name == shown || WifiInputsLocked) return;
         VbanNameError = null;
         int ticket = _vbanNameWrites.Begin(0, name);
-        await SendWifiInputWriteAsync(async current =>
+        await SendWirelessSourceWriteAsync(async current =>
         {
             var status = await Task.Run(() => current() ? _device.SetVbanStreamName(name) : LinkStatus.NoDevice);
             _vbanNameWrites.Finish(0, ticket, status == LinkStatus.Ok);
@@ -82,14 +80,25 @@ public partial class MainViewModel
         });
     }
 
-    private async Task SendWifiInputWriteAsync(Func<Func<bool>, Task> send)
+    /// <summary>Write one row. Returns why the device refused it, or null when it
+    /// was taken or the connection it was made for has ended.</summary>
+    private async Task<string?> WriteSourceAsync(int index, byte settings, int ticket, Func<bool> current)
     {
-        _wifiInputsWriting++;
+        var status = await Task.Run(() => current() ? _device.SetWirelessSource(index, settings) : LinkStatus.NoDevice);
+        _sourceWrites.Finish(index, ticket, status == LinkStatus.Ok);
+        if (status == LinkStatus.Ok || !current()) return null;
+        return WirelessSources.RefusalText(status, index, turningOff: (settings & WirelessSources.EnabledBit) == 0)
+            ?? RefusedText(VC.RADIO.WL_SOURCES, status);
+    }
+
+    private async Task SendWirelessSourceWriteAsync(Func<Func<bool>, Task> send)
+    {
+        _sourceWritesSending++;
         OnPropertyChanged(BluetoothProperty);
-        try { await _wifiInputWriter.RunAsync(() => IsDeviceConnected ? _device.Generation : null, send); }
+        try { await _sourceWriter.RunAsync(() => IsDeviceConnected ? _device.Generation : null, send); }
         finally
         {
-            _wifiInputsWriting--;
+            _sourceWritesSending--;
             OnPropertyChanged(BluetoothProperty);
         }
         await Task.Run(() =>
@@ -104,7 +113,7 @@ public partial class MainViewModel
     private void ResetWifiInputs()
     {
         _vbanName = null;
-        _wifiInputWrites.Clear();
+        _sourceWrites.Clear();
         _vbanNameWrites.Clear();
         WifiInputsError = null;
         VbanNameError = null;

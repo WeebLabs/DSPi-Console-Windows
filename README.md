@@ -502,8 +502,8 @@ The settings window is organised into sections:
   its frequency and amplitude ranges, gridlines, labels, and whether inactive channels are drawn as dotted traces.
 - **System.** Covers output pin assignment, the master clock, the ADAT, I2S and S/PDIF interfaces, and external
   mute control, as described above, with an overview of every pin.
-- **Connectivity > Wi-Fi, Wi-Fi Inputs, Bluetooth and DSPi Link.** Join the device to a Wi-Fi network and control it over Wi-Fi,
-  receive audio over Bluetooth, AirPlay and VBAN, and share this PC's DSPi on the network or find devices other hubs share. See
+- **Connectivity > Wi-Fi, Wi-Fi Inputs, Bluetooth and DSPi Link.** Join the device to a Wi-Fi network and control it over Wi-Fi
+  or Bluetooth, receive audio over Bluetooth, AirPlay and VBAN, and share this PC's DSPi on the network or find devices other hubs share. See
   [DSPi Link](#dspi-link).
 - **Control > Automations and Control Surfaces.** Build lists of actions that run by hand or by themselves, and
   bind physical controls and an IR remote to DSP parameters. Also covers the UART and I2C control interfaces and auxiliary outputs.
