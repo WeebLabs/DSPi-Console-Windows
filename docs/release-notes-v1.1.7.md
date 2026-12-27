@@ -15,18 +15,18 @@ This is the first full release of version 1.1.7, collecting the entire version 1
 - **Loudness:** The treble part of loudness compensation may be switched off separately.
 - **Auxiliary outputs:** An auxiliary output may return after a power cycle to the state in which it was left.
 - **Controls for several channels:** One control may act on any set of channels, which replaces channel groups.
-- **AirPlay and network audio inputs:** On a Pico W or Pico 2 W, the board may receive audio over Wi-Fi by AirPlay or VBAN, in addition to Bluetooth.
+- **AirPlay and network audio inputs:** On a Pico W or Pico 2 W, the board may receive audio over Wi-Fi by AirPlay or VBAN, in addition to Bluetooth. These inputs are switched on under Settings > System > Wireless.
 - **Control over Bluetooth:** A board with a radio may be controlled over Bluetooth Low Energy. It is switched on under Settings > Connectivity > Bluetooth. This connection has been tested only against a simulated board and should be regarded as experimental.
 - **Erase Device:** The presets, the device settings or the wireless settings of a board may be erased separately.
 - **Clearer wording:** Labels, help texts and messages throughout the application have been shortened and rewritten in plain language, so that each one states what it sets.
-- **Bluetooth audio input:** The switches of the Bluetooth page take effect immediately. They no longer have to be applied.
+- **Bluetooth audio input:** Its settings have moved to Settings > System > Wireless, together with those of AirPlay and VBAN. The switches take effect immediately and no longer have to be applied.
 - **New controls start on free pins:** A control that is added under Control Surfaces is given pins that are not in use, and its step size is shown.
 
 ## What's new in v1.1.7
 
 - **Control over Wi-Fi:** A DSPi on a Pico W or Pico 2 W may be controlled over Wi-Fi. With the board connected by USB, it is joined to a network and control over Wi-Fi is allowed under Settings > Connectivity > Wi-Fi. From then on, it appears in the device list over Wi-Fi.
 - **One controller at a time:** Only one computer controls a board over Wi-Fi at any moment. When another computer holds it, the application names that computer and offers to take control.
-- **Bluetooth audio input:** A board with a radio may receive audio from a phone, tablet or computer as a Bluetooth speaker. It is switched on under Settings > Connectivity > Bluetooth.
+- **Bluetooth audio input:** A board with a radio may receive audio from a phone, tablet or computer as a Bluetooth speaker. It is switched on under Settings > System > Wireless.
 - **PWM outputs:** An output may play its stereo pair as PWM on two adjacent pins, with no S/PDIF or I2S hardware. PWM requires a delay between input and output of 3 ms or more, which is set under Settings > General > Device.
 - **AC-3 and DTS decoding:** On an RP2350 board, the S/PDIF input decodes AC-3 and DTS to six channels on inputs 1 to 6. An RP2040 board detects these streams and mutes them, so that they are never played as noise.
 - **Stereo Spatializer:** Width widens or narrows the stereo image, and Crosstalk Cancellation allows a pair of speakers to place sound beyond their own positions (Ctrl+Shift+R).

@@ -16,9 +16,10 @@ namespace DSPiConsole.Settings.Pages;
 /// Settings › Connectivity › Wi-Fi: the device's Wi-Fi network, control over
 /// Wi-Fi, the access key for wireless control and the wireless reset, on radio
 /// builds (firmware 1.1.7). Port of the macOS Console's WirelessSettingsView (Mac 34ebb84..5b3fab0); shape and copy from
-/// Mac Documentation/wifi_device_ux_shape.md sections 2.1 and 3. The Bluetooth
-/// input and control over Bluetooth are on Settings › Connectivity › Bluetooth;
-/// the key serves that control too, and the reset clears both. Every
+/// Mac Documentation/wifi_device_ux_shape.md sections 2.1 and 3. Control
+/// over Bluetooth is on the page after it, the wireless inputs are on Settings ›
+/// System › Wireless; the key serves both kinds of control, and the reset
+/// clears everything. Every
 /// control acts at once over local USB, confirming the destructive ones.
 /// Refreshes in place.
 /// </summary>

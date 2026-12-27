@@ -32,7 +32,8 @@ public partial class MainViewModel
     public WifiInputs WifiInputs => new(_wirelessSources, _sourceWrites.Values, (int)ActiveInputSource, ShownVbanName);
 
     /// <summary>A write is being sent, or the device has yet to store one.</summary>
-    public bool WifiInputsSaving => _sourceWritesSending > 0 || _vbanName?.WriteQueued == true
+    public bool WifiInputsSaving => _sourceWrites.Values.Keys.Any(i => i != WirelessSources.Bluetooth)
+        || _vbanNameWrites.Values.Count > 0 || _vbanName?.WriteQueued == true
         || WifiInputs.Items.Any(i => i.WriteQueued);
 
     /// <summary>The first refused row write, shown under its own row.</summary>

@@ -14,14 +14,27 @@ using static DSPiConsole.Settings.Pages.WirelessParts;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Control over Bluetooth LE, on the Bluetooth page. The Mac has the switch
-/// beside Wi-Fi control; both use one access key, which stays on the Wi-Fi
-/// page. Shown where the firmware has it. Refreshes in place.
+/// Settings › Connectivity › Bluetooth: control over Bluetooth LE, where the
+/// firmware has it. The Mac has the switch beside Wi-Fi control; both use one
+/// access key, which stays on the Wi-Fi page. Refreshes in place.
 /// </summary>
-internal sealed class BluetoothControlSection : UserControl
+public sealed class ControlBluetoothPage : ISettingsPage
+{
+    public string Id => "control.bluetooth";
+    public string Title => "Bluetooth";
+    public SettingsCategory Category => SettingsCategory.Connectivity;
+    public string IconGlyph => "\uE702"; // Bluetooth
+    public int Order => 20;
+    public bool CanUndo => false;
+    public bool IsAvailable(MainViewModel vm) => vm.BluetoothControlSupported;
+    public UIElement BuildContent(MainViewModel vm) => new BluetoothControlPanel(vm);
+}
+
+internal sealed class BluetoothControlPanel : UserControl
 {
     private readonly MainViewModel _vm;
     private readonly Brush _secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+    private readonly TextBlock _readOnly;
     private readonly ProgressRing _ring = Ring();
     private readonly SettingsCard _card;
     private readonly Border _pill = Pill();
@@ -35,10 +48,13 @@ internal sealed class BluetoothControlSection : UserControl
     private readonly WirelessFollower _follow;
     private bool _syncing;
 
-    public BluetoothControlSection(MainViewModel vm)
+    public BluetoothControlPanel(MainViewModel vm)
     {
         _vm = vm;
         _follow = new WirelessFollower(vm, this);
+
+        _readOnly = Caption("");
+        _readOnly.Margin = new Thickness(2, 0, 2, 12);
 
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(1, 0, 0, 4) };
         title.Children.Add(new TextBlock { Text = Wireless.BluetoothControlSection, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
@@ -64,12 +80,16 @@ internal sealed class BluetoothControlSection : UserControl
         _key.Children.Add(openWifi);
 
         var root = new StackPanel { Spacing = 4 };
+        root.Children.Add(_readOnly);
         root.Children.Add(title);
         root.Children.Add(_card);
         root.Children.Add(_pcBluetooth);
         root.Children.Add(_key);
         root.Children.Add(_error);
         root.Children.Add(_done);
+        var footer = Caption(Wireless.Footer);
+        footer.Margin = new Thickness(2, 12, 2, 0);
+        root.Children.Add(footer);
         Content = root;
 
         _switch.Toggled += async (_, _) => { if (!_syncing) await ToggledAsync(_switch.IsOn); };
@@ -117,12 +137,14 @@ internal sealed class BluetoothControlSection : UserControl
         bool reached = snap == null && _vm.IsOverBluetooth;
         bool on = snap?.BluetoothControlEnabled ?? reached;
 
+        _readOnly.Text = _vm.WirelessReadOnlyReason ?? "";
+        _readOnly.Visibility = Show(_readOnly.Text.Length > 0);
         _ring.Visibility = Show(_vm.WirelessAction is MainViewModel.WirelessActivity.EnablingBluetooth
             or MainViewModel.WirelessActivity.DisablingBluetooth);
         RenderPill(_pill, snap?.BluetoothControlLive ?? reached, on);
         _switch.IsOn = on;
         _card.IsEnabled = !_vm.WirelessLocked && snap != null;
-        ToolTipService.SetToolTip(_card, _vm.WirelessReadOnlyReason);
+        ToolTipService.SetToolTip(_card, _vm.WirelessReadOnlyReason != null ? Wireless.WiredOnlyHelp : null);
 
         var pc = on ? _vm.PcBluetooth : BleAvailability.Unknown;
         _pcBluetooth.Visibility = Show(pc is BleAvailability.Off or BleAvailability.Denied or BleAvailability.None);

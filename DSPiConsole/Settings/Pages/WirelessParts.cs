@@ -9,7 +9,7 @@ using Windows.UI;
 
 namespace DSPiConsole.Settings.Pages;
 
-/// <summary>What the Wi-Fi page and the Bluetooth page's control section share.</summary>
+/// <summary>What the wireless pages share.</summary>
 internal static class WirelessParts
 {
     private static readonly Color OrangeColor = Color.FromArgb(255, 240, 160, 60);

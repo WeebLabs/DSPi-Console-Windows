@@ -15,23 +15,11 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Settings › Connectivity › Wi-Fi Inputs: AirPlay and VBAN. Port of the macOS
+/// AirPlay and VBAN, on Settings › System › Wireless. Port of the macOS
 /// Console's WiFiInputsSection. Changes are written at once, over USB only.
 /// Refreshes in place.
 /// </summary>
-public sealed class HardwareWifiInputsPage : ISettingsPage
-{
-    public string Id => "hardware.wifi-inputs";
-    public string Title => "Wi-Fi Inputs";
-    public SettingsCategory Category => SettingsCategory.Connectivity;
-    public string IconGlyph => ""; // Wi-Fi
-    public int Order => 25;
-    public bool CanUndo => false;
-    public bool IsAvailable(MainViewModel vm) => vm.WifiInputsSupported;
-    public UIElement BuildContent(MainViewModel vm) => new WifiInputsPanel(vm);
-}
-
-internal sealed class WifiInputsPanel : UserControl
+internal sealed class WifiInputsSection : UserControl
 {
     private sealed record ProtocolRow(SettingsCard Card, StackPanel Pill, Ellipse Dot, TextBlock Word,
         TextBlock Note, TextBlock Refusal, ToggleSwitch Switch, TextBlock Unavailable);
@@ -45,7 +33,7 @@ internal sealed class WifiInputsPanel : UserControl
     private readonly Dictionary<int, ProtocolRow> _rows = new();
     private readonly StackPanel _list = new() { Spacing = 4 };
     private readonly ProgressRing _saving = new() { Width = 14, Height = 14 };
-    private readonly TextBlock _usbOnly, _nameNote, _nameError, _autoScope;
+    private readonly TextBlock _nameNote, _nameError, _autoScope;
     private readonly SettingsCard _nameCard, _autoCard;
     private readonly TextBox _name = new() { Width = 180, PlaceholderText = "No stream name set" };
     private readonly ToggleSwitch _auto = new() { OnContent = "On", OffContent = "Off" };
@@ -54,11 +42,9 @@ internal sealed class WifiInputsPanel : UserControl
     private bool _syncing, _reading;
     private ulong _nameConnection;   // the one the name is being typed for
 
-    public WifiInputsPanel(MainViewModel vm)
+    public WifiInputsSection(MainViewModel vm)
     {
         _vm = vm;
-        _usbOnly = Caption(Bluetooth.UsbOnlyCaption);
-
         NameField.Attach(_name);
         _name.MaxLength = VbanStreamName.MaxLength;
         AutomationProperties.SetName(_name, "Name of the VBAN stream that can switch the input");
@@ -85,12 +71,8 @@ internal sealed class WifiInputsPanel : UserControl
 
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(title);
-        root.Children.Add(_usbOnly);
         root.Children.Add(_list);
         root.Children.Add(_autoCard);
-        var footer = Caption(WifiInputs.Footer);
-        footer.Margin = new Thickness(2, 8, 2, 0);
-        root.Children.Add(footer);
         Content = root;
 
         _auto.Toggled += (_, _) => Write(m => m.SetAutoSwitch(_auto.IsOn));
@@ -163,7 +145,6 @@ internal sealed class WifiInputsPanel : UserControl
         var model = _vm.WifiInputs;
         bool locked = _vm.WifiInputsLocked;
         bool readOnly = _vm.IsDeviceConnected && !_vm.BluetoothWritable;
-        _usbOnly.Visibility = Show(readOnly);
         _saving.IsActive = _vm.WifiInputsSaving;
         _saving.Visibility = Show(_vm.WifiInputsSaving);
 

@@ -73,9 +73,9 @@ public class InputSourceMasksTests
     [Fact]
     public void SwitchedOffSourcesSayWhere()
     {
-        Assert.Equal("The AirPlay input is turned off. Turn it on in Settings > Connectivity > Wi-Fi Inputs.",
+        Assert.Equal("The AirPlay input is turned off. Turn it on in Settings > System > Wireless.",
             WirelessSources.SourceOffMessage(WirelessSources.AirPlay));
-        Assert.Equal("The Bluetooth input is turned off. Turn it on in Settings > Connectivity > Bluetooth.",
+        Assert.Equal("The Bluetooth input is turned off. Turn it on in Settings > System > Wireless.",
             WirelessSources.SourceOffMessage(WirelessSources.Bluetooth));
         Assert.Contains("is turned off", WirelessSources.SourceSkip(9, exists: true));
         Assert.Contains("no VBAN input", WirelessSources.SourceSkip(9, exists: false));

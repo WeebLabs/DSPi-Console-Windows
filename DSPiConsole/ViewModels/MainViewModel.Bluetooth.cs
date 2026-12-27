@@ -42,7 +42,7 @@ public partial class MainViewModel
             ? BluetoothConfig.FromRaw(wrote) : BluetoothStored ?? new BluetoothConfig();
 
     /// <summary>A write is being sent, or the device has yet to store one.</summary>
-    public bool BluetoothSaving => _sourceWritesSending > 0 || BluetoothRow is { WriteQueued: true };
+    public bool BluetoothSaving => _sourceWrites.Values.ContainsKey(WirelessSources.Bluetooth) || BluetoothRow is { WriteQueued: true };
 
     public bool BluetoothForgetting { get; private set; }
 

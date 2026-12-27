@@ -13,26 +13,11 @@ using Windows.UI;
 namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
-/// Settings › Connectivity › Bluetooth: the Bluetooth input on radio builds (firmware 1.1.7).
-/// Port of the macOS Console's BluetoothInputSection, which the Mac shows on its
-/// Inputs page after ADAT; on Windows each input has its own page, so it sits
-/// beside ADAT. Changes are written at once, over USB only. Control over
-/// Bluetooth is below it (<see cref="BluetoothControlSection"/>).
-/// Refreshes in place.
+/// The Bluetooth input on radio builds (firmware 1.1.7), on Settings › System ›
+/// Wireless. Port of the macOS Console's BluetoothInputSection. Changes are
+/// written at once, over USB only. Refreshes in place.
 /// </summary>
-public sealed class HardwareBluetoothPage : ISettingsPage
-{
-    public string Id => "hardware.bluetooth";
-    public string Title => "Bluetooth";
-    public SettingsCategory Category => SettingsCategory.Connectivity;
-    public string IconGlyph => ""; // Bluetooth
-    public int Order => 20;
-    public bool CanUndo => false;
-    public bool IsAvailable(MainViewModel vm) => vm.BluetoothInputSupported || vm.BluetoothControlSupported;
-    public UIElement BuildContent(MainViewModel vm) => new BluetoothPanel(vm);
-}
-
-internal sealed class BluetoothPanel : UserControl
+internal sealed class BluetoothInputSection : UserControl
 {
     private readonly MainViewModel _vm;
     private readonly Brush _secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
@@ -40,7 +25,6 @@ internal sealed class BluetoothPanel : UserControl
     private static readonly Brush Red = new SolidColorBrush(Color.FromArgb(255, 240, 100, 100));
     private static readonly Brush Green = new SolidColorBrush(Color.FromArgb(255, 100, 200, 140));
 
-    private readonly TextBlock _usbOnly;
     private readonly ToggleSwitch _sink = Switch();
     private readonly TextBlock _heldWarning;
     private readonly SettingsCard _sinkCard;
@@ -54,14 +38,11 @@ internal sealed class BluetoothPanel : UserControl
     private readonly ProgressRing _forgetRing = new() { Width = 16, Height = 16, IsActive = true };
     private readonly TextBlock _errorLine, _forgottenLine;
     private readonly ProgressRing _saving = new() { Width = 14, Height = 14 };
-    private readonly StackPanel _input = new() { Spacing = 4 };
-    private readonly BluetoothControlSection _control;
     private bool _syncing;
 
-    public BluetoothPanel(MainViewModel vm)
+    public BluetoothInputSection(MainViewModel vm)
     {
         _vm = vm;
-        _usbOnly = Caption(Bluetooth.UsbOnlyCaption);
         _heldWarning = new TextBlock
         {
             Text = Bluetooth.InputSourceHoldsMessage, Foreground = Orange, FontSize = 12, TextWrapping = TextWrapping.Wrap,
@@ -123,22 +104,16 @@ internal sealed class BluetoothPanel : UserControl
         AutomationProperties.SetName(_saving, Bluetooth.SavingText);
         title.Children.Add(_saving);
 
-        _input.Children.Add(title);
-        _input.Children.Add(_sinkCard);
-        _input.Children.Add(_statusCard);
-        _input.Children.Add(_discoverableCard);
-        _input.Children.Add(_connectableCard);
-        _input.Children.Add(_autoSwitchCard);
-        _input.Children.Add(_pairedCard);
-        _input.Children.Add(_errorLine);
-        _input.Children.Add(_forgottenLine);
-        _control = new BluetoothControlSection(vm);
-
-        var root = new StackPanel { Spacing = 16 };
-        root.Children.Add(_usbOnly);
-        root.Children.Add(_input);
-        root.Children.Add(_control);
-        root.Children.Add(Caption(Wireless.Footer));
+        var root = new StackPanel { Spacing = 4 };
+        root.Children.Add(title);
+        root.Children.Add(_sinkCard);
+        root.Children.Add(_statusCard);
+        root.Children.Add(_discoverableCard);
+        root.Children.Add(_connectableCard);
+        root.Children.Add(_autoSwitchCard);
+        root.Children.Add(_pairedCard);
+        root.Children.Add(_errorLine);
+        root.Children.Add(_forgottenLine);
         Content = root;
 
         _sink.Toggled += (_, _) => Write(c => c with { Sink = _sink.IsOn });
@@ -200,10 +175,6 @@ internal sealed class BluetoothPanel : UserControl
         var live = _vm.BluetoothLive;
         bool locked = _vm.BluetoothLocked;
         bool held = _vm.BluetoothSinkHeld;
-
-        _usbOnly.Visibility = Show(_vm.IsDeviceConnected && !_vm.BluetoothWritable);
-        _control.Visibility = Show(_vm.BluetoothControlSupported);
-        _input.Visibility = Show(_vm.BluetoothInputSupported || !_vm.BluetoothControlSupported);
 
         _sink.IsOn = shown.Sink;
         _sinkCard.IsEnabled = !locked && stored != null && !(held && shown.Sink);

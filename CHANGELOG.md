@@ -12,7 +12,8 @@
 ### Fixes
 - AutoEQ sets the level of the channels it is applied to, not always inputs 1 and 2
 - A restored device backup keeps every channel link, and a preset without an ADAT input pin stays without one
-- The Bluetooth input switches take effect at once, without Apply; control over Bluetooth is switched on from the Bluetooth page
+- The Bluetooth, AirPlay and VBAN inputs are on one page, System > Wireless; control over Bluetooth has the Connectivity > Bluetooth page
+- The Bluetooth input switches take effect at once, without Apply
 - Reconnecting many times no longer slows the app down or stops it closing
 - A new control starts on free pins; a refused external mute takes one Undo
 - Labels, help texts and messages are shorter and in plain language

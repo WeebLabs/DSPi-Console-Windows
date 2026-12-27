@@ -1,7 +1,7 @@
 namespace DSPiConsole.Core.Models;
 
 /// <summary>
-/// The Wi-Fi Inputs page as data: the Wi-Fi rows of RADIO.WL_SOURCES against
+/// The Wi-Fi inputs as shown in Settings: the Wi-Fi rows of RADIO.WL_SOURCES against
 /// the protocols this app knows. Port of the macOS Console's WiFiInputs.
 /// </summary>
 public sealed class WifiInputs

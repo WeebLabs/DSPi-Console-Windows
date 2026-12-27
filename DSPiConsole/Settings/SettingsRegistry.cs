@@ -49,19 +49,19 @@ internal static class SettingsRegistry
         TryAdd<GraphingGridLabelsPage>(pages);
         TryAdd<GraphingSpectrumPage>(pages);
 
-        // ── System (the board's wiring) ────────────────────────────
+        // ── System (the board's inputs and outputs) ────────────────
         TryAdd<HardwareOverviewPage>(pages);
         TryAdd<HardwareOutputAssignmentPage>(pages);
         TryAdd<HardwareMasterClockPage>(pages);
         TryAdd<HardwareAdatPage>(pages);
         TryAdd<HardwareI2SPage>(pages);
         TryAdd<HardwareSpdifInputPage>(pages);
+        TryAdd<HardwareWirelessPage>(pages);   // Bluetooth and Wi-Fi inputs
         TryAdd<HardwareDacMutePage>(pages);    // External Mute Control
 
         // ── Connectivity ───────────────────────────────────────────
         TryAdd<ControlWirelessPage>(pages);    // Wi-Fi
-        TryAdd<HardwareBluetoothPage>(pages);
-        TryAdd<HardwareWifiInputsPage>(pages);
+        TryAdd<ControlBluetoothPage>(pages);
         TryAdd<NetworkingPage>(pages);         // DSPi Link
 
         // ── Control ────────────────────────────────────────────────

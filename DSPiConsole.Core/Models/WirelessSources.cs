@@ -110,17 +110,17 @@ public sealed class WirelessSources
     public static int? RowOf(int inputSource) =>
         inputSource - Models.Bluetooth.InputSource is >= Bluetooth and <= Vban and var row ? row : null;
 
-    private static string SettingsPage(int index) =>
-        index == Bluetooth ? "Settings > Connectivity > Bluetooth" : "Settings > Connectivity > Wi-Fi Inputs";
+    /// <summary>Where the inputs are switched on.</summary>
+    private const string SettingsPage = "Settings > System > Wireless";
 
     /// <summary>Shown when the device refuses a source because its input is off.</summary>
     public static string SourceOffMessage(int index) =>
-        $"The {Name(index)} input is turned off. Turn it on in {SettingsPage(index)}.";
+        $"The {Name(index)} input is turned off. Turn it on in {SettingsPage}.";
 
     /// <summary>Why a document's wireless source cannot be selected here; null
     /// for a wired source.</summary>
     public static string? SourceSkip(int inputSource, bool exists) => RowOf(inputSource) is not { } index ? null
-        : exists ? $"Input source {Name(index)} (the {Name(index)} input is turned off; turn it on in {SettingsPage(index)})"
+        : exists ? $"Input source {Name(index)} (the {Name(index)} input is turned off; turn it on in {SettingsPage})"
         : $"Input source {Name(index)} (this device has no {Name(index)} input)";
 
     /// <summary>The refusals the firmware documents for a row's SET, in words;
