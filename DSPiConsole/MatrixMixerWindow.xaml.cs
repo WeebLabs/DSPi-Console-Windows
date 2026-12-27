@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using DSPiConsole.Controls;
 using DSPiConsole.Core.Models;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
@@ -259,26 +260,8 @@ public sealed partial class MatrixMixerWindow : Window
                 Style = (Style)RootGrid.Resources["InlineTextBoxStyle"]
             };
             _headerNameTexts[o] = headerName;
-            headerName.KeyDown += (s, e) =>
-            {
-                if (e.Key == Windows.System.VirtualKey.Enter)
-                {
-                    e.Handled = true;
-                    var name = headerName.Text.Trim();
-                    if (!string.IsNullOrEmpty(name)) _viewModel.SetChannelName(ch, name);
-                    FocusSink.Focus(FocusState.Programmatic);
-                }
-                else if (e.Key == Windows.System.VirtualKey.Escape)
-                {
-                    headerName.Text = _viewModel.GetChannelName(ch);
-                    FocusSink.Focus(FocusState.Programmatic);
-                }
-            };
-            headerName.LostFocus += (s, e) =>
-            {
-                var name = headerName.Text.Trim();
-                if (!string.IsNullOrEmpty(name)) _viewModel.SetChannelName(ch, name);
-            };
+            _ = new TypedText(headerName, () => _viewModel.GetChannelName(ch),
+                name => _viewModel.SetChannelName(ch, name), LeaveField);
             panel.Children.Add(headerName);
             panel.ContextFlyout = HeaderMenu(o, ch, headerName);
             // The name field fills most of the header, and would otherwise show
@@ -371,45 +354,25 @@ public sealed partial class MatrixMixerWindow : Window
                     Style = (Style)RootGrid.Resources["InlineTextBoxStyle"],
                     Width = 56
                 };
+                var field = new TypedText(text, () => FormatGain(_viewModel.GetOutputGainDb(o)), typed =>
+                {
+                    if (ParseGainText(typed, out float val))
+                        _viewModel.SetOutputGainDb(o, Math.Clamp(val, -60f, 12f));
+                }, LeaveField);
                 text.PointerWheelChanged += (s, e) =>
                 {
                     if (!WheelEdits(text, e)) return;
                     e.Handled = true;
                     int delta = e.GetCurrentPoint(text).Properties.MouseWheelDelta;
                     float step = delta > 0 ? 0.5f : -0.5f;
-                    float current = _viewModel.GetOutputGainDb(o);
-                    float newGain = Math.Clamp(current + step, -60f, 12f);
-                    _viewModel.SetOutputGainDb(o, newGain);
-                    // SyncOutputGainUI skips focused boxes; refresh directly.
-                    text.Text = FormatGain(_viewModel.GetOutputGainDb(o));
-                };
-                text.KeyDown += (s, e) =>
-                {
-                    if (e.Key == Windows.System.VirtualKey.Enter)
-                    {
-                        e.Handled = true;
-                        if (ParseGainText(text.Text, out float val))
-                            _viewModel.SetOutputGainDb(o, Math.Clamp(val, -60f, 12f));
-                        FocusSink.Focus(FocusState.Programmatic);
-                    }
-                    else if (e.Key == Windows.System.VirtualKey.Escape)
-                    {
-                        text.Text = FormatGain(_viewModel.GetOutputGainDb(o));
-                        FocusSink.Focus(FocusState.Programmatic);
-                    }
-                };
-                text.LostFocus += (s, e) =>
-                {
-                    if (ParseGainText(text.Text, out float val))
-                        _viewModel.SetOutputGainDb(o, Math.Clamp(val, -60f, 12f));
-                    else
-                        text.Text = FormatGain(_viewModel.GetOutputGainDb(o));
+                    _viewModel.SetOutputGainDb(o, Math.Clamp(_viewModel.GetOutputGainDb(o) + step, -60f, 12f));
+                    field.Refresh();
                 };
                 text.RightTapped += (s, e) =>
                 {
                     e.Handled = true;
                     _viewModel.SetOutputGainDb(o, 0f);
-                    text.Text = FormatGain(_viewModel.GetOutputGainDb(o));
+                    field.Refresh();
                 };
                 _outputGainTexts[o] = text;
                 return text;
@@ -430,47 +393,25 @@ public sealed partial class MatrixMixerWindow : Window
                     Style = (Style)RootGrid.Resources["InlineTextBoxStyle"],
                     Width = 56
                 };
+                var field = new TypedText(text, () => FormatDelay(_viewModel.GetOutputDelayMs(o)), typed =>
+                {
+                    if (ParseDelayText(typed, out float val))
+                        _viewModel.SetOutputDelayMs(o, Math.Clamp(val, 0f, _viewModel.MaxOutputDelayMs));
+                }, LeaveField);
                 text.PointerWheelChanged += (s, e) =>
                 {
                     if (!WheelEdits(text, e)) return;
                     e.Handled = true;
                     int delta = e.GetCurrentPoint(text).Properties.MouseWheelDelta;
                     float step = delta > 0 ? 1f : -1f;
-                    float current = _viewModel.GetOutputDelayMs(o);
-                    float newDelay = Math.Clamp(current + step, 0f, _viewModel.MaxOutputDelayMs);
-                    _viewModel.SetOutputDelayMs(o, newDelay);
-                    text.Text = FormatDelay(_viewModel.GetOutputDelayMs(o));
-                };
-                text.KeyDown += (s, e) =>
-                {
-                    if (e.Key == Windows.System.VirtualKey.Enter)
-                    {
-                        e.Handled = true;
-                        // Unchanged text commits nothing: re-applying the cap would
-                        // cut a delay stored at a lower sample rate.
-                        if (text.Text != FormatDelay(_viewModel.GetOutputDelayMs(o)) && ParseDelayText(text.Text, out float val))
-                            _viewModel.SetOutputDelayMs(o, Math.Clamp(val, 0f, _viewModel.MaxOutputDelayMs));
-                        FocusSink.Focus(FocusState.Programmatic);
-                    }
-                    else if (e.Key == Windows.System.VirtualKey.Escape)
-                    {
-                        text.Text = FormatDelay(_viewModel.GetOutputDelayMs(o));
-                        FocusSink.Focus(FocusState.Programmatic);
-                    }
-                };
-                text.LostFocus += (s, e) =>
-                {
-                    if (text.Text == FormatDelay(_viewModel.GetOutputDelayMs(o))) return;
-                    if (ParseDelayText(text.Text, out float val))
-                        _viewModel.SetOutputDelayMs(o, Math.Clamp(val, 0f, _viewModel.MaxOutputDelayMs));
-                    else
-                        text.Text = FormatDelay(_viewModel.GetOutputDelayMs(o));
+                    _viewModel.SetOutputDelayMs(o, Math.Clamp(_viewModel.GetOutputDelayMs(o) + step, 0f, _viewModel.MaxOutputDelayMs));
+                    field.Refresh();
                 };
                 text.RightTapped += (s, e) =>
                 {
                     e.Handled = true;
                     _viewModel.SetOutputDelayMs(o, 0f);
-                    text.Text = FormatDelay(_viewModel.GetOutputDelayMs(o));
+                    field.Refresh();
                 };
                 _outputDelayTexts[o] = text;
                 return text;
@@ -688,6 +629,9 @@ public sealed partial class MatrixMixerWindow : Window
         return rows;
     }
 
+    /// <summary>Take the focus out of a value field, which applies its text.</summary>
+    private void LeaveField() => FocusSink.Focus(FocusState.Programmatic);
+
     /// <summary>A multichannel input (more than the stereo pair live) gets the
     /// quick routes and per-input trims; stereo, with or without the upmixer,
     /// keeps the plain table.</summary>
@@ -728,41 +672,22 @@ public sealed partial class MatrixMixerWindow : Window
             Margin = new Thickness(14, 0, 0, 0),
         };
         ToolTipService.SetToolTip(text, "Input trim (preamp)");
-        void Commit(float db)
-        {
-            _viewModel.SetInputPreampAt(wireInput, Math.Clamp(db, -60f, 12f));
-            text.Text = FormatGain(_viewModel.InputPreampAt(wireInput));
-        }
+        void Set(float db) => _viewModel.SetInputPreampAt(wireInput, Math.Clamp(db, -60f, 12f));
+        var field = new TypedText(text, () => FormatGain(_viewModel.InputPreampAt(wireInput)),
+            typed => { if (ParseGainText(typed, out float val)) Set(val); }, LeaveField);
         text.PointerWheelChanged += (s, e) =>
         {
             if (!WheelEdits(text, e)) return;
             e.Handled = true;
             int delta = e.GetCurrentPoint(text).Properties.MouseWheelDelta;
-            Commit(_viewModel.InputPreampAt(wireInput) + (delta > 0 ? 0.5f : -0.5f));
-        };
-        text.KeyDown += (s, e) =>
-        {
-            if (e.Key == Windows.System.VirtualKey.Enter)
-            {
-                e.Handled = true;
-                if (ParseGainText(text.Text, out float val)) Commit(val);
-                FocusSink.Focus(FocusState.Programmatic);
-            }
-            else if (e.Key == Windows.System.VirtualKey.Escape)
-            {
-                text.Text = FormatGain(_viewModel.InputPreampAt(wireInput));
-                FocusSink.Focus(FocusState.Programmatic);
-            }
-        };
-        text.LostFocus += (s, e) =>
-        {
-            if (ParseGainText(text.Text, out float val)) Commit(val);
-            else text.Text = FormatGain(_viewModel.InputPreampAt(wireInput));
+            Set(_viewModel.InputPreampAt(wireInput) + (delta > 0 ? 0.5f : -0.5f));
+            field.Refresh();
         };
         text.RightTapped += (s, e) =>
         {
             e.Handled = true;
-            Commit(0f);
+            Set(0f);
+            field.Refresh();
         };
         _inputTrimTexts[wireInput] = text;
         return text;
@@ -915,60 +840,23 @@ public sealed partial class MatrixMixerWindow : Window
             Style = (Style)RootGrid.Resources["InlineTextBoxStyle"],
             Width = 56
         };
+        void SetGain(float db) => _viewModel.SetMatrixRoute(input, output, _viewModel.GetMatrixRouting(input, output),
+            Math.Clamp(db, -60f, 12f), _viewModel.GetMatrixInvert(input, output));
+        var field = new TypedText(gainText, () => FormatGain(_viewModel.GetMatrixGain(input, output)),
+            typed => { if (ParseGainText(typed, out float val)) SetGain(val); }, LeaveField);
         gainText.PointerWheelChanged += (s, e) =>
         {
             if (!WheelEdits(gainText, e)) return;
             e.Handled = true;
             int delta = e.GetCurrentPoint(gainText).Properties.MouseWheelDelta;
-            float step = delta > 0 ? 0.5f : -0.5f;
-            float current = _viewModel.GetMatrixGain(input, output);
-            float newGain = Math.Clamp(current + step, -60f, 12f);
-            bool enabled = _viewModel.GetMatrixRouting(input, output);
-            bool inv = _viewModel.GetMatrixInvert(input, output);
-            _viewModel.SetMatrixRoute(input, output, enabled, newGain, inv);
-            gainText.Text = FormatGain(_viewModel.GetMatrixGain(input, output));
-        };
-        gainText.KeyDown += (s, e) =>
-        {
-            if (e.Key == Windows.System.VirtualKey.Enter)
-            {
-                e.Handled = true;
-                if (ParseGainText(gainText.Text, out float val))
-                {
-                    val = Math.Clamp(val, -60f, 12f);
-                    bool enabled = _viewModel.GetMatrixRouting(input, output);
-                    bool inv = _viewModel.GetMatrixInvert(input, output);
-                    _viewModel.SetMatrixRoute(input, output, enabled, val, inv);
-                }
-                FocusSink.Focus(FocusState.Programmatic);
-            }
-            else if (e.Key == Windows.System.VirtualKey.Escape)
-            {
-                gainText.Text = FormatGain(_viewModel.GetMatrixGain(input, output));
-                FocusSink.Focus(FocusState.Programmatic);
-            }
-        };
-        gainText.LostFocus += (s, e) =>
-        {
-            if (ParseGainText(gainText.Text, out float val))
-            {
-                val = Math.Clamp(val, -60f, 12f);
-                bool enabled = _viewModel.GetMatrixRouting(input, output);
-                bool inv = _viewModel.GetMatrixInvert(input, output);
-                _viewModel.SetMatrixRoute(input, output, enabled, val, inv);
-            }
-            else
-            {
-                gainText.Text = FormatGain(_viewModel.GetMatrixGain(input, output));
-            }
+            SetGain(_viewModel.GetMatrixGain(input, output) + (delta > 0 ? 0.5f : -0.5f));
+            field.Refresh();
         };
         gainText.RightTapped += (s, e) =>
         {
             e.Handled = true;
-            bool enabled = _viewModel.GetMatrixRouting(input, output);
-            bool inv = _viewModel.GetMatrixInvert(input, output);
-            _viewModel.SetMatrixRoute(input, output, enabled, 0f, inv);
-            gainText.Text = FormatGain(_viewModel.GetMatrixGain(input, output));
+            SetGain(0f);
+            field.Refresh();
         };
         _routeGainTexts[(input, output)] = gainText;
         panel.Children.Add(gainText);

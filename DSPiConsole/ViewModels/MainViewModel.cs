@@ -228,6 +228,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private bool _loudnessMaskSupported;
 
+    /// <summary>Compensate the treble too. Off leaves everything above the bass flat.</summary>
+    [ObservableProperty]
+    private bool _loudnessTreble = true;
+
     [ObservableProperty]
     private int _crossfeedOutputPairMask = 0x01;
 
@@ -457,19 +461,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ChannelNameChanged?.Invoke((int)channel.Id);
     }
 
-    /// <summary>Puts every channel of this platform back to its factory name
-    /// (Settings › Advanced). No confirmation, as on the macOS Console: a name
-    /// is one click to change again.</summary>
+    /// <summary>Puts every channel of this platform back to the name the device
+    /// gives it for the current source and output types (Settings › Advanced),
+    /// so that it follows them again. No confirmation, as on the macOS Console:
+    /// a name is one click to change again.</summary>
     public void ResetChannelNames()
     {
         if (!IsDeviceConnected) return;
-        var inputs = Channel.AllInputs.Take(Platform == "RP2350" ? 8 : 2);
-        foreach (var channel in inputs.Concat(ActiveOutputs))
-            SetChannelName(channel, channel.Name);
-        // An output slot set to I2S is named for it; the factory table only
-        // knows S/PDIF, so put the slot-aware names back over it.
-        UpdateDynamicChannelNames();
+        foreach (var channel in Channel.AllInputs.Take(Platform == "RP2350" ? 8 : 2).Concat(ActiveOutputs))
+            SetChannelName(channel, DefaultChannelName(channel));
     }
+
+    /// <summary>What the device calls this channel while nobody has named it.</summary>
+    public string DefaultChannelName(Channel channel) => channel.IsOutput
+        ? ChannelDefaultNames.Output(OutputIndex(channel), (byte)GetOutputSlotType(OutputIndex(channel) / 2))
+        : ChannelDefaultNames.Input(InputIndex(channel), (byte)ActiveInputSource);
+
+    /// <summary>Whether the device itself gives this channel this name, for any
+    /// source or output type.</summary>
+    public static bool IsDefaultChannelName(Channel channel, string name) => channel.IsOutput
+        ? ChannelDefaultNames.IsOutputDefault(OutputIndex(channel), name)
+        : ChannelDefaultNames.IsInputDefault(InputIndex(channel), name);
+
+    private static int OutputIndex(Channel channel) => (int)channel.Id - ChannelMap.AppInputCount;
+    private static int InputIndex(Channel channel) => ChannelMap.AppToWire((int)channel.Id, 8);
 
     // Output enabled state for matrix mixer / sidebar filtering
     public bool IsOutputEnabled(int outputIndex) =>
@@ -689,7 +704,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         _device.ChannelNameNotified += (_, n) =>
         {
-            if (_device.IsOwnWrite(n.Origin)) return;
+            // Taken whoever caused it: after our own switch of the source or an
+            // output type the device renames the channels nobody named, and
+            // attributes that to us.
             _dispatcher.TryEnqueue(() =>
             {
                 if (n.ChannelIndex < 0) return;
@@ -1537,7 +1554,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             _outputSlotTypes[slot] = type;
             if (before != type) RecordIoUndo(() => SetOutputSlotType(slot, before), c => { if (c.SlotTypes is { } a && slot < a.Length) a[slot] = (byte)before; });
-            UpdateDynamicChannelNames();
             // AnySlotIsI2S is a computed property that depends on the
             // slot-type array; settings UI subscribers (Hardware pages)
             // watch it to decide whether BCK/MCK combos are editable.
@@ -1601,49 +1617,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         return status;
     }
-
-    /// <summary>
-    /// Update channel names for output slots based on their current type (S/PDIF vs I2S).
-    /// Only overwrites names that match a known auto-generated pattern.
-    /// </summary>
-    private void UpdateDynamicChannelNames()
-    {
-        int slotCount = Platform == "RP2350" ? 4 : 2;
-        for (int slot = 0; slot < slotCount; slot++)
-        {
-            var type = _outputSlotTypes[slot];
-            string prefix = type switch { OutputSlotType.I2S => "I2S", OutputSlotType.Pwm => "PWM", _ => "SPDIF" };
-            int num = slot + 1;
-
-            int leftId = 2 + slot * 2;   // ChannelId: Spdif1L=2, Spdif2L=4, etc.
-            int rightId = leftId + 1;
-
-            string newNameL = $"{prefix} {num} L";
-            string newNameR = $"{prefix} {num} R";
-
-            // Only update if the current name is an auto-generated name (not user-customized)
-            var defaultNameL = Channel.FromIndex(leftId).Name;
-            var currentL = _channelNames.TryGetValue(leftId, out var nl) ? nl : defaultNameL;
-            if (IsAutoGeneratedName(currentL, num, defaultNameL))
-            {
-                _channelNames[leftId] = newNameL;
-                _dispatcher.TryEnqueue(() => ChannelNameChanged?.Invoke(leftId));
-            }
-
-            var defaultNameR = Channel.FromIndex(rightId).Name;
-            var currentR = _channelNames.TryGetValue(rightId, out var nr) ? nr : defaultNameR;
-            if (IsAutoGeneratedName(currentR, num, defaultNameR))
-            {
-                _channelNames[rightId] = newNameR;
-                _dispatcher.TryEnqueue(() => ChannelNameChanged?.Invoke(rightId));
-            }
-        }
-    }
-
-    private static bool IsAutoGeneratedName(string name, int slotNum, string defaultName) =>
-        name == defaultName ||
-        name == $"SPDIF {slotNum} L" || name == $"SPDIF {slotNum} R" ||
-        name == $"I2S {slotNum} L" || name == $"I2S {slotNum} R";
 
     #region USB Commands
 
@@ -1909,6 +1882,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
             Bypass = bp.Bypass;
             LoudnessEnabled = bp.LoudnessEnabled;
+            LoudnessTreble = bp.LoudnessTreble;
             LoudnessRefSPL = bp.LoudnessRefSpl;
             LoudnessIntensity = bp.LoudnessIntensityPct;
             CrossfeedEnabled = bp.CrossfeedEnabled;
@@ -1957,9 +1931,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 InputSourceSupported = true;
                 InputSourceChanged?.Invoke(this, EventArgs.Empty);
             }
-
-            if (bp.HasI2SConfig)
-                UpdateDynamicChannelNames();
 
             // Bulk parse updated I²S / SPDIF / sample-rate fields silently;
             // notify the Settings UI in one call. Re-notifying an unchanged
@@ -2486,12 +2457,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var refSpl = _device.GetLoudnessRefSPL();
         var intensity = _device.GetLoudnessIntensity();
         var mask = _device.GetLoudnessMask();
+        var treble = _device.GetLoudnessTreble();
         _dispatcher.TryEnqueue(() => ApplyFromDevice(() =>
         {
             if (enabled is { } e) LoudnessEnabled = e;
             if (refSpl is { } r) LoudnessRefSPL = r;
             if (intensity is { } n) LoudnessIntensity = n;
             if (mask is { } m) LoudnessOutputMask = m;
+            if (treble is { } t) LoudnessTreble = t;
         }));
     }
 
@@ -2602,6 +2575,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         byte apply = (byte)(LevellerApplyMask & 0xFF);
         UserWrite(() => _device.SetLevellerMasks(detector, apply));
     }
+
+    partial void OnLoudnessTrebleChanged(bool value) =>
+        UserWrite(() => _device.SetLoudnessTreble(value));
 
     partial void OnLoudnessOutputMaskChanged(int value)
     {

@@ -610,13 +610,16 @@ public sealed partial class MainWindow : Window
         Grid.SetColumn(nameContainer, 0);
         grid.Children.Add(nameContainer);
 
+        string shownName = "";
         void CommitSidebarName()
         {
             if (nameBox.Visibility != Visibility.Visible) return;
             nameBox.Visibility = Visibility.Collapsed;
             nameText.Visibility = Visibility.Visible;
             var name = nameBox.Text.Trim();
-            if (!string.IsNullOrEmpty(name)) ViewModel.SetChannelName(channel, name);
+            // Untouched text writes nothing: the device may have renamed the
+            // channel meanwhile.
+            if (name.Length > 0 && nameBox.Text != shownName) ViewModel.SetChannelName(channel, name);
             FocusSink.Focus(FocusState.Programmatic);
         }
 
@@ -636,7 +639,7 @@ public sealed partial class MainWindow : Window
         void StartRename()
         {
             nameText.Visibility = Visibility.Collapsed;
-            nameBox.Text = ViewModel.GetChannelName(channel);
+            nameBox.Text = shownName = ViewModel.GetChannelName(channel);
             nameBox.Visibility = Visibility.Visible;
             nameBox.Focus(FocusState.Programmatic);
             nameBox.SelectAll();
@@ -1614,25 +1617,15 @@ public sealed partial class MainWindow : Window
                 FontFamily = new FontFamily("Cascadia Code, Consolas"),
                 Style = (Style)RootGrid.Resources["InlineValueTextBoxStyle"]
             };
-            // Typed gain applies on Enter (which moves focus away) or on leaving
-            // the field, not per keystroke.
-            gainTextBox.LostFocus += OnGainTextCommitted;
-            gainTextBox.KeyDown += (s, e) =>
+            string ShownGain() => ViewModel.GetChannelGain(channel).ToString("0.00", CultureInfo.InvariantCulture);
+            var gainField = new TypedText(gainTextBox, ShownGain, typed =>
             {
-                if (e.Key == Windows.System.VirtualKey.Enter)
-                {
-                    e.Handled = true;
-                    FocusSink.Focus(FocusState.Programmatic);
-                }
-                else if (e.Key == Windows.System.VirtualKey.Escape)
-                {
-                    // Cancel: put the current value back before the blur
-                    // that would otherwise apply what was typed.
-                    e.Handled = true;
-                    gainTextBox.Text = ViewModel.GetChannelGain(channel).ToString("0.00", CultureInfo.InvariantCulture);
-                    FocusSink.Focus(FocusState.Programmatic);
-                }
-            };
+                if (!float.TryParse(typed, NumberStyles.Float, CultureInfo.InvariantCulture, out float value)) return;
+                _isUpdatingGain = true;
+                ViewModel.SetChannelGain((int)channel.Id, Math.Clamp(value, -60, 10));
+                gainDrag.Show(ViewModel.GetChannelGain(channel));
+                _isUpdatingGain = false;
+            }, LeaveField);
             gainValuePanel.Children.Add(gainTextBox);
             gainValuePanel.Children.Add(new TextBlock { Text = "dB", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Foreground = unitBrush });
             gainValuePanel.PointerWheelChanged += (s, ev) =>
@@ -1645,7 +1638,7 @@ public sealed partial class MainWindow : Window
                 float newVal = Math.Clamp(current + direction * 0.01f, -60, 10);
                 _isUpdatingGain = true;
                 ViewModel.SetChannelGain((int)channel.Id, newVal);
-                gainTextBox.Text = newVal.ToString("0.00", CultureInfo.InvariantCulture);
+                gainField.Refresh();
                 gainDrag.Show(newVal);
                 _isUpdatingGain = false;
                 ev.Handled = true;
@@ -1954,7 +1947,7 @@ public sealed partial class MainWindow : Window
                 double gainLeftMargin = input == 1 ? -11 : -9;
                 var gainText = new TextBox
                 {
-                    Text = routeGain == 0f ? "0.00 dB" : string.Format(CultureInfo.InvariantCulture, "{0:+0.00;-0.00} dB", routeGain),
+                    Text = FormatRouteGain(routeGain),
                     FontSize = 10,
                     FontFamily = new FontFamily("Cascadia Code, Consolas"),
                     Foreground = GetRouteGainBrush(routed),
@@ -1965,55 +1958,32 @@ public sealed partial class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(gainLeftMargin, 3, 0, 0)
                 };
+                void SetRouteGain(float db)
+                {
+                    if (_currentOutputIndex < 0) return;
+                    ViewModel.SetMatrixRoute(capturedInput, _currentOutputIndex, ViewModel.GetMatrixRouting(capturedInput, _currentOutputIndex),
+                        Math.Clamp(db, -60f, 12f), ViewModel.GetMatrixInvert(capturedInput, _currentOutputIndex));
+                }
+                var routeField = new TypedText(gainText,
+                    () => _currentOutputIndex < 0 ? gainText.Text : FormatRouteGain(ViewModel.GetMatrixGain(capturedInput, _currentOutputIndex)),
+                    typed =>
+                    {
+                        if (float.TryParse(typed.Replace("dB", "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float val))
+                            SetRouteGain(val);
+                    }, LeaveField);
                 gainText.RightTapped += (s, e) =>
                 {
                     e.Handled = true;
-                    if (_currentOutputIndex < 0) return;
-                    bool en = ViewModel.GetMatrixRouting(capturedInput, _currentOutputIndex);
-                    bool inv = ViewModel.GetMatrixInvert(capturedInput, _currentOutputIndex);
-                    ViewModel.SetMatrixRoute(capturedInput, _currentOutputIndex, en, 0f, inv);
-                    // Shown now: a focused field is not refreshed, and its blur
-                    // would write the old text back.
-                    gainText.Text = "0.00 dB";
-                };
-                gainText.LostFocus += (s, e) =>
-                {
-                    if (_currentOutputIndex < 0 || s is not TextBox tb) return;
-                    var str = tb.Text.Replace("dB", "").Trim();
-                    if (float.TryParse(str, NumberStyles.Float, CultureInfo.InvariantCulture, out float val))
-                    {
-                        val = Math.Clamp(val, -60f, 12f);
-                        bool en = ViewModel.GetMatrixRouting(capturedInput, _currentOutputIndex);
-                        bool inv = ViewModel.GetMatrixInvert(capturedInput, _currentOutputIndex);
-                        ViewModel.SetMatrixRoute(capturedInput, _currentOutputIndex, en, val, inv);
-                    }
-                };
-                gainText.KeyDown += (s, e) =>
-                {
-                    if (e.Key == Windows.System.VirtualKey.Enter)
-                    {
-                        e.Handled = true;
-                        FocusSink.Focus(FocusState.Programmatic);
-                    }
-                    else if (e.Key == Windows.System.VirtualKey.Escape && _currentOutputIndex >= 0)
-                    {
-                        e.Handled = true;
-                        gainText.Text = ViewModel.GetMatrixGain(capturedInput, _currentOutputIndex)
-                            .ToString("0.00", CultureInfo.InvariantCulture) + " dB";
-                        FocusSink.Focus(FocusState.Programmatic);
-                    }
+                    SetRouteGain(0f);
+                    routeField.Refresh();
                 };
                 gainText.PointerWheelChanged += (s, ev) =>
                 {
                     ev.Handled = true;
                     if (_currentOutputIndex < 0) return;
                     int delta = ev.GetCurrentPoint(gainText).Properties.MouseWheelDelta;
-                    float step = delta > 0 ? 0.5f : -0.5f;
-                    float current = ViewModel.GetMatrixGain(capturedInput, _currentOutputIndex);
-                    float newGain = Math.Clamp(current + step, -60f, 12f);
-                    bool en = ViewModel.GetMatrixRouting(capturedInput, _currentOutputIndex);
-                    bool inv = ViewModel.GetMatrixInvert(capturedInput, _currentOutputIndex);
-                    ViewModel.SetMatrixRoute(capturedInput, _currentOutputIndex, en, newGain, inv);
+                    SetRouteGain(ViewModel.GetMatrixGain(capturedInput, _currentOutputIndex) + (delta > 0 ? 0.5f : -0.5f));
+                    routeField.Refresh();
                 };
                 _currentRouteGainTexts[input] = gainText;
                 cell.Children.Add(gainText);
@@ -4109,22 +4079,8 @@ public sealed partial class MainWindow : Window
         return string.Format(CultureInfo.InvariantCulture, "{0:0.#}", cm);
     }
 
-    /// <summary>Applies a typed gain when the field loses focus (Enter moves
-    /// focus away), not per keystroke. Unreadable text reverts.</summary>
-    private void OnGainTextCommitted(object sender, RoutedEventArgs e)
-    {
-        if (_isUpdatingGain) return;
-        if (sender is not TextBox textBox || textBox.Tag is not Channel channel) return;
-
-        _isUpdatingGain = true;
-        if (float.TryParse(textBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-        {
-            ViewModel.SetChannelGain((int)channel.Id, Math.Clamp(value, -60, 10));
-            _currentGainDrag?.Show(ViewModel.GetChannelGain(channel));
-        }
-        textBox.Text = ViewModel.GetChannelGain(channel).ToString("0.00", CultureInfo.InvariantCulture);
-        _isUpdatingGain = false;
-    }
+    /// <summary>Take the focus out of a value field, which applies its text.</summary>
+    private void LeaveField() => FocusSink.Focus(FocusState.Programmatic);
 
     private void SyncGainFromViewModel(int outputIndex)
     {
@@ -4188,12 +4144,15 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(circle, routed ? $"Disconnect from {outputName}" : $"Connect to {outputName}");
         ToolTipService.SetToolTip(nameText, routed ? $"Disconnect from {outputName}" : $"Connect to {outputName}");
         if (gainText.FocusState == FocusState.Unfocused)
-            gainText.Text = gain == 0f ? "0.00 dB" : string.Format(CultureInfo.InvariantCulture, "{0:+0.00;-0.00} dB", gain);
+            gainText.Text = FormatRouteGain(gain);
 
         var invText = _currentRouteInvTexts[input];
         invText.IsHitTestVisible = routed;
         invText.Foreground = GetRouteInvBrush(routed, inverted);
     }
+
+    private static string FormatRouteGain(float db) =>
+        db == 0f ? "0.00 dB" : string.Format(CultureInfo.InvariantCulture, "{0:+0.00;-0.00} dB", db);
 
     private static Brush GetRouteGainBrush(bool routed) =>
         new SolidColorBrush(routed ? Color.FromArgb(140, 255, 255, 255) : Color.FromArgb(45, 255, 255, 255));

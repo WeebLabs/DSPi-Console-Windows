@@ -106,6 +106,8 @@ public sealed class PresetLoudnessBlock
     public float RefSpl { get; set; }
     public float IntensityPct { get; set; }
     public int OutputMask { get; set; }
+    /// <summary>On in files from before firmware 1.1.7, which always compensated the treble.</summary>
+    public bool TrebleEnabled { get; set; } = true;
 }
 
 public sealed class PresetCrossfeedBlock

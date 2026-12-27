@@ -22,6 +22,7 @@ public class PresetSnapshot
     public bool LoudnessEnabled;
     public float LoudnessRefSpl;
     public float LoudnessIntensity;
+    public bool LoudnessTreble;
 
     public bool CrossfeedEnabled;
     public int CrossfeedPreset;
@@ -133,6 +134,7 @@ public class PresetSnapshot
             LoudnessEnabled = vm.LoudnessEnabled,
             LoudnessRefSpl = vm.LoudnessRefSPL,
             LoudnessIntensity = vm.LoudnessIntensity,
+            LoudnessTreble = vm.LoudnessTreble,
             CrossfeedEnabled = vm.CrossfeedEnabled,
             CrossfeedPreset = vm.CrossfeedPreset,
             CrossfeedFreq = vm.CrossfeedFreq,
@@ -350,6 +352,8 @@ public static class PresetDiff
             changes.Add($"Loudness ref SPL: {FormatVal(old.LoudnessRefSpl)} \u2192 {FormatVal(cur.LoudnessRefSpl)}");
         if (Math.Abs(old.LoudnessIntensity - cur.LoudnessIntensity) > 0.05f)
             changes.Add($"Loudness intensity: {FormatVal(old.LoudnessIntensity)}% \u2192 {FormatVal(cur.LoudnessIntensity)}%");
+        if (old.LoudnessTreble != cur.LoudnessTreble)
+            changes.Add($"Loudness treble: {(old.LoudnessTreble ? "On" : "Off")} \u2192 {(cur.LoudnessTreble ? "On" : "Off")}");
         if (old.LoudnessOutputMask != cur.LoudnessOutputMask)
             changes.Add($"Loudness outputs: {MaskList(old.LoudnessOutputMask)} \u2192 {MaskList(cur.LoudnessOutputMask)}");
 
@@ -568,7 +572,9 @@ public static class PresetDiff
             int id = (int)ch.Id;
             string oldName = old.ChannelNames.TryGetValue(id, out var on) ? on : ch.Name;
             string curName = cur.ChannelNames.TryGetValue(id, out var cn) ? cn : ch.Name;
-            if (oldName != curName)
+            // The device renames a channel nobody named when the source or an
+            // output type changes: not an edit of this preset.
+            if (oldName != curName && !(MainViewModel.IsDefaultChannelName(ch, oldName) && MainViewModel.IsDefaultChannelName(ch, curName)))
                 changes.Add($"{oldName} \u2192 {curName}");
         }
 

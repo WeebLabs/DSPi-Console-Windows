@@ -27,6 +27,15 @@ public class LoudnessDataTests
     }
 
     [Fact]
+    public void WithoutTrebleTheCurveIsFlatAboveOneKilohertz()
+    {
+        var full = LoudnessData.GetCompensationCurve(83, 43, 100);
+        var bass = LoudnessData.GetCompensationCurve(83, 43, 100, treble: false);
+        Assert.All(bass.Where(p => p.freq > 1000), p => Assert.Equal(0, p.db));
+        Assert.Equal(full.Where(p => p.freq <= 1000), bass.Where(p => p.freq <= 1000));
+    }
+
+    [Fact]
     public void IntensityScalesAndTheReferenceLevelNeedsNone()
     {
         var full = LoudnessData.GetCompensationCurve(83, 43, 100);

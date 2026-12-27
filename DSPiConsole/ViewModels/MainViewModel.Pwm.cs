@@ -113,7 +113,6 @@ public partial class MainViewModel
             }
             _dispatcher.TryEnqueue(() =>
             {
-                UpdateDynamicChannelNames();
                 OnPropertyChanged(nameof(AnySlotIsI2S));
                 OnPropertyChanged(nameof(AnySlotIsPwm));
                 OnPropertyChanged(OutputSlotsProperty);

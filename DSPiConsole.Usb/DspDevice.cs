@@ -1519,6 +1519,13 @@ public partial class DspDevice : ObservableObject, IDisposable
         return (response[0], response[1]);
     }
 
+    /// <summary>Compensate the treble as well as the bass (default on).</summary>
+    public bool SetLoudnessTreble(bool on) =>
+        ControlTransferOut(VC.DYN.LOUDNESS_TREBLE, 0, new[] { (byte)(on ? 1 : 0) });
+
+    public bool? GetLoudnessTreble() =>
+        ControlTransferIn(VC.DYN.LOUDNESS_TREBLE, 0, 1) is { Length: >= 1 } r ? r[0] != 0 : null;
+
     /// <summary>Set the per-output loudness compensation mask (0xFA, V19). uint16 LE.</summary>
     public bool SetLoudnessMask(ushort mask)
     {

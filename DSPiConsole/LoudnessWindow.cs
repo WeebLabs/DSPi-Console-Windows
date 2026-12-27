@@ -33,6 +33,7 @@ public sealed class LoudnessWindow : Window
     /// only when these change, not on every refresh.</summary>
     private (float, float)? _base;
     private readonly ParameterRow _ref, _intensity;
+    private readonly CheckBox _treble = new() { Content = "Treble", MinHeight = 0 };
     private readonly StackPanel _outputs = new() { Spacing = 10 };
     private readonly Grid _chips = new() { ColumnSpacing = 6 };
     private readonly List<ToggleButton> _chipButtons = new();
@@ -97,6 +98,7 @@ public sealed class LoudnessWindow : Window
         Content = root;
 
         _enable.Toggled += (_, _) => { if (!_updating) _vm.LoudnessEnabled = _enable.IsOn; };
+        _treble.Click += (_, _) => _vm.LoudnessTreble = _treble.IsChecked == true;
         _vm.PropertyChanged += OnVmPropertyChanged;
         Closed += (_, _) =>
         {
@@ -161,6 +163,15 @@ public sealed class LoudnessWindow : Window
         right.Children.Add(_ref);
         right.Children.Add(Rule());
         right.Children.Add(_intensity);
+        right.Children.Add(Rule());
+        var treble = new StackPanel { Spacing = 4 };
+        treble.Children.Add(_treble);
+        treble.Children.Add(new TextBlock
+        {
+            Text = "Turn off to compensate the bass only and leave the treble untouched.",
+            FontSize = 10, Foreground = _secondary, TextWrapping = TextWrapping.Wrap,
+        });
+        right.Children.Add(treble);
 
         // The per-output mask arrived in wire format V19; older firmware
         // compensates every output.
@@ -236,7 +247,7 @@ public sealed class LoudnessWindow : Window
     {
         float refSpl = _liveRef ?? _vm.LoudnessRefSPL, intensity = _liveIntensity ?? _vm.LoudnessIntensity;
         float phon = Math.Min(Math.Max(refSpl + PreviewVolumeDb, 20), refSpl);
-        var curve = LoudnessData.GetCompensationCurve(refSpl, phon, intensity);
+        var curve = LoudnessData.GetCompensationCurve(refSpl, phon, intensity, _vm.LoudnessTreble);
         var accent = (Color)Application.Current.Resources["SystemAccentColor"];
         _graph.SetCurves(new[] { new ToolCurveGraph.Series("Compensation", accent, curve.Select(p => (p.freq, p.db)).ToArray()) },
             _vm.LoudnessEnabled, badge: "Curve at -40dB");
@@ -251,7 +262,8 @@ public sealed class LoudnessWindow : Window
         _updating = false;
         _ref.Value = _vm.LoudnessRefSPL;
         _intensity.Value = _vm.LoudnessIntensity;
-        _ref.IsEnabled = _intensity.IsEnabled = connected;
+        _treble.IsChecked = _vm.LoudnessTreble;
+        _ref.IsEnabled = _intensity.IsEnabled = _treble.IsEnabled = connected;
         var committed = (_vm.LoudnessRefSPL, _vm.LoudnessIntensity);
         if (_base != committed) { _base = committed; _liveRef = _liveIntensity = null; }
         DrawCurve();

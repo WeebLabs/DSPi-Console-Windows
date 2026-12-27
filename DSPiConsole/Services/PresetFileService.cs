@@ -113,6 +113,7 @@ public static class PresetFileService
             RefSpl = vm.LoudnessRefSPL,
             IntensityPct = vm.LoudnessIntensity,
             OutputMask = vm.LoudnessOutputMask,
+            TrebleEnabled = vm.LoudnessTreble,
         };
 
         doc.Crossfeed = new PresetCrossfeedBlock
@@ -597,8 +598,10 @@ public static class PresetFileService
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(block.Name) && block.Name != vm.GetChannelName(channel))
-                vm.SetChannelName(channel, block.Name);
+            // A default name is written as this device's own, or it would count as
+            // the user's and no longer follow the source and output types.
+            if (!string.IsNullOrWhiteSpace(block.Name))
+                vm.SetChannelName(channel, MainViewModel.IsDefaultChannelName(channel, block.Name) ? vm.DefaultChannelName(channel) : block.Name);
 
             // An output's delay is one value in the firmware (the output-delay
             // SET also sets its channel delay), carried as OutputDelayMs, or as
@@ -765,6 +768,7 @@ public static class PresetFileService
         vm.LoudnessIntensity = doc.Loudness.IntensityPct;
         if (vm.LoudnessMaskSupported)
             vm.LoudnessOutputMask = MapOutputMask(vm, doc, doc.Loudness.OutputMask);
+        vm.LoudnessTreble = doc.Loudness.TrebleEnabled;
         vm.LoudnessEnabled = doc.Loudness.Enabled;
 
         // Crossfeed

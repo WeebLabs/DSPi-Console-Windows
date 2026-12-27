@@ -73,14 +73,15 @@ public static class LoudnessData
 
     /// <summary>
     /// Get the loudness compensation curve as an array of (frequency, dB) pairs.
+    /// Without treble the device leaves everything above the bass shelf flat.
     /// </summary>
-    public static (float freq, float db)[] GetCompensationCurve(float refSPL, float effectivePhon, float intensity)
+    public static (float freq, float db)[] GetCompensationCurve(float refSPL, float effectivePhon, float intensity, bool treble = true)
     {
         var result = new (float freq, float db)[Iso226Table.Length];
         for (int i = 0; i < Iso226Table.Length; i++)
         {
             var (f, af, lu, tf) = Iso226Table[i];
-            float db = LoudnessCompensationDB(tf, af, lu, refSPL, effectivePhon, intensity);
+            float db = !treble && f > 1000 ? 0 : LoudnessCompensationDB(tf, af, lu, refSPL, effectivePhon, intensity);
             result[i] = (f, db);
         }
         return result;
