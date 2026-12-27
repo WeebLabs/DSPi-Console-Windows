@@ -37,7 +37,7 @@ public sealed partial class ControlSurfacesPanel
 
     private sealed class TermList
     {
-        public readonly StackPanel Host = new() { Spacing = 8 };
+        public readonly StackPanel Host = new() { Spacing = EntrySpacing };
         public readonly List<TermCard> Cards = new();
         public DropDownButton Add = null!;
     }
@@ -119,7 +119,7 @@ public sealed partial class ControlSurfacesPanel
             "Untick to keep these triggers without using them. The automation then runs only by hand.");
         return e.EventOptions = new StackPanel
         {
-            Spacing = 8,
+            Spacing = 8, Margin = new Thickness(0, 6, 0, 0),
             Children =
             {
                 e.StartOnRow,

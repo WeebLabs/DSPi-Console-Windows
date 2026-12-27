@@ -195,7 +195,7 @@ public sealed partial class ControlSurfacesPanel
 
         // Actions live in their own host panel so one can be appended or dropped
         // without disturbing the rest of the card.
-        card.ActionHost = new StackPanel { Spacing = 8 };
+        card.ActionHost = new StackPanel { Spacing = EntrySpacing };
         body.Children.Add(card.ActionHost);
         for (int s = 0; s < _macroDrafts[idx].StepCount; s++) AppendActionCard(idx, card);
         card.NoActions = new TextBlock
@@ -244,11 +244,15 @@ public sealed partial class ControlSurfacesPanel
     /// one line.</summary>
     private static Grid EditorHeading(string title, FrameworkElement add, out TextBlock detail)
     {
-        var grid = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+        var grid = new Grid
+        {
+            ColumnSpacing = 8, Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(0, 14, 0, 2),
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = EntryEdge,
+        };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var text = new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var text = new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetHeadingLevel(text, AutomationHeadingLevel.Level3);
         detail = new TextBlock { FontSize = 11, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(detail, 1);
@@ -364,11 +368,24 @@ public sealed partial class ControlSurfacesPanel
 
     // ── Actions ──────────────────────────────────────────────────────────────
 
-    /// <summary>One entry of an automation's lists: a bordered card with its number,
-    /// its summary and its buttons, over the rows that edit it.</summary>
+    /// <summary>Wider than the gap between the rows inside an entry, so the rows of
+    /// one entry hold together.</summary>
+    private const double EntrySpacing = 14;
+
+    /// <summary>The faint edge of the dashboard cards. The stock card stroke is
+    /// black, which does not show on the dark theme.</summary>
+    private static SolidColorBrush EntryEdge => new(Color.FromArgb(0x33, 0x80, 0x80, 0x80));
+
+    /// <summary>One entry of an automation's lists: its number, its summary and its
+    /// buttons on a tinted strip, over the rows that edit it.</summary>
     private static Border EntryCard(int number, out TextBlock summary, out StackPanel rows, params Button[] buttons)
     {
-        var head = new Grid { ColumnSpacing = 6 };
+        var head = new Grid
+        {
+            ColumnSpacing = 6, Padding = new Thickness(12, 6, 8, 6), MinHeight = 36,
+            Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+            CornerRadius = new CornerRadius(7, 7, 0, 0),
+        };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.Children.Add(new TextBlock
@@ -385,15 +402,14 @@ public sealed partial class ControlSurfacesPanel
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             head.Children.Add(b);
         }
-        rows = new StackPanel { Spacing = 8 };
+        rows = new StackPanel { Spacing = 8, Margin = new Thickness(12, 10, 12, 12) };
         return new Border
         {
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
-            BorderBrush = Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var sb) && sb is Brush sbr
-                ? sbr : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
-            Padding = new Thickness(10, 8, 10, 10),
-            Child = new StackPanel { Spacing = 8, Children = { head, rows } },
+            BorderBrush = EntryEdge,
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Child = new StackPanel { Children = { head, rows } },
         };
     }
 
