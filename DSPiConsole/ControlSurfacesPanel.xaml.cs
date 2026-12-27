@@ -755,7 +755,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     }
 
     /// <summary>The menu by itself, for a button that adds something.</summary>
-    /// <param name="current">The noun to tick, if one is chosen.</param>
+    /// <param name="current">The noun to tick, or null for a menu without ticks,
+    /// which would only leave their space empty.</param>
     /// <param name="categories">The families in another order than the controls'.</param>
     private static MenuFlyout NounFlyout(IEnumerable<int> nouns, CsType type, int? current, Action<int> pick,
                                          IReadOnlyList<CsNounInfo.Category>? categories = null)
@@ -772,11 +773,14 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var flyout = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
         MenuFlyoutItemBase Item(int noun, CsNounInfo.Category? family)
         {
-            var item = new ToggleMenuFlyoutItem
+            string text = family == null ? CsNounInfo.Name(noun, type) : CsNounInfo.MenuLabel(noun, type, family);
+            if (current == null)
             {
-                Text = family == null ? CsNounInfo.Name(noun, type) : CsNounInfo.MenuLabel(noun, type, family),
-                IsChecked = noun == current,
-            };
+                var plain = new MenuFlyoutItem { Text = text };
+                plain.Click += (_, _) => pick(noun);
+                return plain;
+            }
+            var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = noun == current };
             item.Click += (_, _) =>
             {
                 item.IsChecked = noun == current;
@@ -793,6 +797,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             foreach (var (family, members) in families)
             {
                 var sub = new MenuFlyoutSubItem { Text = family?.Title ?? "Other" };
+                Controls.QuickSubmenu.Attach(sub);
                 foreach (int noun in members) sub.Items.Add(Item(noun, family));
                 flyout.Items.Add(sub);
             }

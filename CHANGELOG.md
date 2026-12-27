@@ -15,6 +15,7 @@
 - The Bluetooth, AirPlay and VBAN inputs are on one page, System > Wireless; control over Bluetooth has the Connectivity > Bluetooth page
 - The Bluetooth input switches take effect at once, without Apply
 - Reconnecting many times no longer slows the app down or stops it closing
+- The function menus of automations and controls open their submenus sooner, without an empty space before each name when adding
 - A new control starts on free pins; a refused external mute takes one Undo
 - Labels, help texts and messages are shorter and in plain language
 
