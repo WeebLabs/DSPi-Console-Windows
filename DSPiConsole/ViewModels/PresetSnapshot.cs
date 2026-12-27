@@ -341,13 +341,14 @@ public static class PresetDiff
         var changes = new List<string>();
 
         // Global
+        string InputName(int wire) => vm.GetChannelName(Channel.AllInputs[wire]);
         if (Math.Abs(old.InputPreampLDb - cur.InputPreampLDb) > 0.05f)
-            changes.Add($"Input L preamp: {FormatDb(old.InputPreampLDb)} → {FormatDb(cur.InputPreampLDb)}");
+            changes.Add($"{InputName(0)} preamp: {FormatDb(old.InputPreampLDb)} → {FormatDb(cur.InputPreampLDb)}");
         if (Math.Abs(old.InputPreampRDb - cur.InputPreampRDb) > 0.05f)
-            changes.Add($"Input R preamp: {FormatDb(old.InputPreampRDb)} → {FormatDb(cur.InputPreampRDb)}");
+            changes.Add($"{InputName(1)} preamp: {FormatDb(old.InputPreampRDb)} → {FormatDb(cur.InputPreampRDb)}");
         for (int i = 0; i < Math.Min(old.InputPreampExt.Length, cur.InputPreampExt.Length); i++)
             if (Math.Abs(old.InputPreampExt[i] - cur.InputPreampExt[i]) > 0.05f)
-                changes.Add($"Input {i + 3} preamp: {FormatDb(old.InputPreampExt[i])} → {FormatDb(cur.InputPreampExt[i])}");
+                changes.Add($"{InputName(i + 2)} preamp: {FormatDb(old.InputPreampExt[i])} → {FormatDb(cur.InputPreampExt[i])}");
         // The volumes and the input are in the preset only if it recalls them.
         string FormatMv(float v) => v <= -127.5f ? "mute" : FormatDb(v);
         if (cur.Recall.HasFlag(PresetRecall.MasterVolume) && Math.Abs(old.MasterVolumeDb - cur.MasterVolumeDb) > 0.05f)

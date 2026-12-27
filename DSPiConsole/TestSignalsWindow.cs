@@ -536,7 +536,7 @@ public sealed class TestSignalsWindow : Window
             IsEnabled = ControlsEnabled,
         };
         picker.Picked += i => Update(d => d.P1 = i);
-        ToolTipService.SetToolTip(picker, "Sample-peak-normalized sequences with a known inter-sample true-peak over. Set the level at or below the headroom the over should fit into.");
+        ToolTipService.SetToolTip(picker, "Test tones whose real peak is higher than their samples show. Set the level low enough to leave room for that.");
         return picker;
     }
 

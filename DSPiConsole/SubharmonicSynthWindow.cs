@@ -222,17 +222,17 @@ public sealed class SubharmonicSynthWindow : Window
         left.Children.Add(Rule());
         left.Children.Add(SectionLabel("LEVELS"));
         _low = BandRow("24 - 36 Hz", "48 - 72 Hz", SubharmField.Low, v => _vm.SubharmLowDb = v,
-            "Level of the sub synthesized from program content between 48 and 72 Hz. At 0 dB it comes out 1.4 dB below the bass that produced it, which is the divider's own gain.");
+            "How much deep bass is added from sounds between 48 and 72 Hz.");
         left.Children.Add(_low);
         left.Children.Add(Rule());
         _high = BandRow("36 - 56 Hz", "72 - 112 Hz", SubharmField.High, v => _vm.SubharmHighDb = v,
-            "Level of the sub synthesized from program content between 72 and 112 Hz. This band has its own divider, so a bass note here and a kick in the band below are tracked independently.");
+            "How much deep bass is added from sounds between 72 and 112 Hz.");
         left.Children.Add(_high);
         if (extended)
         {
             left.Children.Add(Rule());
             _top = BandRow("56 - 80 Hz", "112 - 160 Hz", SubharmField.Top, v => _vm.SubharmTopDb = v,
-                "Level of the sub synthesized from program content between 112 and 160 Hz. It ships off: this band reaches up into the range where a divided sub starts to compete with the program's own fundamentals. Turn it up for a subwoofer that cannot reach the lowest octave.");
+                "How much deep bass is added from sounds between 112 and 160 Hz. Off to start with; turn it up for a subwoofer that cannot reach the lowest notes.");
             left.Children.Add(_top);
         }
         else _top = null;
@@ -267,7 +267,7 @@ public sealed class SubharmonicSynthWindow : Window
             ScrollStep = 0.5f,
             MaxDecimals = 1,
             Ends = ("Off", $"+{SubharmLimits.BoostMaxDb:0} dB"),
-            Help = "A gentle bell at 70 Hz, Q 0.9, applied to the whole output after the subs are summed. It fills the gap between the synthesized sub and the program's own mid-bass. Meant to stay gentle, as on the dbx.",
+            Help = "A gentle boost around 70 Hz that joins the added deep bass to the rest of the sound.",
         };
         right.Children.Add(_boost);
         right.Children.Add(Rule());
@@ -327,7 +327,7 @@ public sealed class SubharmonicSynthWindow : Window
         {
             ScrollStep = 5,
             MaxDecimals = 0,
-            Help = "How far the material this mode does not favour is gated down. At 0% the selectivity is inaudible whatever the mode is set to; 100% is full gating.",
+            Help = "How much the other kind of bass is turned down. At 0% both kinds are treated the same.",
         };
         _hold = new ParameterRow("Hold", "ms", SubharmLimits.HoldMinMs, SubharmLimits.HoldMaxMs,
             set: v => _vm.SubharmSelectHoldMs = v, live: v => _vm.SendSubharmLive(SubharmField.Hold, v))
@@ -352,7 +352,7 @@ public sealed class SubharmonicSynthWindow : Window
         section.Children.Add(LabelRow("OUTPUTS", _maskPresets));
 
         var chips = new Grid { ColumnSpacing = 6 };
-        ToolTipService.SetToolTip(chips, "Select the outputs that can actually play 24 to 80 Hz. Subharm runs before the crossover, so a satellite with a highpass loses the sub again: mask it off and save the CPU instead.");
+        ToolTipService.SetToolTip(chips, "Choose the outputs whose speakers can play deep bass, from 24 to 80 Hz. Leave small speakers out.");
         var outputs = _vm.ActiveOutputs;
         for (int o = 0; o < _vm.NumOutputChannels; o++)
         {
@@ -395,7 +395,7 @@ public sealed class SubharmonicSynthWindow : Window
             row.Children.Add(titles);
             Grid.SetColumn(_linkPairs, 1);
             row.Children.Add(_linkPairs);
-            ToolTipService.SetToolTip(row, "Synthesize one sub per output pair from its mono sum and feed it to both channels, as the dbx does. Bass is near-mono in most material, and two independent dividers can land on opposite polarities, which cancels a centred note's sub between the speakers.");
+            ToolTipService.SetToolTip(row, "Makes one deep bass signal for both speakers of a pair. This suits most music and stops the two from cancelling each other.");
             section.Children.Add(row);
         }
         else _linkPairs = null;
@@ -432,8 +432,8 @@ public sealed class SubharmonicSynthWindow : Window
         _solo.Background = new SolidColorBrush(solo ? Color.FromArgb(255, 255, 159, 10) : Color.FromArgb(31, 128, 128, 128));
         _solo.Foreground = solo ? new SolidColorBrush(Colors.White) : _secondary;
         ToolTipService.SetToolTip(_solo, solo
-            ? "The selected outputs are carrying the synthesized sub only: the program signal is muted on them. Closing this window switches it off."
-            : "Mute the program signal on the selected outputs so the synthesized sub can be heard or measured on its own. Never saved to a preset.");
+            ? "The selected outputs now play only the added deep bass. Closing this window switches that off."
+            : "Play only the added deep bass on the selected outputs, to hear or measure it. This is never saved in a preset.");
 
         if (_graph == null) return;
 
@@ -468,22 +468,22 @@ public sealed class SubharmonicSynthWindow : Window
             _select.IsEnabled = connected;
             _selectSummary!.Text = mode switch
             {
-                SubharmSelectMode.Percussive => "A short sub burst after each attack: extends kicks, not the bass line.",
-                SubharmSelectMode.Sustained => "The sub opens once a band has been ringing: extends bass notes, not kicks.",
-                _ => "Every band signal is treated alike.",
+                SubharmSelectMode.Percussive => "Adds deep bass to kicks and other short hits.",
+                SubharmSelectMode.Sustained => "Adds deep bass to held bass notes.",
+                _ => "Adds deep bass to kicks and held notes alike.",
             };
             ToolTipService.SetToolTip(_selectPicker, mode switch
             {
-                SubharmSelectMode.Percussive => "A short sub burst after each attack, so a kick can be extended without extending the bass line under it. The most robust of the three: a held note gets nothing between kicks.",
-                SubharmSelectMode.Sustained => "The sub opens only after a band has been ringing, so bass notes are extended and kicks are not. A kick landing in the same band ducks the held note's sub, which pumps on a four-on-the-floor line: shorten the hold or lower the depth to soften it.",
-                _ => "Every band signal is treated alike. Choose percussive or sustained to weight the synthesized sub toward one kind of bass material; the gate decides per band from time behaviour, so it cannot separate two sources sounding at once in the same band.",
+                SubharmSelectMode.Percussive => "Adds deep bass to kicks and other short hits, and leaves held bass notes alone.",
+                SubharmSelectMode.Sustained => "Adds deep bass to held bass notes, and leaves kicks alone. If the bass seems to pump, shorten the hold or lower the depth.",
+                _ => "Adds deep bass to kicks and held notes alike.",
             });
             _selectRows!.Visibility = mode != SubharmSelectMode.All ? Visibility.Visible : Visibility.Collapsed;
             _depth!.Value = _vm.SubharmSelectDepthPct;
             _hold!.Value = _vm.SubharmSelectHoldMs;
             _hold.Help = mode == SubharmSelectMode.Percussive
                 ? "The length of the sub burst after each attack."
-                : "How long a band must ring before its sub opens. Every note's first hold period has no sub, so staccato bass lines get little.";
+                : "How long a note must last before deep bass is added to it. Short notes get little.";
         }
 
         int mask = _vm.SubharmOutputMask;

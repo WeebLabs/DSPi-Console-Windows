@@ -49,19 +49,19 @@ public sealed class PsychoacousticBassWindow : Window
 
         _cutoff = Row("Cutoff Frequency", "Hz", PsybassLimits.CutoffMinHz, PsybassLimits.CutoffMaxHz, MainViewModel.PsybassField.Cutoff,
             v => _vm.PsybassCutoffHz = v, 1, 0,
-            "The speaker's low-frequency limit. Content below this feeds the harmonic generator; generated harmonics span roughly this to 4x.");
+            "The lowest note your speaker can play. Bass below this is replaced by overtones it can play.");
         _harmonics = Row("Harmonics", "dB", PsybassLimits.HarmonicsMinDb, PsybassLimits.HarmonicsMaxDb, MainViewModel.PsybassField.Harmonics,
             v => _vm.PsybassHarmonicsDb = v, 0.5f, 1,
             "Level of the synthesized harmonics. The primary amount-of-effect control. Higher = more perceived bass.");
         _drive = Row("Drive", "dB", PsybassLimits.DriveMinDb, PsybassLimits.DriveMaxDb, MainViewModel.PsybassField.Drive,
             v => _vm.PsybassDriveDb = v, 0.5f, 1,
-            "Pre-gain into the odd-harmonic soft clipper. Higher makes the effect audible on quieter passages. Mostly affects aggressive character.");
+            "How hard the bass is pushed into the effect. Higher makes it audible in quiet passages too.");
         _character = Row("Character", "%", PsybassLimits.CharacterMinPct, PsybassLimits.CharacterMaxPct, MainViewModel.PsybassField.Character,
             v => _vm.PsybassCharacterPct = v, 1, 0, null);
         _character.Ends = ("Warm", "Aggressive");
         _original = Row("Original Bass", "dB", PsybassLimits.OriginalMinDb, PsybassLimits.OriginalMaxDb, MainViewModel.PsybassField.Original,
             v => _vm.PsybassOriginalDb = v, 1, 1,
-            "Level of the un-reproducible fundamental below the cutoff. Lower attenuates it, freeing driver excursion and headroom. -60 dB is full removal. Speaker protection.");
+            "How much of the bass below the speaker's limit is kept. Lower protects the speaker; -60 dB removes it completely.");
 
         var start = new MenuFlyout();
         foreach (var p in StartingPoints)
@@ -209,7 +209,7 @@ public sealed class PsychoacousticBassWindow : Window
         outputs.Children.Add(LabelRow(SectionLabel("OUTPUTS"), _maskPresets));
         outputs.Children.Add(new TextBlock
         {
-            Text = "Enhance only the small-speaker outputs. Mask off the sub and any full-range outputs - synthesizing harmonics on a channel that can reproduce real bass is counterproductive.",
+            Text = "Choose only the outputs with small speakers. Leave out subwoofers and full-range speakers.",
             FontSize = 9, Foreground = _secondary, TextWrapping = TextWrapping.Wrap,
         });
         outputs.Children.Add(_chips);

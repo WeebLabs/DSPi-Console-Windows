@@ -312,6 +312,17 @@ public partial class MainViewModel
         WriteLinkedGain(channel, db, InputPreampAt(channel), KeepsDifferences(channel, CsLinkSettings.Gain));
     }
 
+    /// <summary>The same for an output's gain.</summary>
+    public void SetOutputGainAlone(int channelId, float db)
+    {
+        if (GetOutputIndex(channelId) < 0) return;
+        int channel = LinkChannel(channelId);
+        db = MathF.Round(db, 1);
+        if (Math.Abs(LinkGain(channel) - db) < 0.005f) return;
+        WriteLinkedGain(channel, db, LinkGain(channel), KeepsDifferences(channel, CsLinkSettings.Gain));
+        OnPropertyChanged(nameof(ChannelGains));
+    }
+
     private void WriteLinkedDelay(int channel, float ms)
     {
         bool solo = MovesAlone(channel, CsLinkSettings.Delay);

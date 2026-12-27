@@ -90,7 +90,7 @@
                 </ComboBox>
             </controls:SettingsCard>
             <controls:SettingsCard x:Name="DialnormCard" Header="Even out dialogue levels between programmes"
-                                   Description="Apply levels dialogue across programmes, like an AV receiver. Ignore plays the stream as coded.">
+                                   Description="Apply keeps speech at a similar volume in every film or programme, as an AV receiver does. Ignore leaves the volume as it was recorded.">
                 <ComboBox x:Name="DialnormCombo" MinWidth="100" SelectionChanged="OnDecodeOptionChanged">
                     <ComboBoxItem Content="Ignore" Tag="0"/>
                     <ComboBoxItem Content="Apply" Tag="1"/>

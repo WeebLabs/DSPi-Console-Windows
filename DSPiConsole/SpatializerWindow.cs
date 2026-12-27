@@ -33,9 +33,9 @@ namespace DSPiConsole;
 /// </summary>
 public sealed class SpatializerWindow : Window
 {
-    private const string XtcCaption = "Each speaker also sends an inverted, delayed copy of the other side that cancels its leak to the far ear, so the image reaches beyond the speakers. Sit centred: the sweet spot is narrow.";
-    private const string HeadphoneCaption = "Width scales the difference between the channels; the centre stays where it is. These pairs are also crossfed for headphones.";
-    private const string SpeakerCaption = "Width scales the difference between the channels; anything in the centre stays put, so the mono sum is unchanged.";
+    private const string XtcCaption = "Stops each ear from hearing the opposite speaker, so the sound spreads wider than the speakers. It works best when you sit in the middle.";
+    private const string HeadphoneCaption = "Makes stereo wider or narrower; the centre stays where it is. These pairs also use crossfeed for headphones.";
+    private const string SpeakerCaption = "Makes stereo wider or narrower; the centre stays where it is.";
 
     private static readonly Color Orange = Color.FromArgb(255, 255, 159, 10);
 
@@ -351,13 +351,13 @@ public sealed class SpatializerWindow : Window
         _xtcRows = new StackPanel { Spacing = 14 };
         _xtcRows.Children.Add(SectionLabel("CROSSTALK CANCELLATION"));
         _span = Param("Speaker Angle", "°", SpatialLimits.SpanMin, SpatialLimits.SpanMax, 0.5f, 1,
-            "Each speaker's angle from straight ahead, seen from your seat. It sets the cancellation delay, so measure it: ±10° suits a desktop pair, a standard stereo triangle is ±30°.",
+            "The angle of each speaker from straight ahead, seen from your seat. Speakers beside a monitor are about 10°, a normal stereo setup about 30°.",
             _vm.SetSpatialSpan, ("Close", "Wide"));
         _atten = Param("Attenuation", "dB", SpatialLimits.AttenMin, SpatialLimits.AttenMax, 0.5f, 1,
-            "How much quieter each cancelling pass is. Less attenuation cancels deeper and widens more, but costs headroom (up to +12 dB at 2.5 dB).",
+            "How strong the effect is. Lower values widen more, but can make some sounds up to 12 dB louder.",
             _vm.SetSpatialAtten);
         _mid = Param("Mid Amount", "%", SpatialLimits.MidMin, SpatialLimits.MidMax, 1, 0,
-            "100 % is the full canceller: each ear gets exactly its own channel. Lower values leave the centre untouched and cancel only the side signal, trading cancellation for less colouration of voices.",
+            "At 100% the effect is complete. Lower values keep voices in the centre more natural.",
             _vm.SetSpatialMid);
         _xtcRows.Children.Add(_span);
         _xtcRows.Children.Add(Rule());
@@ -443,11 +443,11 @@ public sealed class SpatializerWindow : Window
         if (Spatial.Enabled && sel == 0)
             _warnings.Children.Add(Warning("No output pair is selected, so nothing is processed."));
         if (IsXtc && phones != 0)
-            _warnings.Children.Add(Warning($"Crossfeed also runs on pair {PairList(phones)}. Crosstalk cancellation is for loudspeakers and crossfeed for headphones; on headphones use Width."));
+            _warnings.Children.Add(Warning($"Crossfeed is also on for pair {PairList(phones)}. Crosstalk cancellation is for speakers and crossfeed for headphones. On headphones, use Width instead."));
         else if (phones != 0 && Spatial.Enabled)
-            _warnings.Children.Add(Warning($"Crossfeed also runs on pair {PairList(phones)}. They work together, but crossfeed narrows what Width widens.", caution: false));
+            _warnings.Children.Add(Warning($"Crossfeed is also on for pair {PairList(phones)}. Crosstalk cancellation is for speakers and crossfeed for headphones. On headphones, use Width instead.", caution: false));
         if (IsXtc && UnlinkedLimiterPairs() is var unlinked && unlinked != 0)
-            _warnings.Children.Add(Warning($"The output limiter on pair {PairList(unlinked)} is not linked. Unlinked limiting breaks the cancellation; put both outputs in one link group."));
+            _warnings.Children.Add(Warning($"The output limiters of pair {PairList(unlinked)} are not linked, which breaks the effect when they act. Put both outputs in one link group."));
         _warnings.Visibility = _warnings.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -560,8 +560,8 @@ public sealed class SpatializerWindow : Window
             _boostIcon.Foreground = b > 3 ? new SolidColorBrush(Orange) : _secondary;
             _boostText.Text = b > 0.05f ? Invariant($"Can boost by up to {b:+0.0;-0.0;0.0} dB") : "No boost above the input level";
             ToolTipService.SetToolTip(_boostLine, xtc
-                ? "The canceller is a resonant loop: some frequencies come out louder than they went in. Lower the trim or use the output limiter on these outputs."
-                : "Content that differs between the channels (anti-phase in the extreme) is raised by the larger width. Lower the trim or use the output limiter.");
+                ? "The effect makes some frequencies louder. Lower the trim, or use the output limiter on these outputs."
+                : "A larger width makes some sounds louder. Lower the trim, or use the output limiter on these outputs.");
         }
 
         // Output pairs.

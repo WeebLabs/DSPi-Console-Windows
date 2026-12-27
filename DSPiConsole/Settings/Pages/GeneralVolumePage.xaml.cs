@@ -248,7 +248,7 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
     /// option, what it actually runs as. After the macOS Console.</summary>
     private string LatencyCaption(byte selected)
     {
-        var text = "Lower values reduce the delay from input to output. Higher values may benefit sources exhibiting high jitter in the event of audio stutters.";
+        var text = "Lower values make the sound arrive sooner. Choose a higher value if the audio stutters.";
         if (Vm!.OutputLatencyOptions.FirstOrDefault(o => o.Id == selected) is { Id: not 0 } option
             && option.Available && option.EffectiveUs != option.LatencyUs)
         {

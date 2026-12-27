@@ -241,7 +241,7 @@ public sealed class TubeModellerWindow : Window
         values.Children.Add(_third);
         var harmonics = Row(SectionLabel("AT FULL SCALE"), values);
         harmonics.Margin = new Thickness(0, -6, 0, 0);
-        ToolTipService.SetToolTip(harmonics, "Level of the second and third harmonic relative to the fundamental, for a full-scale sine through the static curve after mix and trim. Sag lowers the drive on sustained loud passages and the output stage adds its own low-frequency lift, so the running figures sit somewhat lower.");
+        ToolTipService.SetToolTip(harmonics, "How strongly this setting colours the sound: the second and third harmonic, measured with a full-scale tone.");
         left.Children.Add(harmonics);
         left.Children.Add(Rule());
 
@@ -250,13 +250,13 @@ public sealed class TubeModellerWindow : Window
         left.Children.Add(BuildTypeRow());
         _drive = Param("Drive", "dB", TubeLimits.DriveMinDb, TubeLimits.DriveMaxDb, TubeParam.DriveDb, v => _vm.TubeDriveDb = v, v => Shaper(drive: v));
         _drive.ScrollStep = 0.5f; _drive.MaxDecimals = 1;
-        _drive.Help = "Gain ahead of the shaper. At 0 dB a full-scale signal just reaches the knee, so this alone sets how hard the stage is driven. The shaper carries matching makeup gain, so clean material keeps its level at every drive; harmonics and sag rise with it.";
+        _drive.Help = "How hard the sound is pushed into the tube. More drive gives more colour, while the volume stays about the same.";
         _mix = Param("Mix", "%", TubeLimits.MixMinPct, TubeLimits.MixMaxPct, TubeParam.MixPct, v => _vm.TubeMixPct = v, v => Shaper(mix: v));
         _mix.ScrollStep = 1;
-        _mix.Help = "Blend of the processed signal with the untouched input. The dry path is sample-aligned with the wet one, so blending never combs.";
+        _mix.Help = "How much of the tube sound is mixed with the original sound.";
         _trim = Param("Output Trim", "dB", TubeLimits.TrimMinDb, TubeLimits.TrimMaxDb, TubeParam.TrimDb, v => _vm.TubeTrimDb = v, v => Shaper(trim: v));
         _trim.ScrollStep = 0.5f; _trim.MaxDecimals = 1;
-        _trim.Help = "Level of the processed signal only. A hard-driven, strongly asymmetric setting can push the wet path above full scale; watch the output clip indicators and bring it back here.";
+        _trim.Help = "The volume of the tube sound on its own. Turn it down if heavy drive makes an output clip.";
         left.Children.Add(_drive);
         left.Children.Add(_mix);
         left.Children.Add(_trim);
@@ -268,16 +268,16 @@ public sealed class TubeModellerWindow : Window
         right.Children.Add(Row(SectionLabel("CHARACTER"), _characterSource));
         _bias = Param("Bias", "%", TubeLimits.BiasMinPct, TubeLimits.BiasMaxPct, TubeParam.BiasPct, v => _vm.TubeBiasPct = v, v => Shaper(bias: v));
         _bias.ScrollStep = 1;
-        _bias.Help = "Shifts the operating point along the curve. Positive values give the classic warm second harmonic that grows with level; negative values give the same amount with the even products inverted, which only matters when mixed with the dry signal.";
+        _bias.Help = "Adds the warm second harmonic that tubes are known for. Further from the centre gives more of it.";
         _asym = Param("Asymmetry", "dB", TubeLimits.AsymMinDb, TubeLimits.AsymMaxDb, TubeParam.AsymDb, v => _vm.TubeAsymDb = v, v => Shaper(asym: v));
         _asym.ScrollStep = 0.5f; _asym.MaxDecimals = 1;
-        _asym.Help = "How much later the negative half reaches its knee than the positive half. Adds even-order content at heavy drive. Zero is symmetric, as in a push-pull stage.";
+        _asym.Help = "Makes the two halves of the wave distort differently, which adds warmth at heavy drive. Zero treats both the same.";
         _hardness = Param("Knee Hardness", "%", TubeLimits.HardnessMinPct, TubeLimits.HardnessMaxPct, TubeParam.HardnessPct, v => _vm.TubeHardnessPct = v, v => Shaper(hardness: v));
         _hardness.ScrollStep = 1;
-        _hardness.Help = "Blends from a soft cubic knee (0%) to a harder quintic one (100%). Clean material stays at the same level at every setting; only how abruptly the stage runs out changes.";
+        _hardness.Help = "How suddenly the tube starts to distort. Low is gradual, high is abrupt. Quiet sound is not changed.";
         _sag = Param("Sag", "%", TubeLimits.SagMinPct, TubeLimits.SagMaxPct, TubeParam.SagPct, v => _vm.TubeSagPct = v);
         _sag.ScrollStep = 1;
-        _sag.Help = "Supply-sag compression: sustained heavy drive pulls the gain down slowly, then recovers. The rectifier below scales the depth and sets the timing.";
+        _sag.Help = "Loud passages pull the volume down a little and it then recovers, as in an old tube amplifier.";
         right.Children.Add(_bias);
         right.Children.Add(_asym);
         right.Children.Add(_hardness);
@@ -290,7 +290,7 @@ public sealed class TubeModellerWindow : Window
         rect.Children.Add(_rectifier);
         _rectifierSummary = Caption();
         rect.Children.Add(_rectifierSummary);
-        ToolTipService.SetToolTip(rect, "The power-supply rectifier sets how deep and how slow the sag is. Solid state switches sag off entirely; the valve rectifiers get progressively softer and slower from GZ34 to 5Y3.");
+        ToolTipService.SetToolTip(rect, "The type of power supply, which sets how deep and how slow the sag is. Solid state has no sag; 5Y3 has the most.");
         right.Children.Add(rect);
         right.Children.Add(Rule());
 
@@ -301,16 +301,16 @@ public sealed class TubeModellerWindow : Window
         _xfmr = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
         _xfmr.Toggled += (_, _) => { if (!_updating) _vm.TubeXfmrEnabled = _xfmr.IsOn; };
         var stageHeader = Row(stageTitles, _xfmr);
-        ToolTipService.SetToolTip(stageHeader, "A tube amplifier's high source impedance lets the speaker's own impedance curve shape the response: a broad bump at the woofer resonance and a small lift at the top. Nothing here is nonlinear, and the firmware skips the whole stage while it is off.");
+        ToolTipService.SetToolTip(stageHeader, "Imitates how a tube amplifier drives a speaker: slightly more bass around the woofer's resonance and a small lift in the treble.");
         right.Children.Add(stageHeader);
         _xfmrRows = new StackPanel { Spacing = 14 };
         _damping = Param("Damping Factor", "", TubeLimits.XfmrDampingMin, TubeLimits.XfmrDampingMax, TubeParam.XfmrDamping, v => _vm.TubeXfmrDamping = v);
         _damping.ScrollStep = 0.5f; _damping.MaxDecimals = 1; _damping.Ends = ("1 (loose)", "20 (tight)");
-        _damping.Help = "The speaker's nominal impedance divided by the amplifier's source impedance. A single-ended triode amplifier without feedback sits around 2 to 3; a push-pull pentode amplifier with feedback around 8 to 15. It sets the size of both the bell and the top lift.";
+        _damping.Help = "Lower values make the bass and treble lift stronger. Single-ended tube amplifiers are around 2 to 3, push-pull amplifiers around 8 to 15.";
         _lift = Caption();
         _res = Param("Speaker Resonance", "Hz", TubeLimits.XfmrResMinHz, TubeLimits.XfmrResMaxHz, TubeParam.XfmrResHz, v => _vm.TubeXfmrResHz = v);
         _res.ScrollStep = 1; _res.Ends = ("30 Hz", "150 Hz");
-        _res.Help = "Where the loudspeaker resonates in its enclosure, which is where the bell sits. Q is fixed at 0.707, so the bump is broad. 85 Hz suits a typical small to medium woofer; larger drivers sit lower.";
+        _res.Help = "The resonance of your speaker, where the bass lift sits. 85 Hz suits a small or medium woofer; larger ones are lower.";
         _xfmrRows.Children.Add(_damping);
         _xfmrRows.Children.Add(_lift);
         _xfmrRows.Children.Add(_res);
@@ -343,7 +343,7 @@ public sealed class TubeModellerWindow : Window
         row.Children.Add(Row(new TextBlock { Text = "Tube", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center }, _typeButton));
         _typeCaption = Caption();
         row.Children.Add(_typeCaption);
-        ToolTipService.SetToolTip(row, "Loads the bias, asymmetry, knee hardness and sag of a real tube. Drive, mix, the rectifier and the output stage are left alone. Editing any of the four character controls switches this to Custom.");
+        ToolTipService.SetToolTip(row, "Sets the four character controls to match a real tube. Changing any of them afterwards switches this to Custom.");
         return row;
     }
 
@@ -389,15 +389,15 @@ public sealed class TubeModellerWindow : Window
         shelf.Children.Add(ShelfGroup("Preamp triodes", 1, 8));
         shelf.Children.Add(ShelfGroup("Preamp pentodes", 9, 10));
         shelf.Children.Add(ShelfGroup("Power stages", 11, 16));
-        ToolTipService.SetToolTip(shelf, "Loads the character of a real tube: its bias, asymmetry, knee hardness and sag. Drive, mix and everything in Advanced keep their values.");
+        ToolTipService.SetToolTip(shelf, "Sets the character of a real tube. Drive, mix and the Advanced settings stay as they are.");
         right.Children.Add(shelf);
         right.Children.Add(Rule());
         _drive = Param("Drive", "dB", TubeLimits.DriveMinDb, TubeLimits.DriveMaxDb, TubeParam.DriveDb, v => _vm.TubeDriveDb = v);
         _drive.ScrollStep = 0.5f; _drive.MaxDecimals = 1; _drive.Ends = ("Clean", "Overdrive");
-        _drive.Help = "How hard the tube is driven. Drive moves the knee, not the level: at the -12 dB default the knee sits 12 dB above full scale and the colour is subtle, the -30 dB floor is close to transparent, and the top of the range is overdrive.";
+        _drive.Help = "How hard the sound is pushed into the tube. The lowest setting is almost clean, -12 dB is subtle, and the top is overdriven.";
         _mix = Param("Mix", "%", TubeLimits.MixMinPct, TubeLimits.MixMaxPct, TubeParam.MixPct, v => _vm.TubeMixPct = v);
         _mix.ScrollStep = 1; _mix.Ends = ("Dry", "All tube");
-        _mix.Help = "Blends the tube with the untouched signal. Below 100% the original transients stay intact under the colour, which is the easiest way to use heavy drive subtly.";
+        _mix.Help = "How much of the tube sound is mixed with the original. Below 100%, drums and other sharp sounds stay cleaner.";
         right.Children.Add(_drive);
         right.Children.Add(_mix);
         right.Children.Add(Rule());
@@ -445,7 +445,7 @@ public sealed class TubeModellerWindow : Window
         _maskPresets = MenuButton("Presets", maskMenu);
         section.Children.Add(Row(SectionLabel("OUTPUTS"), _maskPresets));
         var chips = new Grid { ColumnSpacing = 6 };
-        ToolTipService.SetToolTip(chips, "Tube runs before the crossover and the per-output EQ, where a real preamp sits: a sub output saturates the full-band program and then low-passes the result.");
+        ToolTipService.SetToolTip(chips, "The tube effect comes before the crossover and the output EQ.");
         var outputs = _vm.ActiveOutputs;
         for (int o = 0; o < _vm.NumOutputChannels; o++)
         {

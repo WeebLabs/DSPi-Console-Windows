@@ -246,7 +246,7 @@ public sealed class UpmixerWindow : Window
         _centreGauge = new MiniGauge("Centre", GenColors[Upmix.GenC], _secondary);
 
         _strength = Row("Strength", "%", UpmixLimits.StrengthMinPct, UpmixLimits.StrengthMaxPct, 0, 1, UpmixParam.Strength, _vm.SetUpmixStrength,
-            "Centre extraction strength; scales both C and how much centre is removed from A and B. In Sinner mode this is the fixed centre gain.");
+            "How much of the centre is taken out of the left and right and sent to the centre speaker.");
         _width = Row("Centre Width", "%", UpmixLimits.WidthMinPct, UpmixLimits.WidthMaxPct, 0, 1, UpmixParam.CenterWidth, _vm.SetUpmixCenterWidth,
             "How much extracted centre stays in Front A and B. 0 = full removal (a discrete centre); 100 = A and B untouched.");
         _presence = Row("Presence", "dB", UpmixLimits.PresenceMinDb, UpmixLimits.PresenceMaxDb, 1, 0.5f, UpmixParam.Presence, _vm.SetUpmixPresence,
@@ -264,7 +264,7 @@ public sealed class UpmixerWindow : Window
         _decorr = Row("Decorrelation", "%", UpmixLimits.DecorrMinPct, UpmixLimits.DecorrMaxPct, 0, 1, UpmixParam.Decorr, _vm.SetUpmixDecorr,
             "Allpass decorrelator amount: higher makes the ambience more diffuse. 0 disables it.");
         _backOffset = Row("Back Offset", "ms", UpmixLimits.BackOffsetMinMs, UpmixLimits.BackOffsetMaxMs, 1, 0.5f, UpmixParam.BackOffset, _vm.SetUpmixBackOffset,
-            "How much later the back pair arrives than the sides. Applies once a back speaker is assigned. The firmware caps the total back delay at about 21 ms; more distance comes from the back outputs' own delay.");
+            "How much later the back speakers play than the side speakers. The most the device can add is about 21 ms.");
         _hpf = Row("High-pass", "Hz", UpmixLimits.SurHpfMinHz, UpmixLimits.SurHpfMaxHz, 0, 5, UpmixParam.SurroundHpf, _vm.SetUpmixSurroundHpf,
             "Ambience high-pass, shared by sides and backs. Not an LFE crossover.");
         _lpf = Row("Low-pass", "Hz", UpmixLimits.SurLpfMinHz, UpmixLimits.SurLpfMaxHz, 0, 100, UpmixParam.SurroundLpf, _vm.SetUpmixSurroundLpf,
@@ -437,7 +437,7 @@ public sealed class UpmixerWindow : Window
             _profileTabs.Children.Add(b);
             _profileTabParts.Add((b, dot, sub));
         }
-        ToolTipService.SetToolTip(_profileTabs, "Two complete setups share the engine, for example one for stereo input and one for a 5.1 stream. The lowest enabled profile that serves the active input runs.");
+        ToolTipService.SetToolTip(_profileTabs, "You can keep two setups, for example one for stereo and one for a 5.1 stream. The first enabled one that suits the input is used.");
         Grid.SetColumn(_profileTabs, 2);
         header.Children.Add(_profileTabs);
         Grid.SetColumn(_enable, 3);
@@ -1050,7 +1050,7 @@ public sealed class UpmixerWindow : Window
                 Width = 34, Height = 22, Padding = new Thickness(0), CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
             };
             chip.Click += (_, _) => _vm.SetUpmixActiveCounts(_selected, (byte)(Profile.ActiveCounts ^ (1 << bit)));
-            ToolTipService.SetToolTip(chip, $"Run this profile while the active input has {2 * (k + 1)} channels. A stereo-to-surround profile should run on 2 only, so a real 5.1 stream keeps its own centre and surrounds.");
+            ToolTipService.SetToolTip(chip, $"Use this profile while the input has {2 * (k + 1)} channels. For turning stereo into surround, choose only 2.");
             _countChips[k] = chip;
             counts.Children.Add(chip);
         }

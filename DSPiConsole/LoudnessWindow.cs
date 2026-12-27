@@ -185,7 +185,7 @@ public sealed class LoudnessWindow : Window
         _outputs.Children.Add(title);
         _outputs.Children.Add(new TextBlock
         {
-            Text = "Compensate only the outputs feeding your low-level listening chain. Keep bass-managed pairs (mains + sub) together so the crossover stays coherent.",
+            Text = "Choose the outputs you listen to at low volume. Keep the main speakers and their subwoofer together.",
             FontSize = 9, Foreground = _secondary, TextWrapping = TextWrapping.Wrap,
         });
         _outputs.Children.Add(_chips);

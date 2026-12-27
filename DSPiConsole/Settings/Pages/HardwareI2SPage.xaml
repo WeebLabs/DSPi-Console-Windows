@@ -46,7 +46,7 @@
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed"/>
 
         <controls:SettingsCard x:Name="ClockModeCard" Header="Where the I2S clock comes from"
-                               Description="Master: the DSPi generates BCK and LRCK at the sample rate set on the Master Clock page.&#x0A;Slave: the DSPi syncs to an external master's BCK and LRCK, and the rate is detected from them."
+                               Description="Master: the DSPi sets the sample rate and sends the clock (BCK and LRCK). Choose the rate on the Master Clock page.&#x0A;Slave: the DSPi follows the clock and sample rate of the connected device."
                                Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="10">
                 <TextBlock x:Name="ClockLockPill" FontSize="11"
@@ -64,7 +64,7 @@
         </controls:SettingsCard>
 
         <controls:SettingsCard x:Name="ClockPinsCard" Header="Clock pins in Master and Slave mode"
-                               Description="Unified: Master and Slave modes share one BCK/LRCLK pair.&#x0A;Split: a separate pin pair for Slave mode."
+                               Description="Unified: the same two clock pins are used in Master and Slave mode.&#x0A;Split: Slave mode has its own two clock pins."
                                Visibility="Collapsed">
             <ComboBox x:Name="ClockPinsCombo" MinWidth="120" SelectionChanged="OnClockPinsChanged">
                 <ComboBoxItem Content="Unified" Tag="0"/>
@@ -132,7 +132,7 @@
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                   Visibility="Collapsed">
             <StackPanel Spacing="4">
-                <TextBlock Text="Data pins kept for the pairs that are not on. They reserve nothing until the channel count reaches them; set them here if a raise is refused for a clash."
+                <TextBlock Text="The pins that will be used if you choose more channels. Change them here if one is already taken."
                            FontSize="12" TextWrapping="Wrap"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <StackPanel x:Name="UnusedPairsPanel" Spacing="4"/>

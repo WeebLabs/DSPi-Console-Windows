@@ -5795,16 +5795,12 @@ public sealed partial class MainWindow : Window
 
         if (result == ContentDialogResult.Primary && dialog.SelectedProfile != null)
         {
-            if (!await ApplyAutoEQProfile(dialog.SelectedProfile))
-            {
-                await ShowErrorDialog("Communication Failure - Unable to perform operation");
-                return;
-            }
-            await ShowSuccessDialog($"Applied profile: {dialog.SelectedProfile.DisplayName}");
+            await ApplyAutoEQProfile(dialog.SelectedProfile);
         }
     }
 
-    private async Task<bool> ApplyAutoEQProfile(HeadphoneEntry profile)
+    /// <summary>Asks for the channels, puts the profile on them and says what was set.</summary>
+    private async Task ApplyAutoEQProfile(HeadphoneEntry profile)
     {
         var filters = AutoEQManager.ConvertFilters(profile);
 
@@ -5817,22 +5813,37 @@ public sealed partial class MainWindow : Window
             ch => ViewModel.GetChannelName(ch));
 
         var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return true; // user cancelled
+        if (result != ContentDialogResult.Primary) return;
 
         dialog.CollectSelectedChannels();
-        if (dialog.SelectedChannelIds.Count == 0) return true;
+        if (dialog.SelectedChannelIds.Count == 0) return;
 
-        // Set preamp only after user confirms
-        // Apply profile preamp to both input channels (AutoEQ preamp is a
-        // global headroom compensation, applied pre-EQ).
-        ViewModel.SetInputPreampAlone(0, (float)profile.Preamp);
-        ViewModel.SetInputPreampAlone(1, (float)profile.Preamp);
-
-        // Apply filters to each selected channel
+        // The profile's preamp makes room for its boosts, so it goes with the
+        // filters: the preamp of each ticked input, the gain of each ticked
+        // output, and no other channel.
+        float level = ClampPreamp((float)profile.Preamp);
+        var inputs = new List<string>();
+        var outputs = new List<string>();
         foreach (var channelId in dialog.SelectedChannelIds)
         {
+            string name = ViewModel.GetChannelName(Channel.FromId((ChannelId)channelId));
+            int wire = WireInputOf(channelId);
+            if (wire >= 0)
+            {
+                ViewModel.SetInputPreampAlone(wire, level);
+                inputs.Add(name);
+            }
+            else
+            {
+                ViewModel.SetOutputGainAlone(channelId, level);
+                outputs.Add(name);
+            }
+
             if (!await ApplyFiltersToChannel(channelId, filters))
-                return false;
+            {
+                await ShowErrorDialog("The device stopped answering, so the profile may be only partly applied.");
+                return;
+            }
         }
 
         // Refresh editor if selected channel was affected
@@ -5840,7 +5851,12 @@ public sealed partial class MainWindow : Window
             dialog.SelectedChannelIds.Contains((int)_selectedChannel.Id))
             ShowChannelEditor(_selectedChannel);
 
-        return true;
+        var set = new List<string>();
+        if (inputs.Count > 0) set.Add($"The preamp of {string.Join(", ", inputs)}");
+        if (outputs.Count > 0) set.Add($"{(set.Count > 0 ? "the" : "The")} gain of {string.Join(", ", outputs)}");
+        await ShowSuccessDialog($"Applied profile: {profile.DisplayName}\n\n" + string.Format(CultureInfo.InvariantCulture,
+            "{0} {1} now {2:+0.0;-0.0;0.0} dB, which leaves room for the profile's boosts.",
+            string.Join(" and ", set), set.Count > 1 ? "are" : "is", level));
     }
 
     private void RefreshAutoEQFavoritesMenu()
@@ -5900,12 +5916,7 @@ public sealed partial class MainWindow : Window
     {
         if (sender is MenuFlyoutItem item && item.Tag is HeadphoneEntry profile)
         {
-            if (!await ApplyAutoEQProfile(profile))
-            {
-                await ShowErrorDialog("Communication Failure - Unable to perform operation");
-                return;
-            }
-            await ShowSuccessDialog($"Applied profile: {profile.DisplayName}");
+            await ApplyAutoEQProfile(profile);
         }
     }
 

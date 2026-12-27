@@ -10,7 +10,7 @@
 
         <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Margin="0,0,0,8"
                  Title="Adjust only with audio stopped"
-                 Message="Changing these settings while audio is playing can send a loud pop or full-level transient to your amplifier and speakers. Stop playback before making changes."/>
+                 Message="Changing these settings while audio is playing can send a loud pop to your amplifier and speakers. Stop playback before making changes."/>
 
         <!-- Pin and polarity come before the switch, so that the right pin is
              chosen by the time the device starts to drive it. -->

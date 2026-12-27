@@ -43,7 +43,7 @@
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
         <controls:SettingsCard x:Name="ClockModeCard" Header="Where the ADAT input clock comes from"
-                               Description="Master: the DSPi sets the rate and the far end follows the lightpipe it sends. Use this when the ADAT output feeds an outboard DAC/ADC whose return comes back in.&#x0A;Slave: the DSPi locks to the incoming lightpipe from an external ADAT master, which then owns the rate (44.1/48 kHz, auto-detected)."
+                               Description="Master: the DSPi sets the sample rate and the connected device follows it. That device must also receive the DSPi's ADAT output.&#x0A;Slave: the DSPi follows the sample rate of the connected device, 44.1 or 48 kHz."
                                Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="10">
                 <TextBlock x:Name="ClockLockPill" FontSize="11"
@@ -72,13 +72,13 @@
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
         <controls:SettingsCard x:Name="OutEnableCard" Header="Send audio over ADAT"
-                               Description="Stream all 8 output channels down one optical lightpipe (24-bit, 44.1/48 kHz). Lightpipe slot N carries output N.">
+                               Description="Sends all 8 outputs over one optical cable, at 44.1 or 48 kHz.">
             <ToggleSwitch x:Name="OutEnableToggle" OnContent="On" OffContent="Off"
                           Toggled="OnOutEnableToggled"/>
         </controls:SettingsCard>
 
         <controls:SettingsCard x:Name="OutPinCard" Header="Transmit pin (TX)"
-                               Description="GPIO driving the optical transmitter.">
+                               Description="The GPIO pin connected to the optical transmitter.">
             <ComboBox x:Name="OutPinCombo" MinWidth="160" SelectionChanged="OnOutPinChanged"/>
         </controls:SettingsCard>
 
@@ -91,13 +91,13 @@
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
         <controls:SettingsCard x:Name="InEnableCard" Header="Receive audio over ADAT"
-                               Description="Take 8 channels off an incoming optical lightpipe and offer them as the ADAT input source. Set the receive pin first.">
+                               Description="Receives 8 channels over one optical cable and adds ADAT to the list of sources. Choose the receive pin first.">
             <ToggleSwitch x:Name="InEnableToggle" OnContent="On" OffContent="Off"
                           Toggled="OnInEnableToggled"/>
         </controls:SettingsCard>
 
         <controls:SettingsCard x:Name="InPinCard" Header="Receive pin (RX)"
-                               Description="GPIO fed by the optical receiver.">
+                               Description="The GPIO pin connected to the optical receiver.">
             <ComboBox x:Name="InPinCombo" MinWidth="160" SelectionChanged="OnInPinChanged"/>
         </controls:SettingsCard>
 

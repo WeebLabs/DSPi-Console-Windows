@@ -98,7 +98,7 @@ internal sealed class SpectrumSettingsPanel : UserControl
         _root.Children.Add(Card("Floor", "The level at the bottom of every spectrum display.",
             Picker(new[] { -60.0, -90.0, -120.0 }, v => $"{v:0} dB", S.RtaFloorDb, v => S.RtaFloorDb = v)));
         _root.Children.Add(Card("Ceiling",
-            "Six decibels of headroom above full scale is the default because upmix-derived rows and hot EQ can legitimately exceed 0 dBFS.",
+            "The top of the scale. 6 dB is usual, because EQ and the upmixer can take the level above 0 dB.",
             Picker(new[] { 0.0, 6.0, 12.0 }, v => v > 0 ? $"+{v:0} dBFS" : $"{v:0} dBFS", S.RtaCeilingDb, v => S.RtaCeilingDb = v)));
 
         // ── Engine ──
