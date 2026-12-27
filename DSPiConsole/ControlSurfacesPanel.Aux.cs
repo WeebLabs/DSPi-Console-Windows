@@ -155,7 +155,7 @@ public sealed partial class ControlSurfacesPanel
         var toggle = new ToggleSwitch { OnContent = "On", OffContent = "Off", MinWidth = 0 };
         toggle.Toggled += (_, _) => { if (!_auxSync && !_building) _vm.SetCsAuxOn(slot, toggle.IsOn); };
         var detail = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush };
-        panel.Children.Add(Row("State of the output now", toggle));
+        panel.Children.Add(Row("Current output state", toggle));
         Slider? level = null;
         TextBlock? levelText = null;
         if (pwm)
@@ -171,7 +171,7 @@ public sealed partial class ControlSurfacesPanel
                 _vm.SetCsAuxLevel(slot, (ushort)Math.Round(e.NewValue * 256));
             };
             ToolTipService.SetToolTip(level, "How bright or fast the load runs while the output is on.");
-            panel.Children.Add(Row("Level of the output now", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { level, levelText } }));
+            panel.Children.Add(Row("Current output level", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { level, levelText } }));
         }
         panel.Children.Add(detail);
         _auxLive[slot] = new AuxLiveRow(toggle, level, levelText, detail);
@@ -224,7 +224,7 @@ public sealed partial class ControlSurfacesPanel
                 RefreshStatusIndicators();
             };
             ToolTipService.SetToolTip(bootLevel, "The level this output comes up at.");
-            fixedRows.Children.Add(Row("Level it starts at", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { bootLevel, bootText } }));
+            fixedRows.Children.Add(Row("Output level at startup", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { bootLevel, bootText } }));
         }
         var savedNote = new TextBlock
         {
@@ -251,8 +251,8 @@ public sealed partial class ControlSurfacesPanel
             savedNote.Visibility = Vis(last);
             RefreshStatusIndicators();
         };
-        ToolTipService.SetToolTip(bootMode, "What this output does when the device starts up.");
-        panel.Children.Add(Row("When the device starts", bootMode));
+        ToolTipService.SetToolTip(bootMode, "The state of this output when the device starts.");
+        panel.Children.Add(Row("Output state at startup", bootMode));
         panel.Children.Add(fixedRows);
         panel.Children.Add(savedNote);
         panel.Children.Add(Divider());

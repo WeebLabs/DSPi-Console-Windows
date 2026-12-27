@@ -45,7 +45,7 @@
         <TextBlock x:Name="ClockWiredOnlyCaption" FontSize="12" TextWrapping="Wrap" Margin="2,0,2,4"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed"/>
 
-        <controls:SettingsCard x:Name="ClockModeCard" Header="Where the I2S clock comes from"
+        <controls:SettingsCard x:Name="ClockModeCard" Header="I2S clock source"
                                Description="Master: the DSPi sets the sample rate and sends the clock (BCK and LRCK). Choose the rate on the Master Clock page.&#x0A;Slave: the DSPi follows the clock and sample rate of the connected device."
                                Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="10">

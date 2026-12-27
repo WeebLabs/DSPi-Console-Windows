@@ -70,7 +70,7 @@
              and mutes, so it shows the stream row alone. -->
         <StackPanel x:Name="DecodeSection" Spacing="4" Visibility="Collapsed">
             <TextBlock Text="AC-3 / DTS Decoding" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="1,16,0,4"/>
-            <controls:SettingsCard x:Name="StreamCard" Header="What the input is receiving">
+            <controls:SettingsCard x:Name="StreamCard" Header="Received signal format">
                 <StackPanel Orientation="Horizontal" Spacing="6">
                     <Ellipse x:Name="StreamDot" Width="8" Height="8" VerticalAlignment="Center"/>
                     <TextBlock x:Name="StreamBadge" VerticalAlignment="Center"

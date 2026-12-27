@@ -732,8 +732,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var draft = _drafts[slot];
         var button = NounMenuButton(AvailableNouns(draft.Type).Select(n => n.noun), draft.Type, draft.Noun,
             noun => ChangeNoun(slot, noun));
-        ToolTipService.SetToolTip(button, "The device function this control drives.");
-        return Row("What it controls", button);
+        ToolTipService.SetToolTip(button, "The device function assigned to this control.");
+        return Row("Assigned function", button);
     }
 
     /// <summary>The function menu: one submenu per family, in the macOS
@@ -823,7 +823,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             if (combo.SelectedItem is ComboBoxItem it && it.Tag is CsAction a)
                 ChangeAction(slot, a);
         };
-        return Row("What it does", combo);
+        return Row(draft.Type is CsType.Led or CsType.LedPwm ? "Indicator behaviour" : "Control behaviour", combo);
     }
 
     private FrameworkElement BuildEventRow(int slot)
@@ -840,7 +840,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             if (combo.SelectedItem is ComboBoxItem it && it.Tag is CsEvent ev)
             { _drafts[slot].Event = (byte)ev; RefreshStatusIndicators(); }
         };
-        return Row("Kind of press", combo);
+        return Row("Press type", combo);
     }
 
     private FrameworkElement BuildPinRows(int slot)
@@ -852,7 +852,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         bool adcOnly = typeDesc?.PinClass == CsPinClass.Adc;
 
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(Row(twoPins ? "First GPIO pin (A)" : "GPIO pin it uses",
+        panel.Children.Add(Row(twoPins ? "First GPIO pin (A)" : "GPIO pin",
             PinCombo(slot, adcOnly, isSecond: false)));
         if (twoPins)
             panel.Children.Add(Row("Second GPIO pin (B)", PinCombo(slot, adcOnly, isSecond: true)));
@@ -1008,10 +1008,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         {
             var box = NumberField(ShownStep(draft.Step, nd.Unit), CsUnit.None, v =>
             { _drafts[slot].Step = CsWire.EncodeStep(v, nd.Unit); RefreshStatusIndicators(); });
-            return Row("Size of each step (positions)", box);
+            return Row("Step size (positions)", box);
         }
         // Hz/Q step is in octaves; dB/%/ms linear.
-        string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Size of each step (octaves)" : StepLabel(nd.Unit);
+        string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Step size (octaves)" : StepLabel(nd.Unit);
         var stepBox = NumberField(ShownStep(draft.Step, nd.Unit), CsUnit.None, v =>
         { _drafts[slot].Step = CsWire.EncodeStep(v, nd.Unit); RefreshStatusIndicators(); });
         return Row(label, stepBox);
@@ -1149,9 +1149,9 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             return row;
         }
 
-        panel.Children.Add(Row("Wait before turning on", Fields("Wait before turning on", () => _drafts[slot].OnDelay, v => _drafts[slot].OnDelay = v,
-            "Hold off until the condition has been true this long. Any interruption restarts the wait.")));
-        panel.Children.Add(Row("Wait before turning off", Fields("Wait before turning off", () => _drafts[slot].OffDelay, v => _drafts[slot].OffDelay = v,
+        panel.Children.Add(Row("Delay before turning on", Fields("Delay before turning on", () => _drafts[slot].OnDelay, v => _drafts[slot].OnDelay = v,
+            "Hold off until the condition has been true this long. Any interruption restarts the delay.")));
+        panel.Children.Add(Row("Delay before turning off", Fields("Delay before turning off", () => _drafts[slot].OffDelay, v => _drafts[slot].OffDelay = v,
             "Stay on until the condition has been false this long: long enough to hold an amplifier trigger on through quiet passages.")));
         caveat = new TextBlock
         {
@@ -1598,8 +1598,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             d.Flags &= ~CsFlags.Wrap;
             RefreshIrCommandCard(sub);
         });
-        ToolTipService.SetToolTip(button, "The device function this remote button drives.");
-        return Row("What it controls", button);
+        ToolTipService.SetToolTip(button, "The device function assigned to this remote button.");
+        return Row("Assigned function", button);
     }
 
     private FrameworkElement BuildIrActionRow(int sub, List<CsAction> actions)
@@ -1622,7 +1622,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 RefreshIrCommandCard(sub);
             }
         };
-        return Row("What it does", combo);
+        return Row("Control behaviour", combo);
     }
 
     private FrameworkElement? BuildIrOperand(int sub, CsNounDesc nd)
@@ -1635,8 +1635,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (draft.Noun == (byte)CsNoun.PageValue) return null;
         if (action is CsAction.Inc or CsAction.Dec)
         {
-            string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Size of each step (octaves)"
-                : nd.Unit == CsUnit.None ? "Size of each step (positions)" : StepLabel(nd.Unit);
+            string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Step size (octaves)"
+                : nd.Unit == CsUnit.None ? "Step size (positions)" : StepLabel(nd.Unit);
             var box = NumberField(ShownStep(draft.Step, nd.Unit), CsUnit.None, v =>
                 _irDrafts[sub].Step = CsWire.EncodeStep(v, nd.Unit));
             return Row(label, box);
@@ -2371,7 +2371,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private static string StepLabel(CsUnit unit)
     {
         string sym = CsWire.UnitSymbol(unit);
-        return sym.Length > 0 ? $"Size of each step ({sym})" : "Size of each step";
+        return sym.Length > 0 ? $"Step size ({sym})" : "Step size";
     }
 
     /// <summary>A numeric text field that parses on Enter / focus loss and calls
@@ -2571,7 +2571,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         CsAction.Toggle => "Switch on/off",
         CsAction.Set => "Set to a value",
         CsAction.Follow => "Follow the switch",
-        CsAction.Trigger => "Do it once",
+        CsAction.Trigger => "Activate",
         CsAction.IndEquals => "Light at a chosen value",
         CsAction.Momentary => "Only while held",
         CsAction.IndAbove => "Light above a level",

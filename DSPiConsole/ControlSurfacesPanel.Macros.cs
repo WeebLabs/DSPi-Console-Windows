@@ -445,7 +445,7 @@ public sealed partial class ControlSurfacesPanel
             var function = NounMenuButton(MacroStepNouns(), CsType.Button, draft.Noun, noun => ChangeStepNoun(macro, step, noun),
                 categories: CsNounInfo.AutomationCategories);
             NameFunctionButton(function, "The setting this action changes.");
-            rows.Children.Add(Row("What this action changes", function));
+            rows.Children.Add(Row("Setting to change", function));
             if (focusFunction) FocusSoon(function);
 
             var operands = card.Actions[step].Operands = new StackPanel { Spacing = 8 };
@@ -460,8 +460,8 @@ public sealed partial class ControlSurfacesPanel
                         draft.ResetOperands(nd);
                         PopulateStepOperands(operands, draft, nd);
                     }, 160);
-                    ToolTipService.SetToolTip(operation, "What happens to the setting.");
-                    rows.Children.Add(Row("What to do", operation));
+                    ToolTipService.SetToolTip(operation, "How the setting is changed.");
+                    rows.Children.Add(Row("Type of change", operation));
                 }
                 if (nd.IsTargeted) rows.Children.Add(BuildTargetRows(StepTargets(macro, step), nd));
                 rows.Children.Add(operands);
@@ -470,7 +470,7 @@ public sealed partial class ControlSurfacesPanel
 
             var wait = new ValueField("s", (float)draft.PreDelaySeconds, v => { draft.PreDelaySeconds = v; RefreshMacroIndicators(); },
                 0, (float)(ushort.MaxValue * CsLimits.MacroDelayUnitSeconds), 0.1f, 2);
-            rows.Children.Add(Row("Wait before this action", wait));
+            rows.Children.Add(Row("Delay before this action", wait));
         }
         finally { _building = wasBuilding; }
         RefreshMacroIndicators();
@@ -539,7 +539,7 @@ public sealed partial class ControlSurfacesPanel
                     v => { draft.Step = CsWire.EncodeStep(v, nd.Unit); RefreshMacroIndicators(); },
                     0, (float)CsWire.DecodeStep(short.MaxValue, nd.Unit), (float)(octaves ? usual : CsWire.FieldStep(nd.Unit)), octaves ? 3 : CsWire.Decimals(nd.Unit));
                 ToolTipService.SetToolTip(field, octaves ? "How much it changes each time, in octaves." : "How much it changes each time.");
-                return Row("Amount to change it by", field);
+                return Row("Amount of change", field);
             }
             case CsAction.Inc or CsAction.Dec when nd.Kind == CsKind.Enum:
                 return FlagBox("Start over after the last one", "Going past either end carries on from the other.", draft.Flags.HasFlag(CsFlags.Wrap), on =>

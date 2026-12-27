@@ -46,8 +46,8 @@
              actual DAC needs; the dropdown enumerates the useful
              options explicitly. The XAML Tag is parsed as a string at
              the handler — same gotcha as the MCK multiplier combo. -->
-        <controls:SettingsCard x:Name="HoldCard" Header="How long to mute before the clocks stop">
-            <ComboBox x:Name="HoldCombo" MinWidth="100" AutomationProperties.Name="How long to mute before the clocks stop"
+        <controls:SettingsCard x:Name="HoldCard" Header="Mute time before the clocks stop">
+            <ComboBox x:Name="HoldCombo" MinWidth="100" AutomationProperties.Name="Mute time before the clocks stop"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="5 ms"   Tag="5"/>
                 <ComboBoxItem Content="10 ms"  Tag="10"/>
@@ -57,8 +57,8 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="ReleaseCard" Header="How long to stay muted after the clocks restart">
-            <ComboBox x:Name="ReleaseCombo" MinWidth="100" AutomationProperties.Name="How long to stay muted after the clocks restart"
+        <controls:SettingsCard x:Name="ReleaseCard" Header="Mute time after the clocks restart">
+            <ComboBox x:Name="ReleaseCombo" MinWidth="100" AutomationProperties.Name="Mute time after the clocks restart"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="0 ms"   Tag="0"/>
                 <ComboBoxItem Content="5 ms"   Tag="5"/>

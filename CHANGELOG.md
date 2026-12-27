@@ -17,6 +17,7 @@
 - Reconnecting many times no longer slows the app down or stops it closing
 - The function menus of automations and controls open their submenus sooner, without an empty space before each name when adding
 - The triggers, conditions and actions of an automation are easier to tell apart
+- Clearer labels for automations, controls, auxiliary outputs, displays, clock sources and external mute times
 - A new control starts on free pins; a refused external mute takes one Undo
 - Labels, help texts and messages are shorter and in plain language
 

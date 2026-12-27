@@ -86,10 +86,10 @@ public sealed partial class ControlSurfacesPanel
         body.Children.Add(EditorHeading("Conditions", e.Conditions.Add, out var detail));
         detail.Text = "Optional. The automation runs only if all of these are true at that moment.";
         body.Children.Add(e.Conditions.Host);
-        e.GateManual = TriggerFlag(idx, CsAutoFlags.GateManual, "Also check these when I start it by hand",
+        e.GateManual = TriggerFlag(idx, CsAutoFlags.GateManual, "Apply conditions to manual starts",
             "Starting it with a button, a remote key or Run then does nothing unless all of these are true.");
         body.Children.Add(e.GateManual);
-        e.Unused = WarningLine("These conditions are not used yet. Add a trigger, or tick \"Also check these when I start it by hand\".");
+        e.Unused = WarningLine("These conditions are not used yet. Add a trigger, or tick \"Apply conditions to manual starts\".");
         body.Children.Add(e.Unused);
 
         foreach (var part in new[] { CsAutoPart.Events, CsAutoPart.Conditions })
@@ -115,16 +115,16 @@ public sealed partial class ControlSurfacesPanel
 
         e.AtPowerOn = TriggerFlag(idx, CsAutoFlags.FireAtBoot, "Also run if a trigger is already true at power-on",
             "Otherwise the trigger has to happen while the DSPi is on.");
-        e.ByItself = TriggerFlag(idx, CsAutoFlags.Enabled, "Run by itself when triggered",
-            "Untick to keep these triggers without using them. The automation then runs only by hand.");
+        e.ByItself = TriggerFlag(idx, CsAutoFlags.Enabled, "Run automatically when triggered",
+            "Untick to keep these triggers without using them. The automation then runs only when started manually.");
         return e.EventOptions = new StackPanel
         {
             Spacing = 8, Margin = new Thickness(0, 6, 0, 0),
             Children =
             {
                 e.StartOnRow,
-                SentenceRow("Wait before starting", e.MustLast, "Starts only if the trigger is still true by then."),
-                SentenceRow("Time before it can run again", e.ResetAfter, "Counted from when the trigger ends."),
+                SentenceRow("Delay before starting", e.MustLast, "Starts only if the trigger is still true by then."),
+                SentenceRow("Delay before it can run again", e.ResetAfter, "Counted from when the trigger ends."),
                 e.AtPowerOn, e.ByItself,
             },
         };
@@ -275,8 +275,8 @@ public sealed partial class ControlSurfacesPanel
 
             var function = NounMenuButton(CsNounInfo.WatchableNouns(_vm.CsNounDescs), CsType.Led, term.Noun,
                 noun => ChangeTermNoun(idx, part, index, noun), categories: CsNounInfo.AutomationCategories);
-            NameFunctionButton(function, isEvent ? "What this trigger waits for." : "What this condition reads.");
-            card.Rows.Children.Add(Row(isEvent ? "What to watch" : "What to check", function));
+            NameFunctionButton(function, isEvent ? "The status that starts this automation." : "The status this condition checks.");
+            card.Rows.Children.Add(Row(isEvent ? "Status to monitor" : "Status to check", function));
             if (focusFunction) FocusSoon(function);
 
             card.RequireAll = FlagBox("Every chosen channel must match", "Otherwise one matching channel is enough.",
@@ -289,7 +289,7 @@ public sealed partial class ControlSurfacesPanel
             if (_vm.CsNounDescFor(term.Noun) is { } nd)
             {
                 if (nd.IsTargeted) card.Rows.Children.Add(BuildTargetRows(TermTargets(idx, part, index), nd));
-                card.Rows.Children.Add(ComparisonRow(term, nd, isEvent ? "Start when it is" : "Run only if it is"));
+                card.Rows.Children.Add(ComparisonRow(term, nd, isEvent ? "Trigger value" : "Required value"));
             }
             card.Rows.Children.Add(card.RequireAll);
         }

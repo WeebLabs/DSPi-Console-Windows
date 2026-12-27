@@ -391,7 +391,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         {
             var dialog = new ContentDialog
             {
-                Title = "Change where the I2S clock comes from?",
+                Title = "Change the I2S clock source?",
                 Content = "One or more I2S outputs are active. Switching between Master and Slave "
                         + "modes may cause sustained loud noise from the connected DAC if the wiring "
                         + "has not been adjusted.",

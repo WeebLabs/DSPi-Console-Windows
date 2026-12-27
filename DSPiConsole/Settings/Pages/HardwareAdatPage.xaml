@@ -42,7 +42,7 @@
         <TextBlock x:Name="ClockHeading" Text="Clock" FontWeight="SemiBold"
                    Margin="0,4,0,2" Visibility="Collapsed"/>
 
-        <controls:SettingsCard x:Name="ClockModeCard" Header="Where the ADAT input clock comes from"
+        <controls:SettingsCard x:Name="ClockModeCard" Header="ADAT input clock source"
                                Description="Master: the DSPi sets the sample rate and the connected device follows it. That device must also receive the DSPi's ADAT output.&#x0A;Slave: the DSPi follows the sample rate of the connected device, 44.1 or 48 kHz."
                                Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="10">

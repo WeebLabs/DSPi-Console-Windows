@@ -327,7 +327,7 @@ public sealed partial class ControlSurfacesPanel
             Text = text, FontSize = 11, Foreground = SecondaryBrush,
             Width = width ?? double.NaN, TextAlignment = width != null ? TextAlignment.Center : TextAlignment.Left,
         };
-        var shows = Title("What it shows");
+        var shows = Title("Page content");
         Grid.SetColumn(shows, 1);
         grid.Children.Add(shows);
         var label = Title("Title on the display");
@@ -546,7 +546,7 @@ public sealed partial class ControlSurfacesPanel
             _ = ApplyDisplayCfgAsync(next);
         };
         ToolTipService.SetToolTip(combo, "What the display shows while nothing is being changed.");
-        return DisplayRow("What it normally shows", combo);
+        return DisplayRow("Default view", combo);
     }
 
     private FrameworkElement BuildDisplayHomePageRow(CsDisplayCfg cfg)
@@ -825,7 +825,7 @@ public sealed partial class ControlSurfacesPanel
         button.Content = CsNounInfo.DisplayPageNounLabel(page.Noun);
         button.FontSize = 12;
         button.IsEnabled = _vm.IsDeviceConnected;
-        ToolTipService.SetToolTip(button, "What this page shows.");
+        ToolTipService.SetToolTip(button, "The content of this page.");
         return button;
     }
 
