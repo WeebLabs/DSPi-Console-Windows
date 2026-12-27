@@ -81,8 +81,7 @@ public partial class MainViewModel
     {
         int output = GetOutputIndex(channelId);
         if (output < 0) return;
-        db = MathF.Round(db, 2);
-        DeviceWrite(() => _device.SetOutputGain(output, db));
+        SendGainLive(LinkChannel(channelId), MathF.Round(db, 2));
     }
 
     /// <summary>An output's delay during a drag; <see cref="SetDelay"/> commits it.</summary>
@@ -91,21 +90,20 @@ public partial class MainViewModel
         int output = GetOutputIndex(channelId);
         if (output < 0) return;
         ms = MathF.Round(Math.Clamp(ms, 0f, MaxStoredOutputDelayMs), 4);
-        DeviceWrite(() => _device.SetOutputDelay(output, ms));
+        NoteLinkDrag();
+        SendDelay(output, ms, MovesAlone(LinkChannel(channelId), CsLinkSettings.Delay));
     }
 
-    /// <summary>An input's preamp during a drag, mirrored to its linked partner
-    /// as the commit is; <see cref="SetInputPreampAt"/> commits it.</summary>
+    /// <summary>An input's preamp during a drag; <see cref="SetInputPreampAt"/> commits it.</summary>
     public void SendInputPreampLive(int wireInput, float db)
     {
         if (wireInput is < 0 or > 7) return;
-        db = MathF.Round(db, 1);
-        DeviceWrite(() => _device.SetInputPreamp(wireInput, db));
-        bool linked = wireInput < 2 ? _masterPeqLinked : GetInputPairLinked(1 + (wireInput - 2) / 2);
-        if (linked)
-        {
-            int partner = wireInput ^ 1;
-            DeviceWrite(() => _device.SetInputPreamp(partner, db));
-        }
+        SendGainLive(wireInput, MathF.Round(db, 1));
+    }
+
+    private void SendGainLive(int channel, float db)
+    {
+        NoteLinkDrag();
+        SendGain(channel, db, MovesAlone(channel, CsLinkSettings.Gain));
     }
 }

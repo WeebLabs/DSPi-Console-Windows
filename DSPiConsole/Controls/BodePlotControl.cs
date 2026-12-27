@@ -25,7 +25,6 @@ public sealed partial class BodePlotControl : UserControl
     private bool _dottedInactiveEnabled = true;
     private bool _isPopout;
     private bool _ignoreVisibility;
-    private HashSet<int> _linkedInputIds = new();
     private Dictionary<int, bool>? _localVisibility;
 
     /// <summary>
@@ -38,17 +37,6 @@ public sealed partial class BodePlotControl : UserControl
         _selectedChannelId = channelId;
         RefreshEditor(redraw: false);
         Redraw(gridChanged: true);
-    }
-
-    /// <summary>
-    /// Channel ids belonging to linked input pairs. Their curves render with a
-    /// horizontal gradient blending the pair's two colors, and neither member is
-    /// dotted while the other is selected. Does not trigger a redraw — call
-    /// SetSelectedChannel or Invalidate after to apply the change.
-    /// </summary>
-    public void SetLinkedInputs(IEnumerable<int> channelIds)
-    {
-        _linkedInputIds = new HashSet<int>(channelIds);
     }
 
     /// <summary>
@@ -223,7 +211,7 @@ public sealed partial class BodePlotControl : UserControl
             _viewModel.GraphBandLive -= OnGraphBandLive;
             _viewModel.GraphLiveEnded -= OnGraphLiveEnded;
         }
-        _livePartnerId = -1;
+        _liveWith.Clear();
         AppSettings.Instance.SettingsChanged -= OnSettingsChanged;
     }
 
@@ -732,8 +720,8 @@ public sealed partial class BodePlotControl : UserControl
     /// Visible channels grouped by identical curves: several channels with the
     /// same response are drawn as one line with a colour gradient (macOS
     /// Console). The channel being edited on the graph is left out — the editor
-    /// overlay draws it, curve and all — and so is its linked partner while an
-    /// edit is live (<see cref="_livePartnerId"/>).
+    /// overlay draws it, curve and all — and so are the channels
+    /// a live edit moves with it (<see cref="_liveWith"/>).
     /// </summary>
     private List<List<int>> CurveGroups()
     {
@@ -742,7 +730,7 @@ public sealed partial class BodePlotControl : UserControl
         foreach (var channel in Channel.All)
         {
             var id = (int)channel.Id;
-            if (id == _editedChannelId || id == _livePartnerId || !IsChannelVisible(channel)) continue;
+            if (id == _editedChannelId || _liveWith.Contains(id) || !IsChannelVisible(channel)) continue;
             if (!_currentMagnitudes.TryGetValue(id, out var mags)) continue;
             var home = groups.FirstOrDefault(g => SameCurve(_currentMagnitudes[g[0]], mags));
             if (home != null) home.Add(id); else groups.Add(new List<int> { id });
@@ -778,11 +766,9 @@ public sealed partial class BodePlotControl : UserControl
             var polylines = new List<Polyline>();
 
             var points = BuildPoints(magnitudes, plotWidth, plotHeight);
-            // Don't dot linked-pair inputs — both members of the pair are "active" —
-            // nor a shared line the selected channel is part of.
-            bool isLinkedInput = group.Any(_linkedInputIds.Contains);
+            // A shared line the selected channel is part of is not dotted.
             bool isDotted = _dottedInactiveEnabled && _selectedChannelId >= 0
-                            && !group.Contains(_selectedChannelId) && !isLinkedInput;
+                            && !group.Contains(_selectedChannelId);
             var dashArray = isDotted ? new DoubleCollection { 4, 3 } : null;
 
             if (showGlow && !isDotted)
@@ -808,18 +794,8 @@ public sealed partial class BodePlotControl : UserControl
                 polylines.Add(innerGlow);
             }
 
-            // One line for several identical curves blends their colours; a
-            // linked input pair always does.
+            // One line for several identical curves blends their colours.
             var colors = group.Select(g => Channel.FromId((ChannelId)g).Color).ToList();
-            if (group.Count == 1 && _linkedInputIds.Contains(id))
-            {
-                int partnerId = ChannelMap.LinkedPartnerId(id);
-                colors = new List<Color>
-                {
-                    Channel.FromId((ChannelId)Math.Min(id, partnerId)).Color,
-                    Channel.FromId((ChannelId)Math.Max(id, partnerId)).Color,
-                };
-            }
             Brush strokeBrush;
             if (colors.Count > 1)
             {
@@ -830,8 +806,7 @@ public sealed partial class BodePlotControl : UserControl
                 };
                 for (int i = 0; i < colors.Count; i++)
                 {
-                    // Two colours meet in the middle third, as the linked pair
-                    // gradient always did; more spread evenly.
+                    // Two colours meet in the middle third, more spread evenly.
                     double offset = colors.Count == 2 ? (i == 0 ? 0.3 : 0.7) : (double)i / (colors.Count - 1);
                     gradient.GradientStops.Add(new GradientStop { Color = colors[i], Offset = offset });
                 }

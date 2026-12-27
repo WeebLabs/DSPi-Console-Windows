@@ -97,9 +97,11 @@ public sealed class PresetGlobalBlock
     /// bits). Null in files from before firmware 1.1.7.</summary>
     public int? Recall { get; set; }
 
-    /// <summary>Per-input-pair PEQ link state (pairs 0..3). App-side only — the
-    /// firmware has no notion of it, but losing it on import would be surprising.</summary>
+    /// <summary>Input pairs that share all their EQ, for apps that know no other link.</summary>
     public bool[] InputPairLinked { get; set; } = new bool[4];
+
+    /// <summary>Every channel link. Null in files from before firmware 1.1.7.</summary>
+    public List<PresetLinkBlock>? Links { get; set; }
 }
 
 public sealed class PresetLoudnessBlock

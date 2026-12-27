@@ -193,10 +193,6 @@ public sealed partial class MainWindow : Window
             Services.AppUpdater.Shared.OnAppExiting();
             Application.Current.Exit();
         };
-        ViewModel.MasterPeqLinked = AppSettings.Instance.MasterPeqLinked;
-        for (int pair = 1; pair <= 3; pair++)
-            ViewModel.SetInputPairLinked(pair,
-                AppSettings.Instance.InputPairLinkedExt is { Length: >= 3 } ext && ext[pair - 1]);
         BodePlot.DataContext = ViewModel;
         BodePlot.SetDottedInactiveEnabled(AppSettings.Instance.DottedInactiveChannels);
         // The spectrum's bars, between the graph's gripper and the page below,
@@ -204,7 +200,6 @@ public sealed partial class MainWindow : Window
         _barStrip = new Controls.Rta.SpectrumBarStrip(ViewModel, this, OpenSpectrumAnalyser) { Margin = new Thickness(0, 0, 0, 12) };
         Grid.SetRow(_barStrip, 2);
         ContentGrid.Children.Add(_barStrip);
-        SyncLinkedPairGradient();
         UpdateGraphPopoutButtonMargin();
 
         // Set window size (scale for DPI)
@@ -391,7 +386,7 @@ public sealed partial class MainWindow : Window
         // requests while sharing.
         Services.BackgroundMode.Shared.Attach(this);
         InstallChannelClipboardShortcuts();
-        ViewModel.InputPairLinksChanged += StoreDeviceLinks;
+        InitializeChannelLinks();
 
         // Ctrl+, opens Settings, the platform convention the macOS Console follows.
         // VirtualKey has no name for the comma key, so it is set here by code.
@@ -571,13 +566,6 @@ public sealed partial class MainWindow : Window
         if (rowMinHeight is int minHeight) item.MinHeight = minHeight;
         item.Tapped += OnChannelItemTapped;
 
-        // When a pair is linked, hovering one of its channels highlights both
-        if (!channel.IsOutput)
-        {
-            item.PointerEntered += OnMasterItemPointerEntered;
-            item.PointerExited += OnMasterItemPointerExited;
-        }
-
         // The content grid floors the row height, so shrink it when the compacted
         // MinHeight drops below its normal 32px.
         var grid = new Grid
@@ -588,6 +576,16 @@ public sealed partial class MainWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74, GridUnitType.Pixel) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // Where the row's own selection fill goes, for a channel linked with the open one.
+        var linkedMark = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(9, 255, 255, 255)), CornerRadius = new CornerRadius(4),
+            Margin = new Thickness(-18, -2, -8, -2), Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumnSpan(linkedMark, 3);
+        grid.Children.Add(linkedMark);
+        _linkedMarks[(int)channel.Id] = linkedMark;
 
         var nameText = new TextBlock
         {
@@ -771,19 +769,9 @@ public sealed partial class MainWindow : Window
             UpdateChannelListSelection();
             // Pressing the pill makes the button capture the pointer, so the row
             // under the cursor receives a synthetic pointer-exit and drops its
-            // hover visual (and a linked pair drops the partner's forced one)
-            // even though the cursor never moved. Restore hover on this row and,
-            // for linked inputs, its partner once the click has settled.
-            void RestoreHover()
-            {
-                VisualStateManager.GoToState(item, "PointerOver", true);
-                if (!channel.IsOutput)
-                {
-                    var partner = GetPairedInputItem(item);
-                    if (partner != null)
-                        VisualStateManager.GoToState(partner, "PointerOver", true);
-                }
-            }
+            // hover visual even though the cursor never moved. Restore it once the
+            // click has settled.
+            void RestoreHover() => VisualStateManager.GoToState(item, "PointerOver", true);
             RestoreHover();
             DispatcherQueue.TryEnqueue(
                 Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, RestoreHover);
@@ -1260,10 +1248,9 @@ public sealed partial class MainWindow : Window
             _filterPageChannelId = (int)channel.Id;
             _filterPageIsXover = false;
             ViewModel.PeqSelection.Reset();
+            CloseLinkPanel();
         }
 
-        // Set gradient state before SetSelectedChannel to avoid a redraw without it
-        SyncLinkedPairGradient();
         UpdateGraphEditingSuspension(channel);
 
         BodePlot.SetSelectedChannel((int)channel.Id);
@@ -1285,8 +1272,6 @@ public sealed partial class MainWindow : Window
 
         if (!channel.IsOutput)
         {
-            bool isMaster = channel.Id is ChannelId.MasterLeft or ChannelId.MasterRight;
-            bool isLeft = channel.Id == ChannelId.MasterLeft;
             int wireInput = InputWireIndex(channel);
 
             // Same bottom pad as the output card so the header-to-filter gap
@@ -1296,91 +1281,11 @@ public sealed partial class MainWindow : Window
             headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // Pair-aware link label. Channel numbers only mean anything on the
-            // multichannel sources (USB, ADAT); everywhere else — and on the
-            // master pair — it's just "Link Pair".
-            int pairStartWire = wireInput & ~1;
-            bool numberedSource = ViewModel.ActiveInputSource is InputSource.Usb or InputSource.Adat;
-            string linkLabel = isMaster || !numberedSource
-                ? "Link Pair"
-                : $"Link {pairStartWire + 1}/{pairStartWire + 2}";
-            var linkBtn = new ToggleButton
+            if (CreateLinkButton(channel, 32) is { } linkButton)
             {
-                Content = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
-                    Children =
-                    {
-                        new FontIcon { Glyph = "\uE71B", FontSize = 14 },
-                        new TextBlock { Text = linkLabel, FontSize = 12 }
-                    }
-                },
-                IsChecked = ViewModel.IsInputPairLinked((int)channel.Id),
-                Height = 32,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            // Grey while unlinked; linked, the darker accent with white text.
-            // The content takes the button's foreground, so both states apply.
-            var linkIdleText = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-            linkBtn.Resources["ToggleButtonForeground"] = linkIdleText;
-            linkBtn.Resources["ToggleButtonForegroundPointerOver"] = linkIdleText;
-            linkBtn.Resources["ToggleButtonForegroundPressed"] = linkIdleText;
-            AccentToggle.Apply(linkBtn);
-            linkBtn.Click += async (s, e) =>
-            {
-                bool wantLink = linkBtn.IsChecked == true;
-                int pair = MainViewModel.InputPairIndex((int)channel.Id);
-
-                // When enabling and the pair's filters disagree, ask the user
-                // which channel's bank should win — silently overwriting one
-                // would lose work the user might still want.
-                int sourceChannel = (int)channel.Id;
-                if (wantLink && (ViewModel.InputPairFiltersDiffer((int)channel.Id) || ViewModel.InputPairPreampsDiffer((int)channel.Id)))
-                {
-                    var chosen = await AskWhichFiltersToKeep(channel);
-                    if (chosen == null)
-                    {
-                        // Cancelled: revert toggle visual state, keep link off.
-                        linkBtn.IsChecked = false;
-                        return;
-                    }
-                    sourceChannel = chosen.Value;
-                }
-
-                // Commit the link state BEFORE the sync. SyncInputPairFilters
-                // fires FiltersChanged, which causes MainWindow to rebuild
-                // the channel editor — and the rebuild reads the pair-link
-                // state to set the new link button's IsChecked. If we set it
-                // after, the rebuilt button is born unchecked and only
-                // illuminates next time you re-enter the editor. On a sync
-                // failure we revert below.
-                ViewModel.SetInputPairLinked(pair, wantLink);
-                PersistPairLink(pair, wantLink);
-
-                if (wantLink)
-                {
-                    var ok = await ViewModel.SyncInputPairFilters(sourceChannel);
-                    if (!ok)
-                    {
-                        // Revert the link state and rebuild the editor so the
-                        // (now stale, off-screen) link button is replaced with
-                        // a fresh unchecked one.
-                        ViewModel.SetInputPairLinked(pair, false);
-                        PersistPairLink(pair, false);
-                        if (_selectedChannel != null) ShowChannelEditor(_selectedChannel);
-                        SyncLinkedPairGradient();
-                        await ShowErrorDialog("Failed to sync filters to the linked channel — link not enabled.");
-                        return;
-                    }
-                }
-
-                SyncLinkedPairGradient();
-                ViewModel.UpdateChannelSelection(channel);
-                UpdateChannelListSelection();
-            };
-            Grid.SetColumn(linkBtn, 0);
-            headerRow.Children.Add(linkBtn);
+                linkButton.Margin = new Thickness(0, 0, 8, 0);
+                headerRow.Children.Add(linkButton);
+            }
 
             // Per-input preamp strip (label · slider · value) occupies the middle column
             var preampStrip = new Grid
@@ -1423,7 +1328,8 @@ public sealed partial class MainWindow : Window
                         ViewModel.SetInputPreampAt(wireInput, v);
                 },
                 snap: v => MathF.Round(v * 10) / 10);
-            // Right-click resets to 0 dB (the linked partner follows), as on the
+            FollowLinkDrag(preampDrag);
+            // Right-click resets to 0 dB (linked channels follow), as on the
             // macOS Console.
             preampSlider.RightTapped += (_, e) =>
             {
@@ -1486,7 +1392,7 @@ public sealed partial class MainWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(10, 0, 10, 0),
-                Margin = new Thickness(8, 0, 8, 0),
+                Margin = new Thickness(0, 0, 8, 0),
                 Height = 32,
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = preampStrip
@@ -1502,24 +1408,24 @@ public sealed partial class MainWindow : Window
 
             // No confirmation, as on the macOS Console: a cleared bank is a
             // few clicks from any preset, and the label says what it covers.
-            bool clearLinked = ViewModel.IsInputPairLinked((int)channel.Id);
+            bool clearLinked = ViewModel.ChannelLinks.Holding(ViewModel.LinkChannel((int)channel.Id))
+                .Any(i => ViewModel.ChannelLinks[i].Settings.HasFlag(CsLinkSettings.Eq));
             var clearBtn = new Button
             {
                 Content = new TextBlock
                 {
-                    Text = clearLinked ? $"Clear {pairStartWire + 1}/{pairStartWire + 2} PEQ" : "Clear PEQ",
+                    Text = "Clear PEQ",
                     Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 },
                 Height = 32,
                 VerticalAlignment = VerticalAlignment.Center
             };
             ToolTipService.SetToolTip(clearBtn, clearLinked
-                ? "Reset all PEQ bands on both channels of the linked pair"
+                ? "Reset all PEQ bands on this input, and the bands it shares on the linked channels"
                 : "Reset all PEQ bands on this input");
             clearBtn.Click += async (s, e) =>
             {
-                // ViewModel.SetFilter mirrors each write to a linked partner, so
-                // one loop covers both channels of a linked pair.
+                // A shared band is cleared on the linked channels too.
                 var defaultFilter = new FilterParams(FilterType.Flat, 1000f, 0.707f, 0f);
                 int targetChannel = (int)channel.Id;
                 int bandCount = ViewModel.GetFilters(channel).Count;
@@ -1663,6 +1569,7 @@ public sealed partial class MainWindow : Window
                 live: v => ViewModel.SendChannelGainLive(gainChannelId, v),
                 commit: v => ViewModel.SetChannelGain(gainChannelId, v),
                 snap: v => MathF.Round(v));
+            FollowLinkDrag(gainDrag);
             gainDrag.Moved += v => gainTextBox.Text = v.ToString("0.00", CultureInfo.InvariantCulture);
             gainSlider.RightTapped += (s, e) =>
             {
@@ -1834,6 +1741,7 @@ public sealed partial class MainWindow : Window
                 live: v => ViewModel.SendDelayLive(delayChannelId, v),
                 commit: v => ViewModel.SetDelay(delayChannelId, v),
                 snap: v => MathF.Round(v));
+            FollowLinkDrag(delayDrag);
             delayDrag.Moved += v => delayTextBox.Text = v.ToString("0.00##", CultureInfo.InvariantCulture);
             delaySlider.RightTapped += (s, e) =>
             {
@@ -2127,9 +2035,7 @@ public sealed partial class MainWindow : Window
     {
         if (_selectedChannel == null || _filterPageIsXover) return;
         int sel = (int)_selectedChannel.Id;
-        if (sel != channelId &&
-            !(ViewModel.IsInputPairLinked(channelId) && MainViewModel.GetLinkedInputChannel(channelId) == sel))
-            return;
+        if (!ViewModel.LinkMemberIds(channelId, CsLinkSettings.Eq, band).Contains(sel)) return;
         // A drag reports at pointer rate; the rows take the latest value once a frame.
         _pendingLiveRows[band] = p;
         if (_liveRowsQueued) return;
@@ -2227,6 +2133,7 @@ public sealed partial class MainWindow : Window
         bool bandIsActive = p.Type != FilterType.Flat;
         var refs = new PeqRowRefs { Row = row, Active = bandIsActive };
         _peqRows[bandIndex] = refs;
+        AttachBandLinkMenu(row, channel, bandIndex);
         row.PointerEntered += (_, _) => { if (bandIsActive) ViewModel.PeqSelection.ListHovered = bandIndex; };
         row.PointerExited += (_, _) =>
         {
@@ -2637,8 +2544,12 @@ public sealed partial class MainWindow : Window
     {
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // An input has its link button beside the preamp; an output's card has no room for one.
+        if (channel.IsOutput && CreateLinkButton(channel, 26) is { } linkButton) grid.Children.Add(linkButton);
 
         // ── Bulk bypass buttons (act on the visible page) ──
         var bulkPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
@@ -2690,7 +2601,7 @@ public sealed partial class MainWindow : Window
         bulkPanel.Children.Add(BulkButton("Bypass All", true));
         // Per-band bypass is firmware 1.1.4+; without it there is nothing to act on.
         bulkPanel.Visibility = ViewModel.BandBypassSupported ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetColumn(bulkPanel, 0);
+        Grid.SetColumn(bulkPanel, 1);
         grid.Children.Add(bulkPanel);
 
         // Clear All on output pages, beside the tabs: every band of the page
@@ -2730,7 +2641,7 @@ public sealed partial class MainWindow : Window
                         await ViewModel.SetFilter(id, b, new FilterParams(FilterType.Flat, 1000f, 0.707f, 0f));
                 }
             };
-            Grid.SetColumn(clearAll, 1);
+            Grid.SetColumn(clearAll, 2);
             grid.Children.Add(clearAll);
         }
 
@@ -2749,7 +2660,7 @@ public sealed partial class MainWindow : Window
                 IsChecked = isXoverTab == showXover,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            // The darker accent with white text, as the Link Pair toggle.
+            // The darker accent with white text, as every toggle here.
             AccentToggle.Apply(t);
             t.Click += (_, _) =>
             {
@@ -2769,7 +2680,7 @@ public sealed partial class MainWindow : Window
 
         tabPanel.Children.Add(peqTab);
         tabPanel.Children.Add(xoTab);
-        Grid.SetColumn(tabPanel, 2);
+        Grid.SetColumn(tabPanel, 3);
         grid.Children.Add(tabPanel);
 
         return new Border
@@ -3150,7 +3061,7 @@ public sealed partial class MainWindow : Window
         FilterStatusBarHost.Visibility = Visibility.Collapsed;
         ChannelHeaderHost.Visibility = Visibility.Collapsed;
         ChannelHeaderHost.Child = null;
-        SyncLinkedPairGradient();
+        CloseLinkPanel();
         _filterPageChannelId = -1;
         ViewModel.PeqSelection.Reset();
         BodePlot.SetSelectedChannel(-1);
@@ -3259,6 +3170,8 @@ public sealed partial class MainWindow : Window
 
         if (!ViewModel.IsDeviceConnected)
         {
+            CloseLinkPanel();
+            (_linkButton, _linkButtonChannel) = (null, null);
             InputChannelsList.Items.Clear();
             OutputChannelsList.Items.Clear();
             _channelListItems.Clear();
@@ -3286,40 +3199,9 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            RestorePairLinksForDevice();
             InitializeChannelLists();
             FadeCurves(1);
         }
-    }
-
-    /// <summary>A channel of input pair <paramref name="pair"/> (0 = 1/2), for
-    /// the link queries that take a channel.</summary>
-    private static int PairFirstChannel(int pair) =>
-        pair == 0 ? (int)ChannelId.MasterLeft : ChannelMap.ExtraInputFirstId + (pair - 1) * 2;
-
-    /// <summary>Put back the links this device had, when it has an entry; a
-    /// device seen for the first time keeps the links already on screen.</summary>
-    /// <summary>Keep the connected device's links on every change, whatever
-    /// made it (the link toggle, a preset, a restore), as on the macOS Console.</summary>
-    private void StoreDeviceLinks()
-    {
-        if (!ViewModel.IsDeviceConnected) return;
-        if (ViewModel.Device.SelectedDeviceInfo?.Serial is not { Length: > 0 } serial) return;
-        int mask = 0;
-        for (int p = 0; p < 4; p++)
-            if (ViewModel.IsInputPairLinked(PairFirstChannel(p))) mask |= 1 << p;
-        if (AppSettings.Instance.LinkedInputPairsBySerial.TryGetValue(serial, out int stored) && stored == mask) return;
-        AppSettings.Instance.LinkedInputPairsBySerial[serial] = mask;
-        AppSettings.Instance.Save();
-    }
-
-    private void RestorePairLinksForDevice()
-    {
-        if (ViewModel.Device.SelectedDeviceInfo?.Serial is not { Length: > 0 } serial) return;
-        if (!AppSettings.Instance.LinkedInputPairsBySerial.TryGetValue(serial, out int mask)) return;
-        for (int pair = 0; pair < 4; pair++)
-            ViewModel.SetInputPairLinked(pair, (mask & (1 << pair)) != 0);
-        SyncLinkedPairGradient();
     }
 
     /// <summary>Ctrl+C / Ctrl+V copy and paste the open channel page's
@@ -3493,99 +3375,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// Prompt the user to pick which input channel's filters should win when
-    /// enabling a pair link against differing banks. Returns the chosen channel
-    /// id, or null if the user cancelled.
-    /// </summary>
-    private async Task<int?> AskWhichFiltersToKeep(Channel channel)
-    {
-        int partnerId = ChannelMap.LinkedPartnerId((int)channel.Id);
-        var partner = Channel.FromId((ChannelId)partnerId);
-        var first = (int)channel.Id < partnerId ? channel : partner;
-        var second = first == channel ? partner : channel;
-        var firstName = ViewModel.GetChannelName(first);
-        var secondName = ViewModel.GetChannelName(second);
-
-        // What differs, as on the macOS Console: linking copies filters and trim.
-        bool filters = ViewModel.InputPairFiltersDiffer((int)channel.Id);
-        bool trims = ViewModel.InputPairPreampsDiffer((int)channel.Id);
-        string what = filters && trims ? "different filters and input trims" : filters ? "different filters" : "different input trims";
-        var dialog = new ContentDialog
-        {
-            Title = $"{firstName} and {secondName} don't match",
-            Content = $"These inputs have {what}. Linking mirrors future edits across both channels, but it cannot merge "
-                    + "settings that already differ.\n\nChoose which channel's filters and trim to copy onto the other. "
-                    + "This overwrites the other channel and cannot be undone.",
-            PrimaryButtonText = $"Keep {firstName}",
-            SecondaryButtonText = $"Keep {secondName}",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        return await dialog.ShowAsync() switch
-        {
-            ContentDialogResult.Primary => (int)first.Id,
-            ContentDialogResult.Secondary => (int)second.Id,
-            _ => (int?)null
-        };
-    }
-
-    /// <summary>Persist one pair's link state to AppSettings (pair 0 keeps the
-    /// legacy MasterPeqLinked key).</summary>
-    private void PersistPairLink(int pair, bool value)
-    {
-        if (pair == 0)
-        {
-            AppSettings.Instance.MasterPeqLinked = value;
-        }
-        else
-        {
-            if (AppSettings.Instance.InputPairLinkedExt is not { Length: >= 3 })
-                AppSettings.Instance.InputPairLinkedExt = new bool[3];
-            AppSettings.Instance.InputPairLinkedExt[pair - 1] = value;
-        }
-        AppSettings.Instance.Save();
-    }
-
-    /// <summary>Ids of every input channel whose stereo pair is currently linked.</summary>
-    private IEnumerable<int> AllLinkedInputIds()
-    {
-        if (ViewModel.GetInputPairLinked(0))
-        {
-            yield return (int)ChannelId.MasterLeft;
-            yield return (int)ChannelId.MasterRight;
-        }
-        for (int pair = 1; pair <= 3; pair++)
-            if (ViewModel.GetInputPairLinked(pair))
-            {
-                int a = (int)ChannelId.Input3 + (pair - 1) * 2;
-                yield return a;
-                yield return a + 1;
-            }
-    }
-
     /// <summary>Keep the graph pop-out button clear of the phase degree axis:
     /// when the phase overlay is on, the plot reserves ~34px on the right for
     /// the scale, so shift the button left of it.</summary>
     private void UpdateGraphPopoutButtonMargin() =>
         GraphPopoutButton.Margin = new Thickness(0, 8, AppSettings.Instance.ShowPhase ? 38 : 8, 0);
-
-    /// <summary>Push the linked-pair set for the current selection to the plot:
-    /// the selected input's pair when linked, every linked pair on the dashboard
-    /// (no selection), none when an output is selected.</summary>
-    private void SyncLinkedPairGradient()
-    {
-        IEnumerable<int> ids;
-        if (_selectedChannel is { } ch)
-            ids = !ch.IsOutput && ViewModel.IsInputPairLinked((int)ch.Id)
-                ? new[] { (int)ch.Id, ChannelMap.LinkedPartnerId((int)ch.Id) }
-                : Array.Empty<int>();
-        else
-            ids = AllLinkedInputIds();
-        BodePlot.SetLinkedInputs(ids);
-    }
 
     private DispatcherTimer? _curveFadeTimer;
     private double _curveFadeTarget;
@@ -3903,16 +3697,9 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // A linked pair shares one editor page, so clicking either member of
-        // the currently shown pair counts as clicking the shown channel.
-        bool isShownPairPartner = _selectedChannel != null
-            && !_selectedChannel.IsOutput && !channel.IsOutput
-            && ViewModel.IsInputPairLinked((int)_selectedChannel.Id)
-            && ChannelMap.LinkedPartnerId((int)_selectedChannel.Id) == (int)channel.Id;
-
-        if (_selectedChannelIndex == index || isShownPairPartner)
+        if (_selectedChannelIndex == index)
         {
-            // Same channel (or its linked partner) clicked - go back to dashboard
+            // Same channel clicked - go back to dashboard
             _selectedChannelIndex = 0;
             UpdateChannelListSelection();
             ViewModel.UpdateChannelSelection(null);
@@ -3928,81 +3715,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// When hovering a linked input channel item, force its pair partner's
-    /// item into PointerOver visual state so both highlight together.
-    /// </summary>
-    private void OnMasterItemPointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        var other = GetPairedInputItem(sender);
-        if (other != null)
-            VisualStateManager.GoToState(other, "PointerOver", true);
-    }
-
-    private void OnMasterItemPointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        var other = GetPairedInputItem(sender);
-        if (other == null) return;
-
-        // If the other item is selected, restore to Selected state, not Normal
-        bool isSelected = InputChannelsList.SelectedItems.Contains(other);
-        VisualStateManager.GoToState(other, isSelected ? "Selected" : "Normal", true);
-    }
-
-    /// <summary>
-    /// Finds the pair partner's ListViewItem in the InputChannelsList, or null
-    /// when the sender's pair isn't linked.
-    /// </summary>
-    private ListViewItem? GetPairedInputItem(object sender)
-    {
-        if (sender is not ListViewItem item || item.Tag is not (Channel ch, int _)) return null;
-        if (!ViewModel.IsInputPairLinked((int)ch.Id)) return null;
-        int targetId = ChannelMap.LinkedPartnerId((int)ch.Id);
-        foreach (var child in InputChannelsList.Items)
-        {
-            if (child is ListViewItem other && other.Tag is (Channel otherCh, int _) && (int)otherCh.Id == targetId)
-                return other;
-        }
-        return null;
-    }
-
+    /// <summary>Marks the open page's row, and more faintly the channels linked with it.</summary>
     private void UpdateChannelListSelection()
     {
-        // Clear all selections first
         InputChannelsList.SelectedItem = null;
         OutputChannelsList.SelectedItem = null;
+        var selected = _selectedChannelIndex > 0 && _selectedChannelIndex <= _channelListItems.Count
+            ? _channelListItems[_selectedChannelIndex - 1] : null;
+        if (selected != null)
+            (InputChannelsList.Items.Contains(selected) ? InputChannelsList : OutputChannelsList).SelectedItem = selected;
 
-        // If a channel is selected (index > 0), highlight it
-        if (_selectedChannelIndex > 0 && _selectedChannelIndex <= _channelListItems.Count)
-        {
-            var item = _channelListItems[_selectedChannelIndex - 1];
-
-            // When a linked input is selected, highlight both channels of its pair
-            if (item.Tag is (Channel ch, int _) && !ch.IsOutput &&
-                ViewModel.IsInputPairLinked((int)ch.Id))
-            {
-                int partnerId = ChannelMap.LinkedPartnerId((int)ch.Id);
-                InputChannelsList.SelectionMode = ListViewSelectionMode.Multiple;
-                InputChannelsList.SelectedItems.Clear();
-                foreach (var inputItem in InputChannelsList.Items)
-                    if (inputItem is ListViewItem lvi && lvi.Tag is (Channel inCh, int _) &&
-                        ((int)inCh.Id == (int)ch.Id || (int)inCh.Id == partnerId))
-                        InputChannelsList.SelectedItems.Add(inputItem);
-            }
-            else
-            {
-                InputChannelsList.SelectionMode = ListViewSelectionMode.Single;
-                if (InputChannelsList.Items.Contains(item))
-                    InputChannelsList.SelectedItem = item;
-                else if (OutputChannelsList.Items.Contains(item))
-                    OutputChannelsList.SelectedItem = item;
-            }
-        }
-        else
-        {
-            // Nothing selected — ensure single mode
-            InputChannelsList.SelectionMode = ListViewSelectionMode.Single;
-        }
+        var linked = selected?.Tag is (Channel open, int _) ? ViewModel.LinkedChannelIds((int)open.Id) : new List<int>();
+        foreach (var (id, mark) in _linkedMarks)
+            mark.Visibility = linked.Contains(id) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnMasterVolumeSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -5482,6 +5207,7 @@ public sealed partial class MainWindow : Window
         public bool PreampDropped;
         public bool NewerFormat;
         public readonly List<string> NotEnabled = new();
+        public readonly List<string> Overwritten = new();
 
         public string Notes
         {
@@ -5497,10 +5223,30 @@ public sealed partial class MainWindow : Window
                     lines.Add("The file's preamp was not applied to output channels, which have no input trim.");
                 if (NotEnabled.Count > 0)
                     lines.Add($"Not enabled (conflicts with another output): {string.Join(", ", NotEnabled)}.");
+                if (Overwritten.Count > 0)
+                    lines.Add("Linked channels cannot keep different settings. " + string.Join(" ", Overwritten));
                 if (NewerFormat)
                     lines.Add("This file was written by a newer version of DSPi Console; some settings may have been ignored.");
                 return lines.Count == 0 ? "" : "\n\n" + string.Join("\n", lines);
             }
+        }
+    }
+
+    /// <summary>Says which channel's settings linked channels ended up with, where the file
+    /// had different ones for them: the channel imported last wrote over the others.</summary>
+    private void NoteLinkedOverwrites(IReadOnlyList<int> imported, Dictionary<int, List<FilterParams>> file,
+        CsLinkSettings setting, string name, FilterImportReport report)
+    {
+        var order = imported.Where(file.ContainsKey).ToList();
+        for (int i = 0; i < order.Count; i++)
+        {
+            var mine = file[order[i]];
+            var over = order.Skip(i + 1).LastOrDefault(later => Enumerable.Range(0, Math.Max(mine.Count, file[later].Count)).Any(band =>
+                ViewModel.LinkMemberIds(order[i], setting, band).Contains(later)
+                && !(band < mine.Count && band < file[later].Count && mine[band].Equals(file[later][band]))), -1);
+            if (over >= 0)
+                report.Overwritten.Add($"{ViewModel.GetChannelName(Channel.FromId((ChannelId)order[i]))} now has the {name} the file gives "
+                    + $"{ViewModel.GetChannelName(Channel.FromId((ChannelId)over))}.");
         }
     }
 
@@ -5537,7 +5283,7 @@ public sealed partial class MainWindow : Window
                     int wire = WireInputOf(channelId);
                     if (wire >= 0)
                     {
-                        ViewModel.SetInputPreampAt(wire, ClampPreamp(db));
+                        ViewModel.SetInputPreampAlone(wire, ClampPreamp(db));
                         var channel = Channel.AllInputs[wire];
                         preamped.Add(ViewModel.GetChannelName(channel));
                     }
@@ -5607,12 +5353,12 @@ public sealed partial class MainWindow : Window
                 await ShowErrorDialog("Communication Failure - Unable to perform operation");
                 return;
             }
-            // An input's preamp, written per input.
+            // An input's preamp, written per input: the file has one for each.
             if (channelPreamps != null && channelPreamps.TryGetValue(channelId, out var preampDb))
             {
                 int wireInput = WireInputOf(channelId);
                 if (wireInput >= 0)
-                    ViewModel.SetInputPreampAt(wireInput, ClampPreamp(preampDb));
+                    ViewModel.SetInputPreampAlone(wireInput, ClampPreamp(preampDb));
             }
             // An output's enabled state, from its "(Enabled)"/"(Disabled)" header,
             // applied once every channel is in (below).
@@ -5622,6 +5368,8 @@ public sealed partial class MainWindow : Window
         }
         foreach (var (id, on) in states)
             RestoreOutputEnabled(id, on, report);
+        NoteLinkedOverwrites(dialog.SelectedChannelIds, channelFilters, CsLinkSettings.Eq, "EQ", report);
+        if (channelXover != null) NoteLinkedOverwrites(dialog.SelectedChannelIds, channelXover, CsLinkSettings.Crossover, "crossover", report);
 
         var skipped = string.Join(", ", unavailable
             .Select(id => Channel.All.FirstOrDefault(c => (int)c.Id == id)?.Name ?? $"channel {id}"));
@@ -6085,8 +5833,8 @@ public sealed partial class MainWindow : Window
         // Set preamp only after user confirms
         // Apply profile preamp to both input channels (AutoEQ preamp is a
         // global headroom compensation, applied pre-EQ).
-        ViewModel.InputPreampLDb = (float)profile.Preamp;
-        ViewModel.InputPreampRDb = (float)profile.Preamp;
+        ViewModel.SetInputPreampAlone(0, (float)profile.Preamp);
+        ViewModel.SetInputPreampAlone(1, (float)profile.Preamp);
 
         // Apply filters to each selected channel
         foreach (var channelId in dialog.SelectedChannelIds)

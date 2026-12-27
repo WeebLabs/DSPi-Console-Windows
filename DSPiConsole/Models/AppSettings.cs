@@ -167,14 +167,11 @@ public class AppSettings
     // response graph (off = pure filter response).
     public bool GraphLevelIncludesGain { get; set; } = true;
 
-    // Master L/R PEQ link (input pair 0 — name kept for settings-file compat)
+    // Which input pairs this app linked before firmware 1.1.7 kept links itself.
+    // Read once when a device connects, then cleared (AdoptStoredPairLinks).
     public bool MasterPeqLinked { get; set; }
-
-    // PEQ link for the extra input pairs: [0]=IN3/4, [1]=IN5/6, [2]=IN7/8
     public bool[] InputPairLinkedExt { get; set; } = new bool[3];
-    /// <summary>Which input pairs are linked, per device serial: bit n is pair
-    /// n (1/2, 3/4, 5/6, 7/8), as on the macOS Console. A device with no entry
-    /// takes the global flags above.</summary>
+    /// <summary>Per device serial: bit n is pair n (1/2, 3/4, 5/6, 7/8).</summary>
     public Dictionary<string, int> LinkedInputPairsBySerial { get; set; } = new();
 
     // Per-channel gain/delay lock state (key = ChannelId int)

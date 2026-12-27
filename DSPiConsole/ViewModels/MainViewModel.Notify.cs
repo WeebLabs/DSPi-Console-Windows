@@ -86,6 +86,11 @@ public partial class MainViewModel
         }
         else if (In(BulkParamsParser.OffsetWiring, BulkParamsParser.WiringSize))
             OnWiringChanged(off - BulkParamsParser.OffsetWiring, n.Payload);
+        else if (In(BulkParamsParser.OffsetLinks, BulkParamsParser.LinksSize))
+            _dispatcher.TryEnqueue(() => ApplyNotifiedLink(off - BulkParamsParser.OffsetLinks, n.Payload));
+        // A linked channel moving along with another one.
+        else if (n.Source == ParamSource.Internal && IsLinkableValue(off))
+            _dispatcher.TryEnqueue(() => HoldLinkedChange(off, () => ApplyScalarParam(n)));
         // Scalars and the matrix apply in place on the UI thread, without a device write.
         else _dispatcher.TryEnqueue(() => ApplyScalarParam(n));
     }

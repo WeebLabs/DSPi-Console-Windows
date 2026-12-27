@@ -29,6 +29,12 @@ public sealed class SliderDrag
     /// <summary>Every value the slider takes, drag or not, for a readout.</summary>
     public event Action<float>? Moved;
 
+    /// <summary>The pointer took hold of the slider.</summary>
+    public event Action? DragStarted;
+
+    /// <summary>The drag is over and its value committed, or the slider went away.</summary>
+    public event Action? DragEnded;
+
     /// <param name="snap">Applied to every value before it is shown, sent or
     /// committed, for sliders whose step the control itself does not enforce.</param>
     public SliderDrag(Slider slider, Action<float>? live, Action<float> commit, Func<float, float>? snap = null)
@@ -43,7 +49,13 @@ public sealed class SliderDrag
         slider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnReleased), true);
         slider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnReleased), true);
         slider.ValueChanged += OnValueChanged;
-        slider.Unloaded += (_, _) => _delivery.Cancel();
+        slider.Unloaded += (_, _) =>
+        {
+            _delivery.Cancel();
+            if (!_dragging) return;
+            _dragging = false;
+            DragEnded?.Invoke();
+        };
     }
 
     public Func<float, float> Snap { get; }
@@ -75,6 +87,7 @@ public sealed class SliderDrag
         var point = e.GetCurrentPoint(_slider);
         if (!_slider.IsEnabled || !point.Properties.IsLeftButtonPressed) return;
         _dragging = true;
+        DragStarted?.Invoke();
         // Timestamps are in microseconds.
         _doublePress = ResetValue != null && point.Timestamp - _lastPress <= GetDoubleClickTime() * 1000UL
             && Math.Abs(point.Position.X - _lastPressAt.X) < 8;
@@ -112,5 +125,6 @@ public sealed class SliderDrag
         float final = Snap((float)_slider.Value);
         if (_hasLive) _delivery.Finish(final); else _delivery.Cancel();
         _commit(final);
+        DragEnded?.Invoke();
     }
 }

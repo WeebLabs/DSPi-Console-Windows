@@ -8,8 +8,8 @@ namespace DSPiConsole.ViewModels;
 /// A drag never touches the model: the editor sends live values straight to the
 /// device (about 30 a second, through the throttled sender below), the band list
 /// follows through <see cref="GraphBandLive"/>, and the model is written once,
-/// on release, through <see cref="CommitGraphBands"/>. Everything is mirrored
-/// onto the other half of a linked input pair, as the band list does.
+/// on release, through <see cref="CommitGraphBands"/>. Channels linked to the
+/// edited one follow on the device by themselves.
 /// </summary>
 public partial class MainViewModel : IPeqEditorHost
 {
@@ -30,70 +30,46 @@ public partial class MainViewModel : IPeqEditorHost
     {
         if (changes.Count == 0) return;
         CancelLiveFilterSends();
-        int partner = IsInputPairLinked(channel) ? GetLinkedInputChannel(channel) : -1;
-        var writes = new List<(int Channel, int Band, FilterParams Params)>();
-        foreach (var (band, p) in changes)
-        {
-            CancelDeferredFilterSend(channel, band);
-            SetModelBand(channel, band, p.Clone());
-            writes.Add((channel, band, p.Clone()));
-            if (partner >= 0)
-            {
-                CancelDeferredFilterSend(partner, band);
-                SetModelBand(partner, band, p.Clone());
-                writes.Add((partner, band, p.Clone()));
-            }
-        }
+        EndUnheldLinkDrag();
+        var writes = changes.Select(w => (w.Band, Params: w.Params.Clone())).ToList();
+        foreach (var (band, p) in writes) ChangeModelBand(channel, band, _ => p.Clone());
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        Task.Run(() =>
+        _ = BandWriteAsync(() =>
         {
-            lock (_filterWriteGate)
-                foreach (var (ch, band, p) in writes)
-                    try { _device.SetFilter(ch, band, p); } catch { }
+            foreach (var (band, p) in writes)
+                try { _device.SetFilter(channel, band, p); } catch { }
+            return true;
         });
     }
 
     public void SendGraphBandsToDevice(int channel, IReadOnlyList<(int Band, FilterParams Params)> changes)
     {
-        int partner = IsInputPairLinked(channel) ? GetLinkedInputChannel(channel) : -1;
-        var writes = new List<(int Channel, int WireBand, FilterParams Params)>();
-        foreach (var (band, p) in changes)
-        {
-            writes.Add((channel, band, p.Clone()));
-            if (partner >= 0) writes.Add((partner, band, p.Clone()));
-        }
-        QueueLiveSend(writes);
+        NoteLinkDrag();
+        QueueLiveSend(changes.Select(w => (channel, w.Band, w.Params.Clone())).ToList());
     }
 
     public void SetGraphBandBypass(int channel, IReadOnlyList<int> bands, bool bypass)
     {
         if (bands.Count == 0) return;
         CancelLiveFilterSends();
-        var targets = new List<int> { channel };
-        if (IsInputPairLinked(channel)) targets.Add(GetLinkedInputChannel(channel));
-        foreach (int ch in targets)
-            if (_channelData.TryGetValue(ch, out var filters))
-                foreach (int band in bands)
-                    if (band < filters.Count) filters[band].Bypass = bypass;
-        FiltersChanged?.Invoke(this, EventArgs.Empty);
         var list = bands.ToList();
-        Task.Run(() =>
+        foreach (int band in list)
+            ChangeModelBand(channel, band, p => { p.Bypass = bypass; return p; }, cancelDeferred: false);
+        FiltersChanged?.Invoke(this, EventArgs.Empty);
+        _ = BandWriteAsync(() =>
         {
-            lock (_filterWriteGate)
-                foreach (int ch in targets)
-                    foreach (int band in list)
-                        try { _device.SetBandBypass(ch, band, bypass); } catch { }
+            foreach (int band in list)
+                try { _device.SetBandBypass(channel, band, bypass); } catch { }
+            return true;
         });
     }
 
     public void ShowLive(int channel, int band, FilterParams p) => GraphBandLive?.Invoke(channel, band, p);
 
-    public void EndLive(int channel) => GraphLiveEnded?.Invoke(channel);
-
-    private void SetModelBand(int channel, int band, FilterParams p)
+    public void EndLive(int channel)
     {
-        if (_channelData.TryGetValue(channel, out var filters) && band < filters.Count)
-            filters[band] = p;
+        EndUnheldLinkDrag();
+        GraphLiveEnded?.Invoke(channel);
     }
 
     // ── Throttled live sender ───────────────────────────────────────────────

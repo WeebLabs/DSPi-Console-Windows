@@ -18,6 +18,7 @@ public class PresetSnapshot
     public float MasterVolumeDb;
     public float UserVolumeDb;
     public bool Bypass;
+    public ChannelLinkTable Links = ChannelLinkTable.Empty;
 
     public bool LoudnessEnabled;
     public float LoudnessRefSpl;
@@ -136,6 +137,7 @@ public class PresetSnapshot
             MasterVolumeDb = vm.MasterVolumeDb,
             UserVolumeDb = vm.UserVolumeDb,
             Bypass = vm.Bypass,
+            Links = vm.ChannelLinks,
             LoudnessEnabled = vm.LoudnessEnabled,
             LoudnessRefSpl = vm.LoudnessRefSPL,
             LoudnessIntensity = vm.LoudnessIntensity,
@@ -355,6 +357,8 @@ public static class PresetDiff
             changes.Add($"Listening volume: {FormatDb(old.UserVolumeDb)} → {FormatDb(cur.UserVolumeDb)}");
         if (old.Bypass != cur.Bypass)
             changes.Add($"Master EQ bypass: {(old.Bypass ? "on" : "off")} \u2192 {(cur.Bypass ? "on" : "off")}");
+
+        if (old.Links != cur.Links) changes.Add("Channel links changed");
 
         // Loudness
         if (old.LoudnessEnabled != cur.LoudnessEnabled)

@@ -194,6 +194,8 @@ public partial class MainViewModel
     /// the channel pickers need them.</summary>
     public CsChannelLayout CsLayout => new(_device.NumInputChannels, _device.NumOutputChannels)
     {
+        Links = ChannelLinks.Active.Select(i => ChannelLinks[i])
+            .Select(l => new CsChannelLink(l.Channels, LinkTitle(l), l.Settings, l.EqBands)).ToArray(),
         LimiterGroups = _limiter.Take(LimiterOutputCount).Select(o => o.LinkGroup).ToArray(),
     };
 

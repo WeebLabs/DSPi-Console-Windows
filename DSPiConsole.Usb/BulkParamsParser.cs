@@ -262,11 +262,11 @@ public static class BulkParamsParser
     internal const int WireMaxInputChannels = 8;
     public const int WireMaxOutputChannels = 8;
     internal const int WireMaxChannels = 16;     // inputs + outputs
-    internal const int WireMaxBands = 12;
+    public const int WireMaxBands = 12;
     internal const int WireMaxXoverBands = 4;
     public const int WireMaxPinOutputs = 4;
     internal const int WireNameLen = 32;
-    internal const int WireBandSize = 16;        // sizeof(WireBandParams)
+    public const int WireBandSize = 16;        // sizeof(WireBandParams)
 
     /// <summary>The one wire format version accepted (firmware 1.1.7).</summary>
     public const byte FormatVersion = 42;

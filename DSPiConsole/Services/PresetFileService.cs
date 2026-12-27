@@ -32,6 +32,10 @@ public sealed class PresetApplyOptions
     /// <summary>With <see cref="HardwareIo"/>: only what a preset with wiring of
     /// its own holds, and none of the device settings.</summary>
     public bool OnlyPresetWiring { get; set; }
+
+    /// <summary>The document replaces the sound as a whole, so channel links it says
+    /// nothing about are removed rather than kept.</summary>
+    public bool Restoring { get; set; }
 }
 
 /// <summary>What an import actually did, so the user is told rather than
@@ -104,7 +108,9 @@ public static class PresetFileService
         g.LgSoundSyncEnabled = vm.LgSoundSyncEnabled;
         g.Recall = (int)vm.ActivePresetRecall;
         for (int pair = 0; pair < g.InputPairLinked.Length; pair++)
-            g.InputPairLinked[pair] = vm.GetInputPairLinked(pair);
+            g.InputPairLinked[pair] = Enumerable.Range(0, ChannelLink.ShownBands)
+                .All(band => vm.ChannelLinks.Members(2 * pair, CsLinkSettings.Eq, band) == 3 << (2 * pair));
+        g.Links = vm.ChannelLinks.Active.Select(i => PresetLinkBlock.From(vm.ChannelLinks[i], vm.Device.NumInputChannels)).ToList();
 
         // ── Feature blocks ──
         doc.Loudness = new PresetLoudnessBlock
@@ -454,16 +460,24 @@ public static class PresetFileService
 
         if (options.AudioProcessing)
         {
-            // PEQ link state first: a linked input pair mirrors every filter and
-            // preamp write to its partner, so applying it after the channels
-            // would let the device's *current* link state rewrite what we just
-            // pushed.
-            var linked = doc.Global.InputPairLinked;
-            for (int pair = 0; pair < linked.Length; pair++)
-                if (vm.GetInputPairLinked(pair) != linked[pair])
-                    vm.SetInputPairLinked(pair, linked[pair]);
-
-            await ApplyChannelsAsync(vm, byId, deviceChannels, SplitDelays(doc), report, Tick);
+            // No links while the channels are written: the device would carry each
+            // value on to the linked channels. The file's links come last.
+            var links = PresetLinkBlock.Table(doc.Global.Links, doc.Global.InputPairLinked, vm.Device.NumInputChannels,
+                vm.ActiveOutputs.Count, options.Restoring ? null : vm.ChannelLinks);
+            if (vm.ChannelLinksSupported) vm.SetChannelLinks(ChannelLinkTable.Empty);
+            await vm.LinkWritesAsync();
+            try
+            {
+                await ApplyChannelsAsync(vm, byId, deviceChannels, SplitDelays(doc), report, Tick);
+                var preamps = doc.Global.InputPreampsDb;
+                for (int input = 0; input < Math.Clamp(vm.NumInputChannels, 1, preamps.Length); input++)
+                    vm.SetInputPreampAt(input, preamps[input]);
+            }
+            finally
+            {
+                if (vm.ChannelLinksSupported) vm.SetChannelLinks(links);
+            }
+            await vm.LinkWritesAsync();
             ApplyMatrix(vm, doc, report, Tick);
             await ApplyFeatureBlocksAsync(vm, doc, report, options.InputSource);
             Tick();
@@ -631,13 +645,6 @@ public static class PresetFileService
                 int outIndex = vm.GetOutputIndex(id);
                 if (outIndex >= 0 && vm.GetOutputMuted(outIndex) != block.Muted)
                 {
-                    // Two independent caches hold output mute: _outputMuted
-                    // (matrix window) and _channelMutes (main window meters and
-                    // mute buttons). Both setters send the same SET_OUTPUT_MUTE,
-                    // so writing only one leaves half the UI showing stale state
-                    // until the next bulk refresh. Write both; the duplicate
-                    // transfer is idempotent.
-                    vm.SetOutputMuted(outIndex, block.Muted);
                     vm.SetChannelMute(id, block.Muted);
                 }
             }
@@ -748,13 +755,7 @@ public static class PresetFileService
     private static async Task ApplyFeatureBlocksAsync(
         MainViewModel vm, PresetDocument doc, PresetApplyReport report, bool selectInput)
     {
-        // Preamps, bypass, input source. (PEQ link is applied earlier — see
-        // ApplyAsync — because it changes what a per-channel write does.)
         var g = doc.Global;
-        int inputs = Math.Clamp(vm.NumInputChannels, 1, g.InputPreampsDb.Length);
-        for (int wireIn = 0; wireIn < inputs; wireIn++)
-            vm.SetInputPreampAt(wireIn, g.InputPreampsDb[wireIn]);
-
         vm.Bypass = g.Bypass;
 
         if (selectInput && vm.InputSourceSupported)

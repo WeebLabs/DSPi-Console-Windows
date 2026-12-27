@@ -531,7 +531,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     private const int WireChannelNameLen = 32;
     private const int InputSourceWireOffset = BulkParamsParser.OffsetInputSource;
     private const int UserVolumeWireOffset = BulkParamsParser.OffsetUserVolume;
-    private const int CrossoverWireOffset = BulkParamsParser.OffsetCrossover;   // by output, 4 bands of 16 bytes
+    public const int CrossoverWireOffset = BulkParamsParser.OffsetCrossover;   // by output, 4 bands of 16 bytes
     private const int CrossoverBandCount = BulkParamsParser.WireMaxXoverBands;
 
     /// <summary>
@@ -1604,6 +1604,7 @@ public partial class DspDevice : ObservableObject, IDisposable
                 ushort size   = BitConverter.ToUInt16(buf, 6);
                 var source    = (ParamSource)buf[8];
                 if (12 + size > len) return;
+                if (IsOwnWrite(origin)) OwnWriteEchoed?.Invoke(offset, size);
                 if (source == ParamSource.Automation) AutomaticChangeNotified?.Invoke(this, offset);
 
                 // EQ band change: offset inside WireBulkParams.eq[][], size 16.
@@ -1631,7 +1632,8 @@ public partial class DspDevice : ObservableObject, IDisposable
                     var bandBuf = new byte[BulkParamsParser.WireBandSize];
                     Buffer.BlockCopy(buf, 12, bandBuf, 0, BulkParamsParser.WireBandSize);
                     var fp = BulkParamsParser.ParseBand(bandBuf, 0);
-                    if (IsOwnEcho(appCh, b, fp)) return;
+                    // Tagged like anyone's: the device applies a band after answering for it.
+                    if (IsOwnEcho(appCh, b, fp)) { OwnWriteEchoed?.Invoke(offset, size); return; }
                     BandParamNotified?.Invoke(this, new BandParamNotification
                     {
                         Channel = appCh,
@@ -1661,7 +1663,7 @@ public partial class DspDevice : ObservableObject, IDisposable
                     var bandBuf = new byte[BulkParamsParser.WireBandSize];
                     Buffer.BlockCopy(buf, 12, bandBuf, 0, BulkParamsParser.WireBandSize);
                     var fp = BulkParamsParser.ParseBand(bandBuf, 0);
-                    if (IsOwnEcho(appCh, CrossoverFilter.XoverBandBase + local, fp)) return;
+                    if (IsOwnEcho(appCh, CrossoverFilter.XoverBandBase + local, fp)) { OwnWriteEchoed?.Invoke(offset, size); return; }
                     XoverBandParamNotified?.Invoke(this, new BandParamNotification
                     {
                         Channel = appCh,

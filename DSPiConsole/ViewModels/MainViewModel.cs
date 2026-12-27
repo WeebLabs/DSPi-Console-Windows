@@ -245,9 +245,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool _presetsDirty;
 
     [ObservableProperty]
-    private bool _masterPeqLinked;
-
-    [ObservableProperty]
     private string _platform = "";
 
     // Input source (V7+ firmware). InputSourceSupported stays false until
@@ -716,42 +713,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             });
         };
 
-        // Per-band EQ change pushed from the device (GPIO knob, another host,
-        // preset load, factory reset, deferred firmware apply). HostSet is
-        // suppressed because the cache was already updated synchronously by the
-        // ViewModel's own setter — replaying could clobber an in-flight edit.
-        // Future GPIO support flows through this path with Source == Gpio.
-        _device.BandParamNotified += (_, n) =>
-        {
-            if (_device.IsOwnWrite(n.Origin)) return;
-            _dispatcher.TryEnqueue(() =>
-            {
-                // A value the model already holds changes nothing; skip the
-                // rebuild of the graph and the band list it would trigger.
-                if (_channelData.TryGetValue(n.Channel, out var filters)
-                    && n.Band < filters.Count && !filters[n.Band].Equals(n.Params))
-                {
-                    filters[n.Band] = n.Params;
-                    FiltersChanged?.Invoke(this, EventArgs.Empty);
-                }
-            });
-        };
-
-        // Per-band crossover change pushed from the device (V11+). n.Band is the
-        // LOCAL crossover band (0..3). Same HostSet-suppression rationale as PEQ.
-        _device.XoverBandParamNotified += (_, n) =>
-        {
-            if (_device.IsOwnWrite(n.Origin)) return;
-            _dispatcher.TryEnqueue(() =>
-            {
-                if (_xoverData.TryGetValue(n.Channel, out var bands)
-                    && n.Band < bands.Count && !bands[n.Band].Equals(n.Params))
-                {
-                    bands[n.Band] = n.Params;
-                    FiltersChanged?.Invoke(this, EventArgs.Empty);
-                }
-            });
-        };
+        // Bands, trims, output values and links the device changed.
+        HookChannelLinks();
 
         // User-volume change pushed from the device. The firmware tags:
         //   • HostSet — echo of our own REQ_SET_USER_VOLUME write; UserVolumeDb
@@ -1013,17 +976,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         if (channel != null)
         {
-            // When a linked input is selected, show both channels of its pair
-            bool showPair = IsInputPairLinked((int)channel.Id);
-            int partner = GetLinkedInputChannel((int)channel.Id);
-
+            // Linked channels are shown together with the selected one.
+            var linked = _shownWithSelected = LinkedChannelIds((int)channel.Id);
             foreach (var ch in Channel.All)
-            {
-                if (showPair)
-                    _channelVisibility[(int)ch.Id] = ch.Id == channel.Id || (int)ch.Id == partner;
-                else
-                    _channelVisibility[(int)ch.Id] = ch.Id == channel.Id;
-            }
+                _channelVisibility[(int)ch.Id] = ch.Id == channel.Id || linked.Contains((int)ch.Id);
         }
         else
         {
@@ -1036,6 +992,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         VisibilityChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The channels drawn because they are linked with the selected one.</summary>
+    private List<int> _shownWithSelected = new();
+
+    /// <summary>The links changed under an open channel page: draws the channels now linked
+    /// with it.</summary>
+    public void ShowLinkedWithSelected()
+    {
+        if (SelectedChannel is { } channel && !LinkedChannelIds((int)channel.Id).SequenceEqual(_shownWithSelected))
+            UpdateChannelSelection(channel);
     }
 
     /// <summary>Persisted dashboard pill state for a channel; no entry = visible.</summary>
@@ -1145,16 +1112,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public void SetOutputMuted(int output, bool muted)
     {
-        if (output < 0 || output >= _outputMuted.Length) return;
-        _outputMuted[output] = muted;
-        // Output mute is cached twice — by output index for the matrix window and
-        // by channel id for the main window's card, meters and dirty tracking.
-        // Both are written here so either window reflects the other's edit.
         var outputs = ActiveOutputs;
-        if (output < outputs.Count) _channelMutes[(int)outputs[output].Id] = muted;
-        Task.Run(() => _device.SetOutputMute(output, muted));
-        OnPropertyChanged(nameof(ChannelMutes));
-        MatrixOutputMuteChanged?.Invoke(output);
+        if (output >= 0 && output < outputs.Count) SetChannelMute((int)outputs[output].Id, muted);
     }
 
     public void SetOutputDelayMs(int output, float ms)
@@ -1916,6 +1875,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     ChannelNameChanged?.Invoke(appCh);
             }
 
+            SeedChannelLinksFromBulk(bp);
             VisibilityChanged?.Invoke(this, EventArgs.Empty);
             FiltersChanged?.Invoke(this, EventArgs.Empty);
 
@@ -2031,21 +1991,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public async Task<bool> SetFilter(int channel, int band, FilterParams p)
     {
         CancelLiveFilterSends();   // this awaited write is authoritative — no stale live write after it
-        CancelDeferredFilterSend(channel, band);
-        if (IsInputPairLinked(channel)) CancelDeferredFilterSend(GetLinkedInputChannel(channel), band);
-        if (_channelData.TryGetValue(channel, out var filters) && band < filters.Count)
-            filters[band] = p;
-        var success = await Task.Run(() => { lock (_filterWriteGate) return _device.SetFilter(channel, band, p); });
-
-        // Mirror to the linked pair partner
-        if (IsInputPairLinked(channel))
-        {
-            int other = GetLinkedInputChannel(channel);
-            if (_channelData.TryGetValue(other, out var otherFilters) && band < otherFilters.Count)
-                otherFilters[band] = p;
-            await Task.Run(() => { lock (_filterWriteGate) _device.SetFilter(other, band, p); });
-        }
-
+        ChangeModelBand(channel, band, _ => p.Clone());
+        var sent = p.Clone();
+        var success = await BandWriteAsync(() => _device.SetFilter(channel, band, sent));
         FiltersChanged?.Invoke(this, EventArgs.Empty);
         return success;
     }
@@ -2058,25 +2006,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     public void SetFilterDeferred(int channel, int band, FilterParams p)
     {
-        if (_channelData.TryGetValue(channel, out var filters) && band < filters.Count)
-            filters[band] = p;
-
-        // Mirror to the linked pair partner (local state)
-        if (IsInputPairLinked(channel))
-        {
-            int other = GetLinkedInputChannel(channel);
-            if (_channelData.TryGetValue(other, out var otherFilters) && band < otherFilters.Count)
-                otherFilters[band] = p;
-        }
-
+        ChangeModelBand(channel, band, _ => p.Clone());
         FiltersChanged?.Invoke(this, EventArgs.Empty);
+        DeferBand(channel, band, _channelData, band);
+    }
 
-        int partner = IsInputPairLinked(channel) ? GetLinkedInputChannel(channel) : -1;
-        DeferFilterSend(channel, band, () =>
-        {
-            _device.SetFilter(channel, band, p);
-            if (partner >= 0) _device.SetFilter(partner, band, p);
-        });
+    /// <summary>Sends the band as the model has it when the time comes, so a bypass
+    /// switched meanwhile goes with it.</summary>
+    private void DeferBand(int channel, int wireBand, Dictionary<int, ObservableCollection<FilterParams>> model, int index)
+    {
+        if (!model.TryGetValue(channel, out var bands) || index >= bands.Count) return;
+        var p = bands[index];
+        DeferFilterSend(channel, wireBand, () => _device.SetFilter(channel, wireBand, p));
     }
 
     /// <summary>
@@ -2112,11 +2053,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Put every edit made so far on the device now: deferred filter edits and
-    /// the write queue. Before a save, a load or anything else they would
-    /// otherwise land after. Blocks.
+    /// Put every edit made so far on the device now: changed links, deferred
+    /// filter edits and the write queue. Before a save, a load or anything else
+    /// they would otherwise land after. Blocks.
     /// </summary>
     private void FlushEdits()
+    {
+        LinkWritesAsync().Wait(TimeSpan.FromSeconds(3));
+        SendPendingEdits();
+    }
+
+    /// <summary>The filter edits and the write queue alone, for the queue of link writes.</summary>
+    private void SendPendingEdits()
     {
         lock (_filterWriteGate)
         {
@@ -2162,143 +2110,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    // ── Input-pair linking (Master L/R + IN3/4, IN5/6, IN7/8) ──
-    // Pair 0's state lives in the observable MasterPeqLinked (persisted under
-    // that name since before multichannel inputs existed); pairs 1..3 are plain
-    // flags the main window loads from / persists to AppSettings.
-    private readonly bool[] _inputPairLinkedExt = new bool[3];
-
-    /// <summary>Stereo pair index (0..3) for an input channel id, or -1.</summary>
-    public static int InputPairIndex(int channelId) => channelId switch
-    {
-        (int)ChannelId.MasterLeft or (int)ChannelId.MasterRight => 0,
-        >= (int)ChannelId.Input3 and <= (int)ChannelId.Input8 =>
-            1 + (channelId - (int)ChannelId.Input3) / 2,
-        _ => -1,
-    };
-
-    /// <summary>The other channel of an input pair (Master L↔R, IN3↔IN4, …).</summary>
-    public static int GetLinkedInputChannel(int channelId) => ChannelMap.LinkedPartnerId(channelId);
-
-    public bool GetInputPairLinked(int pair) =>
-        pair == 0 ? MasterPeqLinked : pair is >= 1 and <= 3 && _inputPairLinkedExt[pair - 1];
-
-    public void SetInputPairLinked(int pair, bool value)
-    {
-        if (pair == 0) MasterPeqLinked = value;
-        else if (pair is >= 1 and <= 3)
-        {
-            if (_inputPairLinkedExt[pair - 1] == value) return;
-            _inputPairLinkedExt[pair - 1] = value;
-            InputPairLinksChanged?.Invoke();
-        }
-    }
-
-    /// <summary>A pair was linked or unlinked, from the link toggle, a preset
-    /// or a restore; the window stores the device's links on it.</summary>
-    public event Action? InputPairLinksChanged;
-
-    partial void OnMasterPeqLinkedChanged(bool value) => InputPairLinksChanged?.Invoke();
-
-    /// <summary>True when this channel is an input whose stereo pair is linked.</summary>
-    public bool IsInputPairLinked(int channelId)
-    {
-        int pair = InputPairIndex(channelId);
-        return pair >= 0 && GetInputPairLinked(pair);
-    }
-
-    /// <summary>Wire input index (0..7) for an input channel id.</summary>
-    private static int InputWireFromId(int channelId) => channelId switch
-    {
-        (int)ChannelId.MasterLeft => 0,
-        (int)ChannelId.MasterRight => 1,
-        _ => channelId - ChannelMap.ExtraInputFirstId + 2,
-    };
-
-    /// <summary>
-    /// Returns true iff an input channel's filter bank differs from its pair
-    /// partner's in at least one band. Used by the Link toggle to decide whether
-    /// the user must be prompted to choose a source channel before syncing.
-    /// </summary>
-    public bool InputPairFiltersDiffer(int channelId)
-    {
-        int other = GetLinkedInputChannel(channelId);
-        if (!_channelData.TryGetValue(channelId, out var a)) return false;
-        if (!_channelData.TryGetValue(other, out var b)) return false;
-        if (a.Count != b.Count) return true;
-        for (int i = 0; i < a.Count; i++)
-            if (!a[i].Equals(b[i])) return true;
-        return false;
-    }
-
-    /// <summary>Whether a pair's input trims differ (by more than the 0.05 dB
-    /// a field can show). Linking copies the trim with the filters, so it is
-    /// part of what the link toggle asks about, as on the macOS Console.</summary>
-    public bool InputPairPreampsDiffer(int channelId)
-    {
-        int other = GetLinkedInputChannel(channelId);
-        return Math.Abs(InputPreampAt(InputWireFromId(channelId)) - InputPreampAt(InputWireFromId(other))) > 0.05f;
-    }
-
-    /// <summary>
-    /// Copy every filter band from <paramref name="sourceChannel"/> to its
-    /// linked sibling and align the input preamp. Each per-band write goes
-    /// through <see cref="SetFilterWithRetryRaw"/> so transient USB hiccups
-    /// don't silently lose a band — and a persistent failure returns false
-    /// so the caller can revert the Link toggle and surface an error.
-    /// Local state for the destination channel is only updated after the
-    /// device confirms each band, keeping local and device state in lockstep
-    /// even on mid-loop failure.
-    /// </summary>
-    public async Task<bool> SyncInputPairFilters(int sourceChannel)
-    {
-        int other = GetLinkedInputChannel(sourceChannel);
-        if (!_channelData.TryGetValue(sourceChannel, out var srcFilters)) return false;
-        if (!_channelData.TryGetValue(other, out var dstFilters)) return false;
-
-        for (int i = 0; i < srcFilters.Count; i++)
-        {
-            // Skip bands that already match — avoids 12 redundant USB writes
-            // (and the resulting audio glitch from coefficient recalc) when
-            // the user enables Link with the channels already in agreement,
-            // and trims partial writes when only a subset of bands differ.
-            if (i < dstFilters.Count && srcFilters[i].Equals(dstFilters[i]))
-                continue;
-
-            var p = srcFilters[i];
-            if (!await SetFilterWithRetryRaw(other, i, p))
-            {
-                // Surface whatever local state we have to listeners so the UI
-                // reflects the partial write before the caller error-handles.
-                FiltersChanged?.Invoke(this, EventArgs.Empty);
-                return false;
-            }
-            if (i < dstFilters.Count) dstFilters[i] = p;
-        }
-
-        // Mirror the preamp from source to other so the two input channels are
-        // fully aligned when link is turned on.
-        SetInputPreampAt(InputWireFromId(other), InputPreampAt(InputWireFromId(sourceChannel)));
-
-        FiltersChanged?.Invoke(this, EventArgs.Empty);
-        return true;
-    }
-
-    /// <summary>
-    /// Retry a raw device-level filter write up to 5 times. Bypasses
-    /// <see cref="SetFilter"/>'s linked-channel mirror to avoid recursive
-    /// double-writes when the caller is already iterating both channels.
-    /// </summary>
-    private async Task<bool> SetFilterWithRetryRaw(int channel, int band, FilterParams p)
-    {
-        for (int attempt = 0; attempt < 5; attempt++)
-        {
-            if (await Task.Run(() => _device.SetFilter(channel, band, p)))
-                return true;
-        }
-        return false;
-    }
-
     /// <summary>Longest output delay the firmware's delay line holds at the
     /// current sample rate: MAX_DELAY_SAMPLES is 2048 on RP2350 and 1024 on
     /// RP2040 (config.h, since firmware 9ec0ca1), and the firmware converts ms
@@ -2328,13 +2139,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void SetDelay(int channel, float ms)
     {
         ms = MathF.Round(Math.Clamp(ms, 0f, MaxStoredOutputDelayMs), 4);
-        _channelDelays[channel] = ms;
-        int outputIndex = GetOutputIndex(channel);
-        if (outputIndex >= 0)
-            DeviceWrite(() => _device.SetOutputDelay(outputIndex, ms));
+        if (GetOutputIndex(channel) >= 0) WriteLinkedDelay(LinkChannel(channel), ms);
+        else _channelDelays[channel] = ms;
         OnPropertyChanged(nameof(ChannelDelays));
-        if (outputIndex >= 0)
-            MatrixOutputDelayChanged?.Invoke(outputIndex);
     }
 
     public int GetOutputIndex(int channelId)
@@ -2348,23 +2155,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void SetChannelGain(int channelId, float db)
     {
         db = MathF.Round(db, 2);
-        _channelGains[channelId] = db;
-        int outputIndex = GetOutputIndex(channelId);
-        if (outputIndex < 0) return;
-        DeviceWrite(() => _device.SetOutputGain(outputIndex, db));
+        if (GetOutputIndex(channelId) < 0) { _channelGains[channelId] = db; return; }
+        int channel = LinkChannel(channelId);
+        WriteLinkedGain(channel, db, LinkGain(channel));
         OnPropertyChanged(nameof(ChannelGains));
-        MatrixOutputGainChanged?.Invoke(outputIndex);
     }
 
     public void SetChannelMute(int channelId, bool muted)
     {
-        _channelMutes[channelId] = muted;
         int outputIndex = GetOutputIndex(channelId);
-        if (outputIndex < 0) return;
-        if (outputIndex < _outputMuted.Length) _outputMuted[outputIndex] = muted;
-        Task.Run(() => _device.SetOutputMute(outputIndex, muted));
+        if (outputIndex < 0) { _channelMutes[channelId] = muted; return; }
+        foreach (int id in LinkMemberIds(channelId, CsLinkSettings.Mute))
+        {
+            ShowLinkMute(LinkChannel(id), muted);
+            _heldLinkChanges.Remove(BulkParamsParser.OffsetOutputs + (LinkChannel(id) - _device.NumInputChannels) * 12 + 1);
+        }
+        DeviceWrite(() => _device.SetOutputMute(outputIndex, muted));
         OnPropertyChanged(nameof(ChannelMutes));
-        MatrixOutputMuteChanged?.Invoke(outputIndex);
     }
 
     public void CopyChannelParams(Channel channel)
@@ -2394,18 +2201,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!_channelData.TryGetValue(channelId, out var existing)) return;
 
-        var count = Math.Min(filters.Count, existing.Count);
-        for (int i = 0; i < count; i++)
-            existing[i] = filters[i];
-
-        // Send all bands to device in one background task
-        var snapshot = filters.Take(count).Select(fp => fp.Clone()).ToList();
-        Task.Run(() =>
-        {
-            for (int i = 0; i < snapshot.Count; i++)
-                _device.SetFilter(channelId, i, snapshot[i]);
-        });
-
+        WriteAllBands(channelId, 0, filters.Take(existing.Count));
         FiltersChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -2418,18 +2214,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!_xoverData.TryGetValue(channelId, out var existing)) return;
 
-        var count = Math.Min(bands.Count, existing.Count);
-        for (int i = 0; i < count; i++)
-            existing[i] = bands[i];
-
-        var snapshot = bands.Take(count).Select(fp => fp.Clone()).ToList();
-        Task.Run(() =>
-        {
-            for (int i = 0; i < snapshot.Count; i++)
-                _device.SetFilter(channelId, CrossoverFilter.XoverBandBase + i, snapshot[i]);
-        });
-
+        WriteAllBands(channelId, CrossoverFilter.XoverBandBase, bands.Take(existing.Count));
         FiltersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Bands from <paramref name="firstWireBand"/> up, in the model at once and
+    /// on the device in one background task.</summary>
+    private void WriteAllBands(int channelId, int firstWireBand, IEnumerable<FilterParams> bands)
+    {
+        var writes = bands.Select(p => p.Clone()).ToList();
+        CancelLiveFilterSends();
+        for (int i = 0; i < writes.Count; i++)
+        {
+            var p = writes[i];
+            ChangeModelBand(channelId, firstWireBand + i, _ => p.Clone());
+        }
+        _ = BandWriteAsync(() =>
+        {
+            for (int i = 0; i < writes.Count; i++) _device.SetFilter(channelId, firstWireBand + i, writes[i]);
+            return true;
+        });
     }
 
     public void PasteChannelParams(Channel target)
@@ -2440,8 +2244,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         // Filters are universal, always pasted (deep-cloned). Bands past the
         // clipboard's are reset to flat, so the target ends up exactly as the
-        // source was; a linked input's partner gets the same, as on the macOS
-        // Console.
+        // source was.
         int bandCount = _channelData.TryGetValue(targetId, out var targetBands) ? targetBands.Count : 0;
         List<FilterParams> Bands() => Enumerable.Range(0, bandCount)
             .Select(i => i < _channelClipboard.Filters.Count
@@ -2449,8 +2252,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 : new FilterParams(FilterType.Flat, 1000f, 0.707f, 0f))
             .ToList();
         SetAllFilters(targetId, Bands());
-        if (!target.IsOutput && IsInputPairLinked(targetId))
-            SetAllFilters(GetLinkedInputChannel(targetId), Bands());
 
         // Delay, gain, mute, and crossover bands are output-only — paste only
         // when both source and target are outputs.
@@ -2811,26 +2612,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         });
     }
 
-    partial void OnInputPreampLDbChanged(float value)
+    // Input trims 1 and 2. A linked partner moves with them (WriteLinkedGain).
+    partial void OnInputPreampLDbChanged(float oldValue, float newValue)
     {
-        if (_applyingDeviceState == 0)
-        {
-            var rounded = MathF.Round(value, 1);
-            DeviceWrite(() => _device.SetInputPreamp(0, rounded));
-            if (_masterPeqLinked && Math.Abs(InputPreampRDb - rounded) > 0.05f)
-                InputPreampRDb = rounded;
-        }
+        if (_applyingDeviceState == 0) WriteLinkedGain(0, MathF.Round(newValue, 1), oldValue);
     }
 
-    partial void OnInputPreampRDbChanged(float value)
+    partial void OnInputPreampRDbChanged(float oldValue, float newValue)
     {
-        if (_applyingDeviceState == 0)
-        {
-            var rounded = MathF.Round(value, 1);
-            DeviceWrite(() => _device.SetInputPreamp(1, rounded));
-            if (_masterPeqLinked && Math.Abs(InputPreampLDb - rounded) > 0.05f)
-                InputPreampLDb = rounded;
-        }
+        if (_applyingDeviceState == 0) WriteLinkedGain(1, MathF.Round(newValue, 1), oldValue);
     }
 
     // ── Extra-input preamps (wire inputs 2..7, RP2350 unified model) ──
@@ -2851,29 +2641,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _ => 0f,
     };
 
-    /// <summary>Set the preamp for any wire input index (0..7). Inputs 0/1 route
-    /// through the observable L/R properties (preserving Link L/R mirroring).</summary>
+    /// <summary>Set the preamp for any wire input index (0..7), and with it those
+    /// linked to it. Inputs 0/1 route through the observable L/R properties.</summary>
     public void SetInputPreampAt(int wireInput, float db)
     {
         if (wireInput == 0) { InputPreampLDb = db; return; }
         if (wireInput == 1) { InputPreampRDb = db; return; }
         if (wireInput is < 2 or > 7) return;
         var rounded = MathF.Round(db, 1);
-        if (Math.Abs(_inputPreampExtDb[wireInput - 2] - rounded) < 0.05f) return;
-        _inputPreampExtDb[wireInput - 2] = rounded;
-        DeviceWrite(() => _device.SetInputPreamp(wireInput, rounded));
-        InputPreampExtChanged?.Invoke(wireInput);
-
-        // Mirror to the pair partner when the pair is linked (matches the L/R
-        // property setters' behaviour for pair 0).
-        int partnerWire = wireInput ^ 1;
-        if (GetInputPairLinked(1 + (wireInput - 2) / 2)
-            && Math.Abs(_inputPreampExtDb[partnerWire - 2] - rounded) > 0.05f)
-        {
-            _inputPreampExtDb[partnerWire - 2] = rounded;
-            DeviceWrite(() => _device.SetInputPreamp(partnerWire, rounded));
-            InputPreampExtChanged?.Invoke(partnerWire);
-        }
+        float was = _inputPreampExtDb[wireInput - 2];
+        if (Math.Abs(was - rounded) >= 0.05f) WriteLinkedGain(wireInput, rounded, was);
     }
 
     /// <summary>
@@ -3119,24 +2896,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Toggle the bypass flag on a single EQ band. Updates local cache, sends
     /// the cheap REQ_SET_BAND_BYPASS opcode (0xD8) so freq/Q/gain are preserved
-    /// on the firmware side, mirrors to the linked master channel if applicable,
-    /// and fires FiltersChanged so the response curve redraws.
+    /// on the firmware side, shows it on the channels linked to this one, and
+    /// fires FiltersChanged so the response curve redraws.
     /// </summary>
-    public async Task<bool> SetBandBypass(int channel, int band, bool bypass)
+    public Task<bool> SetBandBypass(int channel, int band, bool bypass) => SetWireBandBypass(channel, band, bypass);
+
+    private async Task<bool> SetWireBandBypass(int channel, int wireBand, bool bypass)
     {
-        if (_channelData.TryGetValue(channel, out var filters) && band < filters.Count)
-            filters[band].Bypass = bypass;
-
-        var success = await Task.Run(() => _device.SetBandBypass(channel, band, bypass));
-
-        if (IsInputPairLinked(channel))
-        {
-            int other = GetLinkedInputChannel(channel);
-            if (_channelData.TryGetValue(other, out var otherFilters) && band < otherFilters.Count)
-                otherFilters[band].Bypass = bypass;
-            await Task.Run(() => _device.SetBandBypass(other, band, bypass));
-        }
-
+        // Not dropping a deferred edit of the band: it carries the new bypass too.
+        ChangeModelBand(channel, wireBand, p => { p.Bypass = bypass; return p; }, cancelDeferred: false);
+        var success = await BandWriteAsync(() => _device.SetBandBypass(channel, wireBand, bypass));
         FiltersChanged?.Invoke(this, EventArgs.Empty);
         return success;
     }
@@ -3144,18 +2913,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Set a crossover band recipe on an output channel. Updates the local
     /// cache and sends the full 16-byte EqParamPacket via REQ_SET_EQ_PARAM with
-    /// the wire band index (XoverBandBase + localBand = 20..23). Crossover has
-    /// no L/R linking — it applies per output driver, not to the master bus.
+    /// the wire band index (XoverBandBase + localBand = 20..23).
     /// </summary>
     public async Task<bool> SetXoverFilter(int channel, int localBand, FilterParams p)
     {
         CancelLiveFilterSends();   // this awaited write is authoritative — no stale live write after it
         int wireBand = CrossoverFilter.XoverBandBase + localBand;
-        CancelDeferredFilterSend(channel, wireBand);
-        if (_xoverData.TryGetValue(channel, out var bands) && localBand < bands.Count)
-            bands[localBand] = p;
-
-        var success = await Task.Run(() => { lock (_filterWriteGate) return _device.SetFilter(channel, wireBand, p); });
+        ChangeModelBand(channel, wireBand, _ => p.Clone());
+        var sent = p.Clone();
+        var success = await BandWriteAsync(() => _device.SetFilter(channel, wireBand, sent));
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
         return success;
@@ -3169,58 +2935,36 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     public void SetXoverFilterDeferred(int channel, int localBand, FilterParams p)
     {
-        if (_xoverData.TryGetValue(channel, out var bands) && localBand < bands.Count)
-            bands[localBand] = p;
-
-        FiltersChanged?.Invoke(this, EventArgs.Empty);
-
         int wireBand = CrossoverFilter.XoverBandBase + localBand;
-        DeferFilterSend(channel, wireBand, () => _device.SetFilter(channel, wireBand, p));
+        ChangeModelBand(channel, wireBand, _ => p.Clone());
+        FiltersChanged?.Invoke(this, EventArgs.Empty);
+        DeferBand(channel, wireBand, _xoverData, localBand);
     }
 
     /// <summary>
     /// Toggle the bypass flag on a single crossover band via REQ_SET_BAND_BYPASS
     /// (0xD8) with the wire band index (20..23), preserving its family/freq.
     /// </summary>
-    public async Task<bool> SetXoverBandBypass(int channel, int localBand, bool bypass)
-    {
-        if (_xoverData.TryGetValue(channel, out var bands) && localBand < bands.Count)
-            bands[localBand].Bypass = bypass;
-
-        int wireBand = CrossoverFilter.XoverBandBase + localBand;
-        var success = await Task.Run(() => _device.SetBandBypass(channel, wireBand, bypass));
-
-        FiltersChanged?.Invoke(this, EventArgs.Empty);
-        return success;
-    }
+    public Task<bool> SetXoverBandBypass(int channel, int localBand, bool bypass) =>
+        SetWireBandBypass(channel, CrossoverFilter.XoverBandBase + localBand, bypass);
 
     /// <summary>
     /// Bulk-toggle the bypass flag on every configured PEQ band of a channel
     /// (Flat bands are skipped — there's nothing to bypass). Sends one
-    /// REQ_SET_BAND_BYPASS per band, mirrors to the linked master channel, then
-    /// fires FiltersChanged once. Used by the "Enable All" /
+    /// REQ_SET_BAND_BYPASS per band, then fires FiltersChanged once. Used by the "Enable All" /
     /// "Bypass All" status-bar buttons on the PEQ page.
     /// </summary>
-    public async Task SetAllBandsBypass(int channel, bool bypass)
+    public Task SetAllBandsBypass(int channel, bool bypass) =>
+        SetBypasses(channel, 0, _channelData, p => p.Type != FilterType.Flat, bypass);
+
+    private async Task SetBypasses(int channel, int firstWireBand, Dictionary<int, ObservableCollection<FilterParams>> model,
+        Func<FilterParams, bool> configured, bool bypass)
     {
-        if (!_channelData.TryGetValue(channel, out var filters)) return;
-        bool linked = IsInputPairLinked(channel);
-        int other = linked ? GetLinkedInputChannel(channel) : -1;
-
-        for (int b = 0; b < filters.Count; b++)
-        {
-            if (filters[b].Type == FilterType.Flat) continue;
-            filters[b].Bypass = bypass;
-            int bb = b;
-            await Task.Run(() => _device.SetBandBypass(channel, bb, bypass));
-
-            if (linked && _channelData.TryGetValue(other, out var otherFilters) && bb < otherFilters.Count)
-            {
-                otherFilters[bb].Bypass = bypass;
-                await Task.Run(() => _device.SetBandBypass(other, bb, bypass));
-            }
-        }
-
+        if (!model.TryGetValue(channel, out var bands)) return;
+        var wireBands = Enumerable.Range(0, bands.Count).Where(i => configured(bands[i])).Select(i => firstWireBand + i).ToList();
+        foreach (int band in wireBands)
+            ChangeModelBand(channel, band, p => { p.Bypass = bypass; return p; }, cancelDeferred: false);
+        await BandWriteAsync(() => { foreach (int band in wireBands) _device.SetBandBypass(channel, band, bypass); return true; });
         FiltersChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -3229,19 +2973,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// output channel (bands not set to a crossover type are skipped). Backs the
     /// "Enable All" / "Bypass All" status-bar buttons on the XO page.
     /// </summary>
-    public async Task SetAllXoverBypass(int channel, bool bypass)
-    {
-        if (!_xoverData.TryGetValue(channel, out var bands)) return;
-        for (int i = 0; i < bands.Count; i++)
-        {
-            if (!bands[i].Type.IsCrossover()) continue;
-            bands[i].Bypass = bypass;
-            int wireBand = CrossoverFilter.XoverBandBase + i;
-            await Task.Run(() => _device.SetBandBypass(channel, wireBand, bypass));
-        }
-
-        FiltersChanged?.Invoke(this, EventArgs.Empty);
-    }
+    public Task SetAllXoverBypass(int channel, bool bypass) =>
+        SetBypasses(channel, CrossoverFilter.XoverBandBase, _xoverData, p => p.Type.IsCrossover(), bypass);
 
     /// <summary>
     /// Switch the active input source. Non-blocking on the firmware side —

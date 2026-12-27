@@ -515,7 +515,7 @@ public static partial class DeviceBackupService
             case DeviceBackupStepKind.ApplyUnsavedChanges:
             {
                 var applied = await PresetFileService.ApplyLockedAsync(
-                    step.Document!, vm, new PresetApplyOptions { VolumeLevels = true }, null);
+                    step.Document!, vm, new PresetApplyOptions { VolumeLevels = true, Restoring = true }, null);
                 run.Chosen |= PresetRecall.Input | PresetRecall.ListeningVolume;
                 AddApplyReport(report, UnsavedChangesName, applied);
                 await vm.QuiesceAsync(timing.WriteSettle, ct);
@@ -613,6 +613,7 @@ public static partial class DeviceBackupService
             InputSource = recall.HasFlag(PresetRecall.Input),
             HardwareIo = recall.HasFlag(PresetRecall.Wiring),
             OnlyPresetWiring = true,
+            Restoring = true,
         }, null);
         AddApplyReport(report, name, applied);
 
