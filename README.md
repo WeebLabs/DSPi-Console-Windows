@@ -264,7 +264,7 @@ level are kept. Hold Alt to change one linked channel alone.
 
 ### Tone controls
 
-Bass, middle and treble, with a graph of their effect and a choice of the outputs they apply to (Ctrl+Shift+E).
+Bass, treble and tilt, with a graph of their effect and a choice of the outputs they apply to (Ctrl+Shift+E).
 
 ### Loudness compensation
 
@@ -379,7 +379,7 @@ Settings > Control and run on the device, without a computer.
 ### Input sources and hardware configuration
 
 The device is not limited to USB. Depending on your hardware, it also receives S/PDIF, I2S and ADAT, and on a
-Pico W or Pico 2 W also Bluetooth, AirPlay and VBAN. The source selector offers the inputs that are switched on,
+Pico W or Pico 2 W also Bluetooth. A Pico 2 W adds AirPlay and VBAN. The source selector offers the inputs that are switched on,
 and the settings window provides a page for each. AC-3 and DTS on the S/PDIF input are decoded on RP2350 devices.
 
 - **Main Outputs** sets how many outputs are in use, the type of each (S/PDIF, I2S or PWM) and its GPIO pin.
