@@ -54,7 +54,7 @@ public sealed class CsAutomationText(Func<int, CsNounDesc?> desc, Func<int, usho
         string verb = (CsAction)step.Action switch
         {
             CsAction.Set => $"set {noun}",
-            CsAction.Toggle => $"toggle {noun}",
+            CsAction.Toggle => $"switch {noun} on or off",
             CsAction.Inc => list ? $"select the next {noun}" : $"raise {noun}",
             CsAction.Dec => list ? $"select the previous {noun}" : $"lower {noun}",
             CsAction.Trigger => CsNounInfo.TriggerPhrase(step.Noun),

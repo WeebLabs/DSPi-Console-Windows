@@ -200,7 +200,7 @@ public sealed partial class ControlSurfacesPanel
         for (int s = 0; s < _macroDrafts[idx].StepCount; s++) AppendActionCard(idx, card);
         card.NoActions = new TextBlock
         {
-            Text = "No actions yet. Each one changes a function, after a wait of its own.",
+            Text = "No actions yet. Each one changes a setting, and can wait a while first.",
             FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush,
         };
         body.Children.Add(card.NoActions);
@@ -428,8 +428,8 @@ public sealed partial class ControlSurfacesPanel
 
             var function = NounMenuButton(MacroStepNouns(), CsType.Button, draft.Noun, noun => ChangeStepNoun(macro, step, noun),
                 categories: CsNounInfo.AutomationCategories);
-            NameFunctionButton(function, "What this action controls.");
-            rows.Children.Add(Row("Function", function));
+            NameFunctionButton(function, "The setting this action changes.");
+            rows.Children.Add(Row("Change", function));
             if (focusFunction) FocusSoon(function);
 
             var operands = card.Actions[step].Operands = new StackPanel { Spacing = 8 };
@@ -444,8 +444,8 @@ public sealed partial class ControlSurfacesPanel
                         draft.ResetOperands(nd);
                         PopulateStepOperands(operands, draft, nd);
                     }, 160);
-                    ToolTipService.SetToolTip(operation, "What it does to the function.");
-                    rows.Children.Add(Row("Operation", operation));
+                    ToolTipService.SetToolTip(operation, "What happens to the setting.");
+                    rows.Children.Add(Row("How", operation));
                 }
                 if (nd.IsTargeted) rows.Children.Add(BuildTargetRows(StepTargets(macro, step), nd));
                 rows.Children.Add(operands);
@@ -454,8 +454,7 @@ public sealed partial class ControlSurfacesPanel
 
             var wait = new ValueField("s", (float)draft.PreDelaySeconds, v => { draft.PreDelaySeconds = v; RefreshMacroIndicators(); },
                 0, (float)(ushort.MaxValue * CsLimits.MacroDelayUnitSeconds), 0.1f, 2);
-            ToolTipService.SetToolTip(wait, "Delay after the previous action before this one runs.");
-            rows.Children.Add(Row("Wait Before", wait));
+            rows.Children.Add(SentenceRow("Wait", wait, "before this action"));
         }
         finally { _building = wasBuilding; }
         RefreshMacroIndicators();
@@ -507,13 +506,13 @@ public sealed partial class ControlSurfacesPanel
             {
                 var field = NumberOf(nd, draft.Value, v => { draft.Value = v; RefreshMacroIndicators(); });
                 ToolTipService.SetToolTip(field, $"The value to set ({RangeText(nd)}).");
-                return Row("Value", field);
+                return Row("New value", field);
             }
             case CsAction.Set:
             {
                 var combo = Choice(SelectionsOf(draft.Noun, nd), draft.Value, v => { draft.Value = v; RefreshMacroIndicators(); });
                 ToolTipService.SetToolTip(combo, "The value to set.");
-                return Row("Value", combo);
+                return Row("New value", combo);
             }
             case CsAction.Inc or CsAction.Dec when nd.Kind == CsKind.Continuous:
             {
@@ -523,11 +522,11 @@ public sealed partial class ControlSurfacesPanel
                     (float)(draft.Step == 0 ? usual : CsWire.DecodeStep(draft.Step, nd.Unit)),
                     v => { draft.Step = CsWire.EncodeStep(v, nd.Unit); RefreshMacroIndicators(); },
                     0, (float)CsWire.DecodeStep(short.MaxValue, nd.Unit), (float)(octaves ? usual : CsWire.FieldStep(nd.Unit)), octaves ? 3 : CsWire.Decimals(nd.Unit));
-                ToolTipService.SetToolTip(field, octaves ? "How far each run moves it, in octaves." : "How far each run moves it.");
-                return Row("Step Size", field);
+                ToolTipService.SetToolTip(field, octaves ? "How much it changes each time, in octaves." : "How much it changes each time.");
+                return Row("Change by", field);
             }
             case CsAction.Inc or CsAction.Dec when nd.Kind == CsKind.Enum:
-                return FlagBox("Wrap Around", "Step past the last position back to the first.", draft.Flags.HasFlag(CsFlags.Wrap), on =>
+                return FlagBox("Start over after the last one", "Going past either end carries on from the other.", draft.Flags.HasFlag(CsFlags.Wrap), on =>
                 {
                     if (on) draft.Flags |= CsFlags.Wrap; else draft.Flags &= ~CsFlags.Wrap;
                     RefreshMacroIndicators();
@@ -571,6 +570,22 @@ public sealed partial class ControlSurfacesPanel
         box.Unchecked += (_, _) => Send(false);
         ToolTipService.SetToolTip(box, tip);
         return box;
+    }
+
+    /// <summary>A time with the words that say what it is the time of, so the row
+    /// reads as a sentence.</summary>
+    private static FrameworkElement SentenceRow(string label, ValueField field, string after)
+    {
+        field.AccessibleName = $"{label}, {after}";
+        return Row(label, new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8,
+            Children =
+            {
+                field,
+                new TextBlock { Text = after, FontSize = 12, Foreground = SecondaryBrush, VerticalAlignment = VerticalAlignment.Center },
+            },
+        });
     }
 
     /// <summary>Its caption is the choice, so a screen reader needs the row's name
@@ -845,8 +860,8 @@ public sealed partial class ControlSurfacesPanel
 
     private (string Text, Color Color) MacroState(int idx) =>
         _vm.CsRunningMacro == idx ? ("Running", RunningGreen)
-        : MacroDirty(idx) ? ("Pending", WarningAmber)
-        : _vm.CsAutomationFault(idx) != null ? ("Invalid", WarningAmber)
+        : MacroDirty(idx) ? ("Not applied", WarningAmber)
+        : _vm.CsAutomationFault(idx) != null ? ("Needs attention", WarningAmber)
         : MacroStopped(idx) ? ("Stopped", WarningAmber)
         : ("Ready", IdleGrey);
 

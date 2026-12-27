@@ -184,35 +184,33 @@ public sealed partial class ControlSurfacesPanel
             if (cfg.Mode == CsDisplayMode.Fixed) behavior.Children.Add(BuildDisplayHomePageRow(cfg));
             else
                 behavior.Children.Add(BuildDisplaySecondsRow(
-                    "Cycle Every (s)", "How long each page stays up.",
+                    "Change page every (s)", "How long each page stays up.",
                     cfg.Dwell, CsLimits.DisplayMinDwell,
                     (c, v) => c.Dwell = v));
             behavior.Children.Add(BuildDisplaySecondsRow(
-                "Pop-Up Hold (s)",
-                "Duration for which a change remains on-screen. Zero turns pop-ups off.",
+                "Show changes for (s)",
+                "How long a setting stays on the display after it changes. Zero never shows changes.",
                 cfg.OverlayHold, 0, (c, v) => c.OverlayHold = v));
             if (cfg.OverlayHold > 0)
                 behavior.Children.Add(BuildDisplayFlagToggle(
-                    CsDisplayCfgFlags.OverlayAny, "All changes pop up",
-                    "Show changes made by a knob, button or remote key even if the parameter "
-                    + "doesn't correspond to a dashboard page."));
+                    CsDisplayCfgFlags.OverlayAny, "Show changes to any setting",
+                    "Otherwise only settings that have a page of their own are shown when they change."));
 
             behavior.Children.Add(BuildDisplaySecondsRow(
-                "Editing Times Out (s)",
-                "Disarm editing after this long untouched. Zero leaves it armed until switched off.",
+                "Turn editing off after (s)",
+                "Turns Allow Editing off when nothing has been touched for this long. Zero leaves it on.",
                 cfg.EditTimeout, 0, (c, v) => c.EditTimeout = v));
             behavior.Children.Add(BuildDisplayFlagToggle(
-                CsDisplayCfgFlags.EditGated, "Arm before editing",
-                "When enabled, an encoder or button browses pages unless Allow Editing is "
-                + "toggled. When disabled, an encoder or button will always adjust the "
-                + "displayed value."));
+                CsDisplayCfgFlags.EditGated, "Only browse pages until Allow Editing is on",
+                "Keeps a Browse/Adjust knob or button from changing the value on the display by accident. "
+                + "Otherwise it always changes the value."));
             // Gated with nothing able to arm it is a dead end the device cannot
             // refuse — both halves are valid on their own, and the control just
             // browses forever. Only said once a control actually depends on it.
             if (DisplayEditingUnreachable())
                 behavior.Children.Add(WarningLine(
-                    "Nothing can arm editing, so a Browse/Adjust control can only browse pages. "
-                    + "Bind a button or remote key to Allow Editing."));
+                    "Nothing can turn editing on, so a Browse/Adjust control can only browse pages. "
+                    + "Set a button or remote key to Allow Editing."));
 
             var appearance = new StackPanel { Spacing = 8 };
             appearance.Children.Add(SectionHeading("Appearance"));
@@ -502,7 +500,7 @@ public sealed partial class ControlSurfacesPanel
         stack.Children.Add(head);
         stack.Children.Add(_displayStateDetail);
         RefreshDisplayStateRow();
-        return Row("Panel State", stack);
+        return Row("Display status", stack);
     }
 
     private void RefreshDisplayStateRow()
@@ -532,8 +530,8 @@ public sealed partial class ControlSurfacesPanel
     {
         var combo = new ComboBox { MinWidth = 220 };
         combo.Items.Add(new ComboBoxItem { Content = "One page", Tag = CsDisplayMode.Fixed });
-        combo.Items.Add(new ComboBoxItem { Content = "Cycle Dashboard", Tag = CsDisplayMode.CycleSelected });
-        combo.Items.Add(new ComboBoxItem { Content = "Cycle All", Tag = CsDisplayMode.CycleAll });
+        combo.Items.Add(new ComboBoxItem { Content = "Each dashboard page in turn", Tag = CsDisplayMode.CycleSelected });
+        combo.Items.Add(new ComboBoxItem { Content = "Every page in turn", Tag = CsDisplayMode.CycleAll });
         combo.SelectedIndex = Math.Clamp((int)cfg.Mode, 0, 2);
         combo.SelectionChanged += (_, _) =>
         {
@@ -547,8 +545,8 @@ public sealed partial class ControlSurfacesPanel
                 next.Dwell = Math.Max(CsLimits.DisplayMinDwell, next.Dwell);
             _ = ApplyDisplayCfgAsync(next);
         };
-        ToolTipService.SetToolTip(combo, "What the panel rests on between changes.");
-        return DisplayRow("Idle Behavior", combo);
+        ToolTipService.SetToolTip(combo, "What the display shows while nothing is being changed.");
+        return DisplayRow("Normally show", combo);
     }
 
     private FrameworkElement BuildDisplayHomePageRow(CsDisplayCfg cfg)

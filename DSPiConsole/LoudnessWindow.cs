@@ -33,7 +33,7 @@ public sealed class LoudnessWindow : Window
     /// only when these change, not on every refresh.</summary>
     private (float, float)? _base;
     private readonly ParameterRow _ref, _intensity;
-    private readonly CheckBox _treble = new() { Content = "Treble", MinHeight = 0 };
+    private readonly CheckBox _treble = new() { Content = "Adjust treble too", MinHeight = 0 };
     private readonly StackPanel _outputs = new() { Spacing = 10 };
     private readonly Grid _chips = new() { ColumnSpacing = 6 };
     private readonly List<ToggleButton> _chipButtons = new();

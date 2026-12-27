@@ -1051,7 +1051,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (draft.Type == CsType.Encoder)
             panel.Children.Add(FlagToggle(slot, CsFlags.Accel, "Acceleration (fast rotation = bigger steps)"));
         if (nd.Kind == CsKind.Enum && action is CsAction.Step or CsAction.Inc or CsAction.Dec)
-            panel.Children.Add(FlagToggle(slot, CsFlags.Wrap, "Wrap around at the ends"));
+            panel.Children.Add(FlagToggle(slot, CsFlags.Wrap, "Start over after the last one"));
         if (draft.Type == CsType.Button && action is CsAction.Inc or CsAction.Dec && draft.Event == (byte)CsEvent.Press)
             panel.Children.Add(FlagToggle(slot, CsFlags.Repeat, "Auto-repeat while held"));
 
@@ -1060,15 +1060,14 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         CheckBox? match = null, all = null;
         if (nd.IsTargeted && action == CsAction.Adjust && nd.Kind == CsKind.Continuous)
         {
-            match = FlagToggle(slot, CsFlags.MatchAbs, "Match Channels Exactly");
-            ToolTipService.SetToolTip(match, "Drive every channel to the same value. Off keeps the offsets between them, "
-                                             + "moving their average to the knob.");
+            match = FlagToggle(slot, CsFlags.MatchAbs, "Set every channel to the same value");
+            ToolTipService.SetToolTip(match, "Otherwise the channels move together and keep the differences between them.");
             panel.Children.Add(match);
         }
         if (nd.IsTargeted && action is CsAction.IndEquals or CsAction.IndAbove)
         {
-            all = FlagToggle(slot, CsFlags.RequireAll, "Require Every Channel");
-            ToolTipService.SetToolTip(all, "Light only when every channel matches. Off lights when any one does.");
+            all = FlagToggle(slot, CsFlags.RequireAll, "Light only when every channel matches");
+            ToolTipService.SetToolTip(all, "Otherwise one matching channel is enough.");
             panel.Children.Add(all);
         }
         void RefreshOptions()
@@ -2093,7 +2092,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         foreach (var (slot, pill) in _slotPills)
         {
             if (SlotDirty(slot))
-                SetPill(pill, "Pending", Color.FromArgb(255, 240, 180, 90));
+                SetPill(pill, "Not applied", Color.FromArgb(255, 240, 180, 90));
             else if (status?.IsSlotActive(slot) == true)
                 SetPill(pill, "Active", Color.FromArgb(255, 100, 200, 140));
             else
@@ -2530,18 +2529,18 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
 
     private static string ActionName(CsAction a) => a switch
     {
-        CsAction.Adjust => "Adjust (absolute)",
-        CsAction.Step => "Step per detent",
+        CsAction.Adjust => "Follow the knob or fader",
+        CsAction.Step => "Change with each click",
         CsAction.Inc => "Increase",
         CsAction.Dec => "Decrease",
-        CsAction.Toggle => "Toggle",
-        CsAction.Set => "Set value",
-        CsAction.Follow => "Follow switch",
-        CsAction.Trigger => "Trigger",
-        CsAction.IndEquals => "Indicate (equals)",
-        CsAction.Momentary => "Momentary (while held)",
-        CsAction.IndAbove => "Indicate (above)",
-        CsAction.IndLevel => "Indicate level",
+        CsAction.Toggle => "Switch on/off",
+        CsAction.Set => "Set to a value",
+        CsAction.Follow => "Follow the switch",
+        CsAction.Trigger => "Do it once",
+        CsAction.IndEquals => "Light at a chosen value",
+        CsAction.Momentary => "Only while held",
+        CsAction.IndAbove => "Light above a level",
+        CsAction.IndLevel => "Brightness follows the level",
         _ => a.ToString(),
     };
 

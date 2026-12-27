@@ -244,8 +244,8 @@ public sealed partial class ControlSurfacesPanel
         fixedRows.Visibility = Vis(!saved);
         savedNote.Visibility = Vis(saved);
         var bootMode = new ComboBox { MinWidth = 160 };
-        bootMode.Items.Add("Fixed");
-        bootMode.Items.Add("As You Left It");
+        bootMode.Items.Add("Always the same");
+        bootMode.Items.Add("As you left it");
         bootMode.SelectedIndex = saved ? 1 : 0;
         bootMode.SelectionChanged += (_, _) =>
         {
@@ -260,14 +260,14 @@ public sealed partial class ControlSurfacesPanel
             RefreshStatusIndicators();
         };
         ToolTipService.SetToolTip(bootMode, "What this output does when the device starts up.");
-        panel.Children.Add(Row("At Power-On", bootMode));
+        panel.Children.Add(Row("At power-on", bootMode));
         panel.Children.Add(fixedRows);
         panel.Children.Add(savedNote);
         panel.Children.Add(Divider());
 
         // What drives it, from the other pages.
         var drivenHost = new StackPanel { Spacing = 2 };
-        var drivenRow = Row("Driven By", drivenHost);
+        var drivenRow = Row("Controlled by", drivenHost);
         ToolTipService.SetToolTip(drivenRow, "Controls on the Control Surfaces page, remote keys and automations pointed at this output.");
         panel.Children.Add(drivenRow);
         _auxDrivenBy[slot] = (drivenHost, "");
@@ -377,7 +377,7 @@ public sealed partial class ControlSurfacesPanel
                 ? "Nothing yet. Add a button on \"Aux Switch\" or an encoder or fader on \"Aux Level\" and point it at this output."
                 : "Nothing yet. Add a button or switch on \"Aux Switch\" and point it at this output.");
         else if (also.Count > 0)
-            lines.Add((lines.Count > 0 ? "Also driven by " : "Driven by ") + string.Join(" and ", also) + ".");
+            lines.Add((lines.Count > 0 ? "Also controlled by " : "Controlled by ") + string.Join(" and ", also) + ".");
 
         string shown = string.Join("\n", lines);
         if (shown == entry.Shown) return;

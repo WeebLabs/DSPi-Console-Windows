@@ -90,12 +90,12 @@ public sealed partial class ControlSurfacesPanel
 
         e.Conditions.Add = AddTermButton(idx, CsAutoPart.Conditions, "Add Condition");
         body.Children.Add(EditorHeading("Conditions", e.Conditions.Add, out var detail));
-        detail.Text = "Optional. Runs only if all of these are also true.";
+        detail.Text = "Optional. The automation runs only if all of these are true at that moment.";
         body.Children.Add(e.Conditions.Host);
-        e.GateManual = TriggerFlag(idx, CsAutoFlags.GateManual, "Check for Manual Runs Too",
-            "Also refuse a button, remote key or Run when these are not true.");
+        e.GateManual = TriggerFlag(idx, CsAutoFlags.GateManual, "Also check these when I start it by hand",
+            "Starting it with a button, a remote key or Run then does nothing unless all of these are true.");
         body.Children.Add(e.GateManual);
-        e.Unused = WarningLine("Nothing checks these. Add a trigger, or turn on Check for Manual Runs Too.");
+        e.Unused = WarningLine("These conditions are not used yet. Add a trigger, or tick \"Also check these when I start it by hand\".");
         body.Children.Add(e.Unused);
 
         foreach (var part in new[] { CsAutoPart.Events, CsAutoPart.Conditions })
@@ -108,28 +108,31 @@ public sealed partial class ControlSurfacesPanel
 
     private StackPanel BuildEventOptions(int idx, TriggerEditor e)
     {
-        e.StartOn = Choice(new[] { (false, "Any trigger"), (true, "All triggers together") }, false, all =>
+        e.StartOn = Choice(new[] { (false, "any one trigger happens"), (true, "all triggers are true at once") }, false, all =>
         {
             _triggerDrafts[idx].SetFlag(CsAutoFlags.AllEvents, all);
             RefreshMacroIndicators();
-        }, 160);
-        ToolTipService.SetToolTip(e.StartOn, "Whether one trigger is enough.");
-        e.StartOnRow = Row("Start On", e.StartOn);
+        }, 200);
+        e.StartOnRow = Row("Run when", e.StartOn);
 
         const float unit = (float)CsLimits.TriggerDelayUnitSeconds, longest = ushort.MaxValue * unit;
         e.MustLast = new ValueField("s", 0, v => { _triggerDrafts[idx].HoldOffSeconds = v; RefreshMacroIndicators(); }, 0, longest, 0.1f, 2);
-        ToolTipService.SetToolTip(e.MustLast, "How long a trigger has to stay true before it counts.");
         e.ResetAfter = new ValueField("s", 0, v => { _triggerDrafts[idx].ReleaseSeconds = v; RefreshMacroIndicators(); }, unit, longest, 0.1f, 2);
-        ToolTipService.SetToolTip(e.ResetAfter, "How long a trigger has to be over before it can count again.");
 
-        e.AtPowerOn = TriggerFlag(idx, CsAutoFlags.FireAtBoot, "Run at Power-On",
-            "Also start if a trigger is already true when the DSPi powers on.");
-        e.ByItself = TriggerFlag(idx, CsAutoFlags.Enabled, "Start by Itself",
-            "Turn off to keep these triggers without acting on them.");
+        e.AtPowerOn = TriggerFlag(idx, CsAutoFlags.FireAtBoot, "Also run if a trigger is already true at power-on",
+            "Otherwise the trigger has to happen while the DSPi is on.");
+        e.ByItself = TriggerFlag(idx, CsAutoFlags.Enabled, "Run by itself when triggered",
+            "Untick to keep these triggers without using them. The automation then runs only by hand.");
         return e.EventOptions = new StackPanel
         {
             Spacing = 8,
-            Children = { e.StartOnRow, Row("Must Last", e.MustLast), Row("Reset After", e.ResetAfter), e.AtPowerOn, e.ByItself },
+            Children =
+            {
+                e.StartOnRow,
+                SentenceRow("Run", e.MustLast, "after a trigger begins, if it is still true then"),
+                SentenceRow("Can run again", e.ResetAfter, "after the trigger ends"),
+                e.AtPowerOn, e.ByItself,
+            },
         };
     }
 
@@ -188,12 +191,12 @@ public sealed partial class ControlSurfacesPanel
         if (card.Triggers is not { } e) return;
         var t = _triggerDrafts[idx];
         e.EventsDetail.Text = t.EventCount > 1 && (t.Flags & CsAutoFlags.AllEvents) != 0
-            ? "Optional. Runs when all of these are true together."
-            : "Optional. Runs when any of these become true.";
+            ? "Optional. The automation runs by itself when all of these are true at once."
+            : "Optional. The automation runs by itself when any one of these happens.";
         // An automatic run holds the one sequencer for as long as its waits last.
         double wait = CsAutomationText.TotalWait(_macroDrafts[idx]);
         card.ActionsDetail!.Text = wait > 10 && t.IsEnabled
-            ? $"Run in order. Other automations wait {CsAutomationText.Delay(wait)}." : "Run in order.";
+            ? $"Done from top to bottom. Other automations have to wait {CsAutomationText.Delay(wait)} for this one." : "Done from top to bottom.";
         e.Unused.Visibility = Vis(t.ConditionsUnused);
         foreach (var part in new[] { CsAutoPart.Events, CsAutoPart.Conditions })
             for (int i = 0; i < e.List(part).Cards.Count; i++)
@@ -279,10 +282,10 @@ public sealed partial class ControlSurfacesPanel
             var function = NounMenuButton(CsNounInfo.WatchableNouns(_vm.CsNounDescs), CsType.Led, term.Noun,
                 noun => ChangeTermNoun(idx, part, index, noun), categories: CsNounInfo.AutomationCategories);
             NameFunctionButton(function, isEvent ? "What this trigger waits for." : "What this condition reads.");
-            card.Rows.Children.Add(Row(isEvent ? "Watch" : "Check", function));
+            card.Rows.Children.Add(Row(isEvent ? "When" : "Only if", function));
             if (focusFunction) FocusSoon(function);
 
-            card.RequireAll = FlagBox("Require Every Channel", "Off, one matching channel is enough.",
+            card.RequireAll = FlagBox("Every chosen channel must match", "Otherwise one matching channel is enough.",
                 term.Flags.HasFlag(CsFlags.RequireAll), on =>
                 {
                     term.Flags = on ? CsFlags.RequireAll : CsFlags.None;
@@ -319,12 +322,12 @@ public sealed partial class ControlSurfacesPanel
             var state = Choice(new[] { (true, CsNounInfo.BoolLabel(term.Noun, true)), (false, CsNounInfo.BoolLabel(term.Noun, false)) },
                 term.State, on => { term.State = on; RefreshMacroIndicators(); });
             ToolTipService.SetToolTip(state, "The state that counts.");
-            return Row("State", state);
+            return Row("Is", state);
         }
 
         bool list = nd.Kind == CsKind.Enum;
-        var op = Choice(list ? new[] { (CsAutoOp.Eq, "is"), (CsAutoOp.Ne, "is not") } : new[] { (CsAutoOp.Ge, "at least"), (CsAutoOp.Lt, "below") },
-            term.Op, o => { term.Op = o; RefreshMacroIndicators(); }, 90);
+        var op = Choice(list ? new[] { (CsAutoOp.Eq, "exactly"), (CsAutoOp.Ne, "anything except") } : new[] { (CsAutoOp.Ge, "at least"), (CsAutoOp.Lt, "below") },
+            term.Op, o => { term.Op = o; RefreshMacroIndicators(); }, list ? 130 : 90);
         AutomationProperties.SetName(op, "Comparison");
         void Keep(short v) { term.Value = v; RefreshMacroIndicators(); }
         string name = list ? "Selection" : "Threshold";
@@ -336,7 +339,7 @@ public sealed partial class ControlSurfacesPanel
         }
         else value = NumberOf(nd, term.Value, Keep);
         if (value is ValueField field) field.AccessibleName = name;
-        var row = Row(name, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { op, value } });
+        var row = Row("Is", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { op, value } });
         ToolTipService.SetToolTip(value, list ? "The selection that counts." : $"From {RangeText(nd)}.");
         return row;
     }

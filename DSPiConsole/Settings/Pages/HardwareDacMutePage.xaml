@@ -21,13 +21,13 @@
                       SelectionChanged="OnConfigChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Polarity"
-                                Description="Active Low for PCM5102A / WM8741; Active High for AK4493 default.">
+        <controls:SettingsCard Header="Pin level that mutes"
+                                Description="Low for a PCM5102A or WM8741, high for an AK4493 as shipped.">
             <ComboBox x:Name="PolarityCombo" MinWidth="140"
-                      AutomationProperties.Name="Polarity"
+                      AutomationProperties.Name="Pin level that mutes"
                       SelectionChanged="OnConfigChanged">
-                <ComboBoxItem Content="Active Low"/>
-                <ComboBoxItem Content="Active High"/>
+                <ComboBoxItem Content="Low (0 V)"/>
+                <ComboBoxItem Content="High (3.3 V)"/>
             </ComboBox>
         </controls:SettingsCard>
 
@@ -46,9 +46,9 @@
              actual DAC needs; the dropdown enumerates the useful
              options explicitly. The XAML Tag is parsed as a string at
              the handler — same gotcha as the MCK multiplier combo. -->
-        <controls:SettingsCard x:Name="HoldCard" Header="Hold time"
-                                Description="How long the mute pin is held asserted before clocks stop.">
-            <ComboBox x:Name="HoldCombo" MinWidth="100"
+        <controls:SettingsCard x:Name="HoldCard" Header="Mute first for"
+                                Description="How long the external device is muted before its clocks stop.">
+            <ComboBox x:Name="HoldCombo" MinWidth="100" AutomationProperties.Name="Mute first for"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="5 ms"   Tag="5"/>
                 <ComboBoxItem Content="10 ms"  Tag="10"/>
@@ -58,9 +58,9 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="ReleaseCard" Header="Release time"
-                                Description="How long to dwell after un-muting before resuming audio.">
-            <ComboBox x:Name="ReleaseCombo" MinWidth="100"
+        <controls:SettingsCard x:Name="ReleaseCard" Header="Stay muted afterwards for"
+                                Description="How long the external device stays muted once its clocks are running again.">
+            <ComboBox x:Name="ReleaseCombo" MinWidth="100" AutomationProperties.Name="Stay muted afterwards for"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="0 ms"   Tag="0"/>
                 <ComboBoxItem Content="5 ms"   Tag="5"/>
