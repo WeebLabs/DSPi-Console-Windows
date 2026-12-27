@@ -131,7 +131,7 @@ public sealed partial class ControlSurfacesPanel
     {
         MacrosEmptyHint.Visibility = Vis(_macroCards.Count == 0);
         AddMacroButton.IsEnabled = FirstFreeMacro() >= 0 && _vm.IsDeviceConnected;
-        MacrosFullText.Text = $"All {_vm.CsMacroMax} automation slots are in use.";
+        MacrosFullText.Text = $"All {_vm.CsMacroMax} automations are in use. Remove one to add another.";
         MacrosFullText.Visibility = Vis(_macroCards.Count > 0 && _macroCards.Count == _vm.CsMacroMax);
     }
 

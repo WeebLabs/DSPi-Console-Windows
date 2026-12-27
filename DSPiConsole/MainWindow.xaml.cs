@@ -5751,7 +5751,7 @@ public sealed partial class MainWindow : Window
             lines.Add($"The device did not accept: {string.Join(", ", report.NotWritten)}. " +
                       "Those bands show the imported values but the device kept its own.");
 
-        string note = "The imported sound is live but not yet stored on the device. Save it to a preset slot to keep it.";
+        string note = "The imported sound is live but not yet stored on the device. Save it as a preset to keep it.";
         if (options.HardwareIo)
             note += ViewModel.WiringIsPresets
                 ? " Its pins, inputs and outputs went to this preset's own wiring and are saved with it. The other hardware settings are stored on the device automatically."

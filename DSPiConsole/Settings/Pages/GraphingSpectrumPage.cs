@@ -89,9 +89,9 @@ internal sealed class SpectrumSettingsPanel : UserControl
         var peak = Toggle(S.RtaShowPeakHold, b => { S.RtaShowPeakHold = b; if (decay != null) decay.IsEnabled = b; });
         _root.Children.Add(Card("Peak hold", "A cap above each band marking its recent maximum.", peak));
         _root.Children.Add(Card("Smoothing",
-            "Glides the spectrum between device frames the way the peak meters glide between polls. It matters most with several channels selected, where one channel refreshes only every few hundred milliseconds and the picture would otherwise step.",
+            "Moves the spectrum smoothly from one reading to the next instead of in steps.",
             Toggle(S.RtaSmoothingOn, b => S.RtaSmoothingOn = b)));
-        _root.Children.Add(Note("Choose which channels to show, and whether to draw them on the response graph, as bars, or both, from the gear at the top right of the response graph. The analyser only runs while something is watching it, so with the spectrum hidden and the analyser window closed the device stops it and spends nothing."));
+        _root.Children.Add(Note("The gear at the top right of the response graph sets which channels are shown, and whether as curves, bars or both."));
 
         // ── Vertical scale ──
         _root.Children.Add(Section("Vertical scale"));

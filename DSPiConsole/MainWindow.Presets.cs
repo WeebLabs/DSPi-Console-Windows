@@ -297,7 +297,7 @@ public sealed partial class MainWindow
         flyout.Items.Add(new MenuFlyoutSeparator());
 
         Add("Rename…", "\uE8AC", (_, _) => RunPresetAction(() => ShowRenamePresetDialog(active)));
-        Add("Set as Default", "\uE735", (_, _) => RunPresetAction(() => ViewModel.SetPresetStartup(0, (byte)active)))
+        Add("Load This Preset at Startup", "\uE735", (_, _) => RunPresetAction(() => ViewModel.SetPresetStartup(0, (byte)active)))
             .IsEnabled = ViewModel.PresetStartupMode != 0 || ViewModel.PresetDefaultSlot != active;
 
         Add("Preset Options…", "\uE712", (_, _) => ShowPresetOptions());
@@ -306,7 +306,7 @@ public sealed partial class MainWindow
         // own name, leaving this preset as it was saved; otherwise the preset
         // is copied and stays active. The label the user saw decides.
         bool dirty = ViewModel.PresetsDirty;
-        var copyTo = new MenuFlyoutSubItem { Text = dirty ? "Save to" : "Copy to", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        var copyTo = new MenuFlyoutSubItem { Text = dirty ? "Save as Another Preset" : "Copy to Another Preset", Icon = new FontIcon { Glyph = "\uE8C8" } };
         for (int i = 0; i < MainViewModel.PresetSlotCount; i++)
         {
             if (i == active) continue;
@@ -323,13 +323,13 @@ public sealed partial class MainWindow
         if (ViewModel.IsPresetOccupied(active))
         {
             flyout.Items.Add(new MenuFlyoutSeparator());
-            Add("Reload", "\uE72C", (_, _) => RunPresetAction(() => LoadPresetReportingAsync(active)));
+            Add("Reload Saved Version", "\uE72C", (_, _) => RunPresetAction(() => LoadPresetReportingAsync(active)));
             Add($"Clear \"{ViewModel.GetPresetName(active)}\"…", "\uE74D", (_, _) => RunPresetAction(ClearActivePresetAsync));
         }
         if (ViewModel.PresetOccupiedMask != 0)
         {
             flyout.Items.Add(new MenuFlyoutSeparator());
-            Add("Clear All Slots…", "\uE750", (_, _) => RunPresetAction(ClearAllPresetsAsync));
+            Add("Clear All Presets…", "\uE750", (_, _) => RunPresetAction(ClearAllPresetsAsync));
         }
 
         flyout.ShowAt(PresetComboBox, new FlyoutShowOptions { Position = e.GetPosition(PresetComboBox) });

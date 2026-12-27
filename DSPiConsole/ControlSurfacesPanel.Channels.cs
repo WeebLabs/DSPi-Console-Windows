@@ -192,17 +192,17 @@ public sealed partial class ControlSurfacesPanel
         var view = CreateTargetView(f, nd);
         bool aux = nd.TargetKind == CsTarget.Aux;
         // Under the control, past the label column.
-        view.Names.Margin = view.BandNote.Margin = new Thickness(132, -4, 0, 0);
+        view.Names.Margin = view.BandNote.Margin = new Thickness(LabelWidth + 12, -4, 0, 0);
 
         var panel = new StackPanel { Spacing = 8 };
-        var row = Row(aux ? "Auxiliary Output" : "Channels", view.Picker);
+        var row = Row(aux ? "Auxiliary output" : "Channels", view.Picker);
         ToolTipService.SetToolTip((TextBlock)row.Children[0],
             $"Which {(aux ? "auxiliary output" : "channels")} {f.Subject} {f.Verb}.");
         panel.Children.Add(row);
         panel.Children.Add(view.Names);
         if (view.Band != null)
         {
-            panel.Children.Add(Row("Band", view.Band));
+            panel.Children.Add(Row("EQ band", view.Band));
             panel.Children.Add(view.BandNote);
         }
         panel.Children.Add(view.Dropped);

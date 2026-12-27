@@ -250,7 +250,7 @@ public sealed class SubharmonicSynthWindow : Window
                 MaxDecimals = 0,
                 Ends = ("-40 dBFS", "Off"),
                 DisplayOverride = v => v >= SubharmLimits.CeilingMaxDb ? "Off" : null,
-                Help = "A soft limit on the synthesized sub just before it is mixed back in, capping how far it can push a driver without touching the program signal. It is an absolute level, so a ceiling at full scale limits nothing and means the stage is off. With it on, the headroom cost is only the ceiling's worth. A loud onset overshoots it by a few dB for the first few milliseconds while the limiter's 3 ms attack catches up.",
+                Help = "The loudest the added deep bass may get, to protect the speaker. It does not change the rest of the sound. At the top of the range the limit is off.",
             };
             right.Children.Add(_ceiling);
             right.Children.Add(Rule());

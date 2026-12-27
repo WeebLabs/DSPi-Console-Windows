@@ -73,9 +73,8 @@ public sealed class OutputLimiterSettings : UserControl
             ScrollStep = 10,
             MaxDecimals = 0,
             Ends = ("10 ms", "1000 ms"),
-            Help = "The gain recovers 8.7 dB per release time. Short releases keep the level up but can be heard "
-                 + "pumping on dense material; long ones are smoother but hold the level down for longer after a "
-                 + "peak. Attack is fixed at 16 samples and always completes before the peak arrives.",
+            Help = "Short times keep the sound loud but can be heard as pumping. Long times are smoother, but the "
+                 + "sound stays quieter for longer after a peak.",
         };
 
         // ── Link group ──
@@ -88,10 +87,7 @@ public sealed class OutputLimiterSettings : UserControl
         link.Children.Add(_segments);
         link.Children.Add(_linkSummary);
         ToolTipService.SetToolTip(link,
-            "Outputs in the same group act as one limiter: they share on/off, threshold and release, so changing one "
-            + "changes them all, and each applies the deepest gain reduction any of them needs. A stereo image cannot "
-            + "shift and a pair of woofers stays matched. An output joining a group takes on the group's settings; "
-            + "leaving keeps them.");
+            "Outputs in the same group share these settings and turn down together, which keeps a stereo pair balanced.");
 
         // ── Actions across outputs ──
         var copy = new Button { Content = "Copy to all outputs", FontSize = 12, Padding = new Thickness(10, 3, 10, 4) };

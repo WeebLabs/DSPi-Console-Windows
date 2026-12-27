@@ -53,20 +53,14 @@ public sealed partial class ControlSurfacesPanel
     private static string TermKey(int macro, CsAutoPart part, int index) => $"{part} {macro} {index}";
 
     private const string AutomationsHelp =
-        "An automation runs a short list of actions for you. Triggers start it: a DTS signal arriving, Bluetooth "
-        + "connecting, a level falling. Conditions are checked at that moment, and if one is not true it does not run. "
-        + "With or without triggers, a button, switch or remote key set to \"Run Automation\" can start it too.\n\n"
-        + "One automation runs at a time. One that starts by itself waits its turn, and one you start by hand takes over "
-        + "from whatever is running. A setting that an automation changes does not start another one, but what follows "
-        + "from it can, such as a signal locking.\n\n"
-        + "The device stores automations by itself, together with the controls.";
+        "An automation changes several settings for you, one after another. It can start by itself when something "
+        + "happens, or when you press a button or remote key set to \"Run Automation\".\n\n"
+        + "Only one runs at a time. Starting one by hand stops the one that is running.";
 
     private const string ManualAutomationsHelp =
-        "An automation runs a short sequence of changes from a single press: select an input and load a preset, switch "
-        + "monitors, mute after a delay. Set a button, switch, or remote key to \"Run Automation\" to start one.\n\n"
-        + "Each action can wait before it runs, and can change several channels at once. One automation runs at a time - "
-        + "starting another cancels the first at its current action.\n\n"
-        + "The device stores automations by itself, together with the controls. Starting one by itself needs newer firmware.";
+        "An automation changes several settings for you, one after another, when you press a button or remote key set "
+        + "to \"Run Automation\".\n\n"
+        + "Only one runs at a time. Automations that start by themselves need newer firmware.";
 
     private void ApplyAutomationsText()
     {

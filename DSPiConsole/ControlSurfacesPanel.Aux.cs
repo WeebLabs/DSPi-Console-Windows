@@ -69,17 +69,9 @@ public sealed partial class ControlSurfacesPanel
                        + "from the Control Surfaces page.";
         AddButtonText.Text = "Add Output";
         SectionFooter.Text =
-            "An auxiliary output is a GPIO the DSPi switches or dims for you and never reads itself: it changes "
-            + "nothing about the sound. It exists so a button, knob, remote key or automation can drive something the "
-            + "device knows nothing about: an amplifier trigger, a speaker relay, a panel lamp, a fan.\n\n"
-            + "An on/off output follows its switch. A dimmable output follows its switch and its level, so one "
-            + "button and one knob can share a lamp. Turn on \"Active-low output\" for the relay and opto-isolator "
-            + "boards that switch when the pin goes low.\n\n"
-            + "A GPIO is a 3.3 V pin good for a few milliamps. Anything real needs a MOSFET, a transistor with a "
-            + "flyback diode, or an opto-isolated relay module in between, and a dimmed load should have its own "
-            + "supply so its switching noise stays out of the DAC.\n\n"
-            + "Switching an output is instant and never writes to flash. The device stores the pin, name and power-on "
-            + "behaviour by itself, together with the controls.";
+            "Use an auxiliary output to switch a lamp, a fan or an amplifier from a button, a remote or an automation.\n\n"
+            + "The pin only gives a signal: it is too weak to power anything itself. Connect it to a relay board or a "
+            + "driver board.";
         SectionFooter.Visibility = Visibility.Visible;
     }
 
@@ -163,7 +155,7 @@ public sealed partial class ControlSurfacesPanel
         var toggle = new ToggleSwitch { OnContent = "On", OffContent = "Off", MinWidth = 0 };
         toggle.Toggled += (_, _) => { if (!_auxSync && !_building) _vm.SetCsAuxOn(slot, toggle.IsOn); };
         var detail = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush };
-        panel.Children.Add(Row("Output", toggle));
+        panel.Children.Add(Row("State of the output now", toggle));
         Slider? level = null;
         TextBlock? levelText = null;
         if (pwm)
@@ -179,7 +171,7 @@ public sealed partial class ControlSurfacesPanel
                 _vm.SetCsAuxLevel(slot, (ushort)Math.Round(e.NewValue * 256));
             };
             ToolTipService.SetToolTip(level, "How bright or fast the load runs while the output is on.");
-            panel.Children.Add(Row("Level", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { level, levelText } }));
+            panel.Children.Add(Row("Level of the output now", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { level, levelText } }));
         }
         panel.Children.Add(detail);
         _auxLive[slot] = new AuxLiveRow(toggle, level, levelText, detail);
@@ -188,7 +180,7 @@ public sealed partial class ControlSurfacesPanel
 
         // Wiring.
         panel.Children.Add(BuildPinRows(slot));
-        var invert = FlagToggle(slot, CsFlags.Invert, "Active-low output");
+        var invert = FlagToggle(slot, CsFlags.Invert, "On when the pin is low (active low)");
         ToolTipService.SetToolTip(invert, pwm
             ? "Invert the PWM duty for a driver that switches on when the pin goes low."
             : "Drive the pin low to switch the load on, which is what most relay and opto-isolator boards expect.");
@@ -204,8 +196,8 @@ public sealed partial class ControlSurfacesPanel
                 RefreshStatusIndicators();
             });
             ToolTipService.SetToolTip(box, "Cap on the output's duty as a share of full. Everything below the cap scales with it.");
-            panel.Children.Add(Row("Level limit (%)", box));
-            var linear = ExtrasToggle(slot, CsAuxExtras.Linear, "Linear response");
+            panel.Children.Add(Row("Highest level allowed (%)", box));
+            var linear = ExtrasToggle(slot, CsAuxExtras.Linear, "Raise the power evenly (for a fan or heater, not a lamp)");
             ToolTipService.SetToolTip(linear, "Off: the level follows the eye's curve, right for a lamp. "
                 + "On: duty is proportional to the level, right for a fan or heater.");
             panel.Children.Add(linear);
@@ -215,7 +207,7 @@ public sealed partial class ControlSurfacesPanel
 
         // Power-on: a fixed state, or the one it was left in.
         var fixedRows = new StackPanel { Spacing = 8 };
-        var startsOn = ExtrasToggle(slot, CsAuxExtras.BootOn, "Starts on");
+        var startsOn = ExtrasToggle(slot, CsAuxExtras.BootOn, "Starts turned on");
         ToolTipService.SetToolTip(startsOn, "Leave this off for anything that should never wake with the device, such as an amplifier trigger.");
         fixedRows.Children.Add(startsOn);
         if (pwm)
@@ -232,7 +224,7 @@ public sealed partial class ControlSurfacesPanel
                 RefreshStatusIndicators();
             };
             ToolTipService.SetToolTip(bootLevel, "The level this output comes up at.");
-            fixedRows.Children.Add(Row("Starting level", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { bootLevel, bootText } }));
+            fixedRows.Children.Add(Row("Level it starts at", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { bootLevel, bootText } }));
         }
         var savedNote = new TextBlock
         {
@@ -260,7 +252,7 @@ public sealed partial class ControlSurfacesPanel
             RefreshStatusIndicators();
         };
         ToolTipService.SetToolTip(bootMode, "What this output does when the device starts up.");
-        panel.Children.Add(Row("At power-on", bootMode));
+        panel.Children.Add(Row("When the device starts", bootMode));
         panel.Children.Add(fixedRows);
         panel.Children.Add(savedNote);
         panel.Children.Add(Divider());
@@ -327,7 +319,7 @@ public sealed partial class ControlSurfacesPanel
         }
         finally { _auxSync = false; }
         row.Detail.Text = live
-            ? "Switches the pin now. Instant, and never written to flash."
+            ? "Takes effect at once. The device does not store it."
             : "Apply the output first; the switch works once it is running.";
     }
 
@@ -374,8 +366,8 @@ public sealed partial class ControlSurfacesPanel
 
         if (lines.Count == 0 && also.Count == 0)
             lines.Add(_drafts[slot].Type == CsType.AuxPwm
-                ? "Nothing yet. Add a button on \"Aux Switch\" or an encoder or fader on \"Aux Level\" and point it at this output."
-                : "Nothing yet. Add a button or switch on \"Aux Switch\" and point it at this output.");
+                ? "Nothing yet. On the Control Surfaces page, add a button that controls \"Aux Switch\", or a knob that controls \"Aux Level\", and choose this output there."
+                : "Nothing yet. On the Control Surfaces page, add a button or switch that controls \"Aux Switch\", and choose this output there.");
         else if (also.Count > 0)
             lines.Add((lines.Count > 0 ? "Also controlled by " : "Controlled by ") + string.Join(" and ", also) + ".");
 

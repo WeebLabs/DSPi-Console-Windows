@@ -57,7 +57,7 @@ public sealed partial class ControlSurfacesPanel
     private readonly Dictionary<int, TextBlock> _displayPageMarkers = new();
     /// <summary>Column widths shared by the page table's header and rows, so
     /// the bare checkboxes sit under their titles.</summary>
-    private const double PageNumberWidth = 18, PageTitleWidth = 150, PageOptionWidth = 40, PageRemoveWidth = 30;
+    private const double PageNumberWidth = 18, PageTitleWidth = 150, PageOptionWidth = 58, PageRemoveWidth = 30;
     /// <summary>Each page's own title, on the pages that draw one.</summary>
     private readonly Dictionary<int, TextBox> _displayPageTitles = new();
 
@@ -179,7 +179,7 @@ public sealed partial class ControlSurfacesPanel
             _displayCfgShown = cfg.Clone();
 
             var behavior = new StackPanel { Spacing = 8 };
-            behavior.Children.Add(SectionHeading("Behavior"));
+            behavior.Children.Add(SectionHeading("Behaviour"));
             behavior.Children.Add(BuildDisplayModeRow(cfg));
             if (cfg.Mode == CsDisplayMode.Fixed) behavior.Children.Add(BuildDisplayHomePageRow(cfg));
             else
@@ -216,10 +216,10 @@ public sealed partial class ControlSurfacesPanel
             appearance.Children.Add(SectionHeading("Appearance"));
             appearance.Children.Add(BuildDisplayBrightnessRow(cfg));
             appearance.Children.Add(BuildDisplayAlignRow(
-                "Name Alignment", "Horizontal placement of the current page's name.",
+                "Position of the name", "Horizontal placement of the current page's name.",
                 cfg.LabelAlign, (c, a) => c.LabelAlign = a));
             appearance.Children.Add(BuildDisplayAlignRow(
-                "Value Alignment", "Horizontal placement of the current page's value.",
+                "Position of the value", "Horizontal placement of the current page's value.",
                 cfg.ValueAlign, (c, a) => c.ValueAlign = a));
             if (_vm.CsDisplayScrollSupported) appearance.Children.Add(BuildDisplayScrollRow(cfg));
 
@@ -327,16 +327,16 @@ public sealed partial class ControlSurfacesPanel
             Text = text, FontSize = 11, Foreground = SecondaryBrush,
             Width = width ?? double.NaN, TextAlignment = width != null ? TextAlignment.Center : TextAlignment.Left,
         };
-        var shows = Title("Shows");
+        var shows = Title("What it shows");
         Grid.SetColumn(shows, 1);
         grid.Children.Add(shows);
-        var label = Title("Label");
+        var label = Title("Title on the display");
         Grid.SetColumn(label, 2);
         grid.Children.Add(label);
         var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         int model = _displaySlot >= 0 ? _drafts[_displaySlot].Index : 0;
-        if (CsDisplayModels.IsGraphic(model)) options.Children.Add(Title("Large", PageOptionWidth));
-        options.Children.Add(Title("Bar", PageOptionWidth));
+        if (CsDisplayModels.IsGraphic(model)) options.Children.Add(Title("Large text", PageOptionWidth));
+        options.Children.Add(Title("Level bar", PageOptionWidth));
         options.Children.Add(new Border { Width = PageRemoveWidth });
         Grid.SetColumn(options, 3);
         grid.Children.Add(options);
@@ -389,7 +389,7 @@ public sealed partial class ControlSurfacesPanel
             // Applying rebuilds the body, which renames the address default.
             ApplyDisplayWiring(slot);
         };
-        var row = Row("Model", combo);
+        var row = Row("Display model", combo);
         ToolTipService.SetToolTip(combo, "The type of display connected.");
         return row;
     }
@@ -401,8 +401,8 @@ public sealed partial class ControlSurfacesPanel
     private FrameworkElement BuildDisplayPinRow(int slot)
     {
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(Row("SDA Pin", DisplayPinCombo(slot, role: 0)));
-        panel.Children.Add(Row("SCL Pin", DisplayPinCombo(slot, role: 1)));
+        panel.Children.Add(Row("Data pin (SDA)", DisplayPinCombo(slot, role: 0)));
+        panel.Children.Add(Row("Clock pin (SCL)", DisplayPinCombo(slot, role: 1)));
         return panel;
     }
 
@@ -466,7 +466,7 @@ public sealed partial class ControlSurfacesPanel
         };
         ToolTipService.SetToolTip(combo,
             $"7-bit I2C address. Default is the model's usual one (0x{modelDefault:X2}).");
-        return Row("Address", combo);
+        return Row("I2C address of the display", combo);
     }
 
     /// <summary>Live panel state. A miswired or absent module announces itself
@@ -546,7 +546,7 @@ public sealed partial class ControlSurfacesPanel
             _ = ApplyDisplayCfgAsync(next);
         };
         ToolTipService.SetToolTip(combo, "What the display shows while nothing is being changed.");
-        return DisplayRow("Normally show", combo);
+        return DisplayRow("What it normally shows", combo);
     }
 
     private FrameworkElement BuildDisplayHomePageRow(CsDisplayCfg cfg)
@@ -565,7 +565,7 @@ public sealed partial class ControlSurfacesPanel
         };
         ToolTipService.SetToolTip(combo, "Which page rests on screen.");
         _displayHomePageCombo = combo;
-        return DisplayRow("Page", combo);
+        return DisplayRow("Page to show", combo);
     }
 
     /// <summary>A 0.1 s-unit config field, entered in whole seconds.</summary>
@@ -619,7 +619,7 @@ public sealed partial class ControlSurfacesPanel
         });
         ToolTipService.SetToolTip(box,
             "OLED contrast, applied when the panel next starts. Zero is the driver default.");
-        return DisplayRow("Brightness", box);
+        return DisplayRow("Display brightness (0 = usual)", box);
     }
 
     /// <summary>One line's horizontal alignment (caps v11). The two 2-bit fields
@@ -666,7 +666,7 @@ public sealed partial class ControlSurfacesPanel
         };
         ToolTipService.SetToolTip(combo,
             "How long each character holds when a track name is too long for its line.");
-        return DisplayRow("Text Scroll Speed", combo);
+        return DisplayRow("Speed of scrolling text", combo);
     }
 
     // ── Dashboard pages ──────────────────────────────────────────────────────
@@ -968,7 +968,7 @@ public sealed partial class ControlSurfacesPanel
         if (free < 0)
             panel.Children.Add(new TextBlock
             {
-                Text = $"All {_vm.CsDisplayPageCount} page slots are in use.",
+                Text = $"All {_vm.CsDisplayPageCount} display pages are in use. Remove one to add another.",
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = SecondaryBrush,
@@ -1303,10 +1303,8 @@ public sealed partial class ControlSurfacesPanel
             combo.MinWidth = 0;
             combo.HorizontalAlignment = HorizontalAlignment.Stretch;
         }
-        // These labels are wordier than the binding editor's, and the label column
-        // is a fixed width, so let one wrap rather than run under its control.
-        if (row.Children.Count > 0 && row.Children[0] is TextBlock lbl)
-            lbl.TextWrapping = TextWrapping.Wrap;
+        // Half a card wide, so the labels wrap sooner.
+        row.ColumnDefinitions[0].Width = new GridLength(140);
         return row;
     }
 

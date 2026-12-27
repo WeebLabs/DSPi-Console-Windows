@@ -20,7 +20,7 @@ public partial class MainViewModel
 {
     /// <summary>Number of USB input channels the PC is configured to stream to the
     /// DSPi (from the Windows render endpoint's selected format). Falls back to the
-    /// device-reported input count if the endpoint can't be read.</summary>
+    /// number of inputs the device reports as active if the endpoint can't be read.</summary>
     [ObservableProperty]
     private int _usbInputChannelCount = 2;
 
@@ -33,9 +33,10 @@ public partial class MainViewModel
         var serial = _device.SelectedDeviceInfo?.Serial;
         int maxInputs = Math.Max(1, InputChannelCountForPlatform(Platform));
         // A device on another hub or reached over Wi-Fi has no Windows endpoint
-        // on this PC: its USB format is chosen on the computer it is plugged into.
+        // on this PC: its USB format is chosen on the computer it is plugged into,
+        // so the board's own live count stands in, as on the macOS Console.
         int? fromWindows = _device.IsLocalUsb ? WindowsAudioDevices.GetDspiRenderChannelCount(serial) : null;
-        int count = fromWindows ?? _device.NumInputChannels;
+        if ((fromWindows ?? _device.GetStatus()?.ActiveInputChannels) is not (> 0 and int count)) return;
         count = Math.Clamp(count, 1, maxInputs);
 
         _dispatcher.TryEnqueue(() =>

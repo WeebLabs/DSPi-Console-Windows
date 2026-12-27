@@ -420,6 +420,8 @@ internal sealed class WirelessPanel : UserControl
         _countryDetail.Text = country?.Refused == true ? Wireless.CountryRefusedNote : Wireless.CountryCaption;
         _countryDetail.Foreground = country?.Refused == true ? Orange : _secondary;
         _join.IsOn = snap?.WifiEnabled ?? reachedOverWifi;
+        // Nothing to connect to yet; kept while off, which is what stops a join.
+        _joinCard.Visibility = Show(snap is not { Ssid: null, WifiEnabled: true });
         _joinCard.IsEnabled = !locked && snap != null;
         RenderFailure(_networkError, WirelessArea.Network, ssidForLines);
 
@@ -452,6 +454,7 @@ internal sealed class WirelessPanel : UserControl
         bool anyControl = enabled || bluetooth;
         var openCopy = OpenModeText(snap);
         _openCard.Header = openCopy.Title;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_open, (string)_openCard.Header);
         _openCaption.Text = openCopy.Caption;
         _openCard.Visibility = Show(anyControl && snap != null);
         _open.IsOn = snap?.OpenMode == true;
@@ -605,7 +608,7 @@ internal sealed class WirelessPanel : UserControl
 internal sealed class WirelessJoinDialog : ContentDialog
 {
     private readonly MainViewModel _vm;
-    private readonly TextBox _name = new() { Header = "Network name", PlaceholderText = "ExampleNet" };
+    private readonly TextBox _name = new() { Header = "Network name", PlaceholderText = "As your phone or router shows it" };
     private readonly PasswordBox _password = new() { Header = "Password" };
     private readonly CheckBox _reveal = new() { Content = "Show password" };
     private readonly ComboBox _security = new() { Header = "Wi-Fi security type", HorizontalAlignment = HorizontalAlignment.Stretch };

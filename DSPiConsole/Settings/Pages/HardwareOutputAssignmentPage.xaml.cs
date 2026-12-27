@@ -883,7 +883,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     {
         PinConfigResult.InvalidPin    => "Invalid GPIO pin number",
         PinConfigResult.PinInUse      => "Pin is already assigned to another function",
-        PinConfigResult.InvalidOutput => "Invalid output slot index",
+        PinConfigResult.InvalidOutput => "This device does not have that output",
         PinConfigResult.OutputActive  => "Cannot change while I²S outputs are active",
         0xFF                          => "USB transfer failed — device may be disconnected",
         _                             => $"Unknown error (0x{status:X2})"

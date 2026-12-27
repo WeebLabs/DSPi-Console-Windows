@@ -102,7 +102,7 @@
                    FontSize="12"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                    TextWrapping="Wrap"
-                   Text="A PWM output uses two GPIO pins that sit next to each other, one for each channel. The pin menu lists them as left / right, so &quot;GPIO 8/9&quot; puts the left channel on GPIO 8 and the right channel on GPIO 9. PWM needs an output latency of 3 ms or more. Low quality suits subwoofers. Medium and High give lower noise and distortion and use more CPU."/>
+                   Text="A PWM output uses two GPIO pins next to each other: left first, then right. It needs a delay between input and output of 3 ms or more, which is set on the Device page. Low quality is enough for a subwoofer. Medium and High sound cleaner but use more of the processor."/>
 
         <!-- Inline status text. Visible only while a status is current. -->
         <StackPanel Orientation="Horizontal" Spacing="6">

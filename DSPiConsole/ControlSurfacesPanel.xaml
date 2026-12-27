@@ -151,7 +151,7 @@
             </StackPanel>
 
             <TextBlock x:Name="StoredNote"
-                Text="Changes take effect at once and the device stores them by itself."
+                Text="The device stores these settings by itself."
                 FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         </StackPanel>

@@ -76,7 +76,7 @@ public sealed class LoudnessWindow : Window
             menu.Items.Add(item);
         }
         Preset("All outputs", AllOutputs);
-        Preset("Slot 1 only (Headphones)", 0x0003);
+        Preset("Outputs 1 and 2 only (headphones)", 0x0003);
         Preset("None", 0x0000);
         _presets = new DropDownButton
         {

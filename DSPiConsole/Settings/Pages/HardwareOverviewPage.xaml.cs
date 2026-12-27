@@ -184,7 +184,7 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
         }
 
         BuildMap(gpios, claims);
-        BuildLegend(rows.Where(r => r.Active).ToList());
+        BuildLegend(rows.Where(r => r.Active && gpios.Contains(r.Pin)).ToList());
         BuildGroups(rows);
         EmptyHint.Visibility = rows.Count == 0 && gpios.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }

@@ -404,8 +404,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public bool IsPresetOccupied(int slot) => (_presetOccupiedMask & (1 << slot)) != 0;
     public ushort PresetOccupiedMask => _presetOccupiedMask;
-    /// <summary>The slot's name as stored, "" while it has none.</summary>
-    public string StoredPresetName(int slot) => _presetNames[slot] ?? "";
+    /// <summary>The slot's name as stored, "" while it has none, and for -1, the
+    /// active slot of a device that is gone.</summary>
+    public string StoredPresetName(int slot) => (uint)slot < PresetSlotCount ? _presetNames[slot] ?? "" : "";
     /// <summary>The slot's name, or "Preset 3" while it has none.</summary>
     public string GetPresetName(int slot) => StoredPresetName(slot).Trim() is { Length: > 0 } name ? name : $"Preset {slot + 1}";
     public string GetPresetDisplayName(int slot) => IsPresetOccupied(slot) ? GetPresetName(slot) : "Empty";
@@ -654,8 +655,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         Rta.DeviceDisconnected();
                         ResetChannelData();
                         _presetsChecked = false;
-                        ActivePreset = -1;
                         ResetSaving();
+                        ActivePreset = -1;
                         ForgetSettingsHistory();
                     }
                 });

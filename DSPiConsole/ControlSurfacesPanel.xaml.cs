@@ -443,7 +443,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         bool full = FirstFreeSlot() < 0;
         AddButton.IsEnabled = !full && AddFlyout.Items.Count > 0 && _vm.IsDeviceConnected && BindingWritable;
         ToolTipService.SetToolTip(AddButton, _vm.WiredOnlyReason(VC.CS.BINDING));
-        SlotsFullText.Text = $"All {_vm.CsSlotCount} control slots are in use.";
+        SlotsFullText.Text = $"All {_vm.CsSlotCount} controls are in use. Remove one to add another.";
         SlotsFullText.Visibility = Vis(full);
     }
 
@@ -646,7 +646,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             {
                 // IR receiver: pin + invert, then the remote-button table.
                 panel.Children.Add(BuildPinRows(slot));
-                panel.Children.Add(FlagToggle(slot, CsFlags.Invert, "Active-low input (pull-up)"));
+                panel.Children.Add(FlagToggle(slot, CsFlags.Invert, "On when the pin is low (active low, with pull-up)"));
                 panel.Children.Add(BuildApplyRow(slot));
                 panel.Children.Add(BuildIrCommandsSection(slot));
             }
@@ -724,7 +724,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var button = NounMenuButton(AvailableNouns(draft.Type).Select(n => n.noun), draft.Type, draft.Noun,
             noun => ChangeNoun(slot, noun));
         ToolTipService.SetToolTip(button, "The device function this control drives.");
-        return Row("Controls", button);
+        return Row("What it controls", button);
     }
 
     /// <summary>The function menu: one submenu per family, in the macOS
@@ -809,7 +809,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             if (combo.SelectedItem is ComboBoxItem it && it.Tag is CsAction a)
                 ChangeAction(slot, a);
         };
-        return Row("Action", combo);
+        return Row("What it does", combo);
     }
 
     private FrameworkElement BuildEventRow(int slot)
@@ -826,7 +826,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             if (combo.SelectedItem is ComboBoxItem it && it.Tag is CsEvent ev)
             { _drafts[slot].Event = (byte)ev; RefreshStatusIndicators(); }
         };
-        return Row("Button event", combo);
+        return Row("Kind of press", combo);
     }
 
     private FrameworkElement BuildPinRows(int slot)
@@ -838,10 +838,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         bool adcOnly = typeDesc?.PinClass == CsPinClass.Adc;
 
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(Row(twoPins ? "GPIO A" : "GPIO",
+        panel.Children.Add(Row(twoPins ? "First GPIO pin (A)" : "GPIO pin it uses",
             PinCombo(slot, adcOnly, isSecond: false)));
         if (twoPins)
-            panel.Children.Add(Row("GPIO B", PinCombo(slot, adcOnly, isSecond: true)));
+            panel.Children.Add(Row("Second GPIO pin (B)", PinCombo(slot, adcOnly, isSecond: true)));
         return panel;
     }
 
@@ -965,8 +965,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var maxBox = NumberField(CsWire.DecodeValue(draft.RangeMax, nd.Unit), nd.Unit, v =>
         { _drafts[slot].RangeMax = CsWire.EncodeValue(v, nd.Unit); RefreshStatusIndicators(); });
 
-        var minRow = Row("Minimum", minBox);
-        var maxRow = Row("Maximum", maxBox);
+        var minRow = Row("Lowest value", minBox);
+        var maxRow = Row("Highest value", maxBox);
         minRow.Visibility = maxRow.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
         panel.Children.Add(minRow);
         panel.Children.Add(maxRow);
@@ -994,10 +994,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         {
             var box = NumberField(draft.Step == 0 ? CsWire.DefaultStep(nd.Unit) : CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
             { _drafts[slot].Step = CsWire.EncodeStep(v, nd.Unit); RefreshStatusIndicators(); });
-            return Row("Step (positions)", box);
+            return Row("Size of each step (positions)", box);
         }
         // Hz/Q step is in octaves; dB/%/ms linear.
-        string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Step (octaves)" : StepLabel(nd.Unit);
+        string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Size of each step (octaves)" : StepLabel(nd.Unit);
         var stepBox = NumberField(CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
         { _drafts[slot].Step = CsWire.EncodeStep(v, nd.Unit); RefreshStatusIndicators(); });
         return Row(label, stepBox);
@@ -1018,7 +1018,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                 { _drafts[slot].Value = v; RefreshStatusIndicators(); }
             };
-            return Row("Value", combo);
+            return Row(ValueLabel(draft.Action, CsUnit.None), combo);
         }
         if (nd.Kind == CsKind.Enum)
         {
@@ -1032,11 +1032,11 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                 { _drafts[slot].Value = v; RefreshStatusIndicators(); }
             };
-            return Row(draft.Noun == (byte)CsNoun.Macro ? "Automation" : "Value", combo);
+            return Row(draft.Noun == (byte)CsNoun.Macro ? "Automation" : ValueLabel(draft.Action, CsUnit.None), combo);
         }
         var box = NumberField(CsWire.DecodeValue(draft.Value, nd.Unit), nd.Unit, v =>
         { _drafts[slot].Value = CsWire.EncodeValue(v, nd.Unit); RefreshStatusIndicators(); });
-        return Row(ValueLabel(nd.Unit), box);
+        return Row(ValueLabel(draft.Action, nd.Unit), box);
     }
 
     private FrameworkElement BuildFlagRows(int slot, CsNounDesc nd)
@@ -1046,16 +1046,17 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var panel = new StackPanel { Spacing = 2 };
 
         panel.Children.Add(FlagToggle(slot, CsFlags.Invert,
-            draft.Type is CsType.Led or CsType.LedPwm ? "Active-low output" : "Active-low input (pull-up)"));
+            draft.Type is CsType.Led or CsType.LedPwm ? "Lit when the pin is low (active low)"
+            : draft.Type == CsType.Button ? "Pressed when the pin is low (active low, with pull-up)" : "On when the pin is low (active low, with pull-up)"));
 
         if (draft.Type is CsType.Pot or CsType.Encoder)
             panel.Children.Add(FlagToggle(slot, CsFlags.Reverse, "Reverse direction"));
         if (draft.Type == CsType.Encoder)
-            panel.Children.Add(FlagToggle(slot, CsFlags.Accel, "Acceleration (fast rotation = bigger steps)"));
+            panel.Children.Add(FlagToggle(slot, CsFlags.Accel, "Turn faster for bigger steps"));
         if (nd.Kind == CsKind.Enum && action is CsAction.Step or CsAction.Inc or CsAction.Dec)
             panel.Children.Add(FlagToggle(slot, CsFlags.Wrap, "Start over after the last one"));
         if (draft.Type == CsType.Button && action is CsAction.Inc or CsAction.Dec && draft.Event == (byte)CsEvent.Press)
-            panel.Children.Add(FlagToggle(slot, CsFlags.Repeat, "Auto-repeat while held"));
+            panel.Children.Add(FlagToggle(slot, CsFlags.Repeat, "Keep repeating while held"));
 
         // How several channels go together. A linked set moves as one whatever the
         // first says, so it is not offered there unless the record has it.
@@ -1106,7 +1107,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         string limit = $" Up to {max / 60} min {max % 60} s.";
         TextBlock caveat = null!;
 
-        FrameworkElement Fields(Func<ushort> read, Action<ushort> write, string tip)
+        FrameworkElement Fields(string name, Func<ushort> read, Action<ushort> write, string tip)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             TextBox minutes = null!, seconds = null!;
@@ -1123,6 +1124,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             seconds = NumberField(Total() % 60, CsUnit.None, v => Store(Total() / 60 * 60 + (int)Math.Round(v)));
             minutes.MinWidth = 56;
             seconds.MinWidth = 56;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(minutes, $"{name}, minutes");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(seconds, $"{name}, seconds");
             ToolTipService.SetToolTip(minutes, tip + limit);
             ToolTipService.SetToolTip(seconds, tip + limit);
             row.Children.Add(minutes);
@@ -1132,9 +1135,9 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             return row;
         }
 
-        panel.Children.Add(Row("Turn-on delay", Fields(() => _drafts[slot].OnDelay, v => _drafts[slot].OnDelay = v,
+        panel.Children.Add(Row("Wait before turning on", Fields("Wait before turning on", () => _drafts[slot].OnDelay, v => _drafts[slot].OnDelay = v,
             "Hold off until the condition has been true this long. Any interruption restarts the wait.")));
-        panel.Children.Add(Row("Turn-off delay", Fields(() => _drafts[slot].OffDelay, v => _drafts[slot].OffDelay = v,
+        panel.Children.Add(Row("Wait before turning off", Fields("Wait before turning off", () => _drafts[slot].OffDelay, v => _drafts[slot].OffDelay = v,
             "Stay on until the condition has been false this long: long enough to hold an amplifier trigger on through quiet passages.")));
         caveat = new TextBlock
         {
@@ -1169,7 +1172,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         });
         ToolTipService.SetToolTip(box,
             "Cap on how bright this LED gets, as a share of full. Everything below the cap scales with it.");
-        return Row("Brightness limit (%)", box);
+        return Row("Highest brightness allowed (%)", box);
     }
 
     /// <summary>A line under the editor for the two nouns whose behaviour depends
@@ -1582,7 +1585,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             RefreshIrCommandCard(sub);
         });
         ToolTipService.SetToolTip(button, "The device function this remote button drives.");
-        return Row("Controls", button);
+        return Row("What it controls", button);
     }
 
     private FrameworkElement BuildIrActionRow(int sub, List<CsAction> actions)
@@ -1605,7 +1608,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 RefreshIrCommandCard(sub);
             }
         };
-        return Row("Action", combo);
+        return Row("What it does", combo);
     }
 
     private FrameworkElement? BuildIrOperand(int sub, CsNounDesc nd)
@@ -1618,8 +1621,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (draft.Noun == (byte)CsNoun.PageValue) return null;
         if (action is CsAction.Inc or CsAction.Dec)
         {
-            string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Step (octaves)"
-                : nd.Unit == CsUnit.None ? "Step (positions)" : StepLabel(nd.Unit);
+            string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Size of each step (octaves)"
+                : nd.Unit == CsUnit.None ? "Size of each step (positions)" : StepLabel(nd.Unit);
             var box = NumberField(CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
                 _irDrafts[sub].Step = CsWire.EncodeStep(v, nd.Unit));
             return Row(label, box);
@@ -1637,7 +1640,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                     if (_building) return;
                     if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v) _irDrafts[sub].Value = v;
                 };
-                return Row("Value", combo);
+                return Row(ValueLabel(draft.Action, CsUnit.None), combo);
             }
             if (nd.Kind == CsKind.Enum)
             {
@@ -1651,11 +1654,11 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                     if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                     { _irDrafts[sub].Value = v; UpdateIrTitle(sub); }
                 };
-                return Row(draft.Noun == (byte)CsNoun.Macro ? "Automation" : "Value", combo);
+                return Row(draft.Noun == (byte)CsNoun.Macro ? "Automation" : ValueLabel(draft.Action, CsUnit.None), combo);
             }
             var box = NumberField(CsWire.DecodeValue(draft.Value, nd.Unit), nd.Unit, v =>
                 _irDrafts[sub].Value = CsWire.EncodeValue(v, nd.Unit));
-            return Row(ValueLabel(nd.Unit), box);
+            return Row(ValueLabel(draft.Action, nd.Unit), box);
         }
         return null; // Toggle / Trigger
     }
@@ -2306,9 +2309,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out var b) && b is Brush br
             ? br : new SolidColorBrush(Color.FromArgb(255, 150, 150, 150));
 
-    /// <summary>The automations page says what each value is for, so its labels need
-    /// more room than the controls'.</summary>
-    private double LabelWidth => _section == CsSection.Macros ? 190 : 120;
+    /// <summary>Room for a label that says what its value is for.</summary>
+    private const double LabelWidth = 190;
 
     private Grid Row(string label, FrameworkElement control)
     {
@@ -2332,19 +2334,26 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         return g;
     }
 
-    /// <summary>"Value (dB)" / "Value (ms)" …, or a bare "Value" for a unitless
-    /// noun (or one whose unit this build doesn't know).</summary>
-    private static string ValueLabel(CsUnit unit)
+    /// <summary>What the value is for, with its unit: "Value to set (dB)". No
+    /// unit for a unitless noun (or one whose unit this build doesn't know).</summary>
+    private static string ValueLabel(byte action, CsUnit unit)
     {
         string sym = CsWire.UnitSymbol(unit);
-        return sym.Length > 0 ? $"Value ({sym})" : "Value";
+        string label = (CsAction)action switch
+        {
+            CsAction.Momentary => "Value while held",
+            CsAction.IndEquals => "Value to light at",
+            CsAction.IndAbove => "Level to light above",
+            _ => "Value to set",
+        };
+        return sym.Length > 0 ? $"{label} ({sym})" : label;
     }
 
     /// <summary>"Step (dB)" / "Step (ms)" …, bare "Step" for an unknown unit.</summary>
     private static string StepLabel(CsUnit unit)
     {
         string sym = CsWire.UnitSymbol(unit);
-        return sym.Length > 0 ? $"Step ({sym})" : "Step";
+        return sym.Length > 0 ? $"Size of each step ({sym})" : "Size of each step";
     }
 
     /// <summary>A numeric text field that parses on Enter / focus loss and calls

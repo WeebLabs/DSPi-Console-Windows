@@ -57,7 +57,7 @@
 
         <InfoBar x:Name="FreeRunBar" IsOpen="False" IsClosable="False"
                  Severity="Warning" Title="ADAT clock is free-running" Margin="0,4,0,0"
-                 Message="The ADAT input is set to Master but the ADAT output is off, so nothing external is locked to the DSPi's clock. The source drifts against it and you will hear periodic pops and clicks. Turn the ADAT output on and connect its lightpipe to the source to close the loop.">
+                 Message="You may hear regular clicks, because the connected device does not follow the DSPi's clock. Turn the ADAT output on and connect it to that device.">
             <InfoBar.ActionButton>
                 <Button Content="Turn the ADAT output on" Click="OnEnableAdatOutputClick"/>
             </InfoBar.ActionButton>

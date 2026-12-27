@@ -122,13 +122,22 @@ public sealed class HorizontalMeterBar : UserControl
 
         SizeChanged += (s, e) => UpdateMeterWidth();
 
-        // Smoothing timer at ~60fps
+        // Smoothing at ~60fps, only while a bar on screen is moving. A running
+        // timer keeps its owner alive, and the rows are rebuilt on every
+        // connection: the discarded bars would tick on for ever.
         _smoothingTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(16)
         };
         _smoothingTimer.Tick += OnSmoothingTick;
-        _smoothingTimer.Start();
+        Loaded += (_, _) => FollowLevel();
+        Unloaded += (_, _) => { if (!IsLoaded) _smoothingTimer.Stop(); };
+    }
+
+    /// <summary>Move to the level now set.</summary>
+    private void FollowLevel()
+    {
+        if (IsLoaded && _currentLevel != _targetLevel && !_smoothingTimer.IsEnabled) _smoothingTimer.Start();
     }
 
     private static void OnLevelChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -138,6 +147,7 @@ public sealed class HorizontalMeterBar : UserControl
             meter._targetLevel = (double)e.NewValue;
             meter._glideStep = meter.Glide > TimeSpan.Zero
                 ? Math.Abs(meter._targetLevel - meter._currentLevel) * (meter._smoothingTimer.Interval / meter.Glide) : 0;
+            meter.FollowLevel();
         }
     }
 
@@ -197,6 +207,7 @@ public sealed class HorizontalMeterBar : UserControl
         if (Math.Abs(diff) < 0.001)
         {
             _currentLevel = _targetLevel;
+            _smoothingTimer.Stop();
         }
 
         UpdateMeterWidth();

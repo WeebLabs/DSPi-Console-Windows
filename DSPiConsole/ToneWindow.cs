@@ -61,7 +61,7 @@ public sealed class ToneWindow : Window
             menu.Items.Add(item);
         }
         Preset("All outputs", 0xFFFF);
-        Preset("Slot 1 only (Headphones)", 0x0003);
+        Preset("Outputs 1 and 2 only (headphones)", 0x0003);
         Preset("None", 0);
         _presets = new DropDownButton
         {

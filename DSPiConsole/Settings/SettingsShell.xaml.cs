@@ -35,6 +35,15 @@ public sealed partial class SettingsShell : UserControl
     /// <summary>The pages in the menu now.</summary>
     private readonly HashSet<string> _listed = new();
 
+    /// <summary>The groups that are open, those without a page just now included.
+    /// System starts open: it holds the landing page (Overview, see
+    /// <see cref="OnShellLoaded"/>) and is the most visited group.</summary>
+    private readonly HashSet<SettingsCategory> _open = new() { SettingsCategory.System };
+
+    /// <summary>The page in view. It stays there while its menu item is gone,
+    /// as while the device is disconnected.</summary>
+    private string? _pageId;
+
     private bool _initialSelectionDone;
 
     public SettingsShell(MainViewModel vm)
@@ -129,14 +138,9 @@ public sealed partial class SettingsShell : UserControl
             {
                 Content = MakeNavContent(title, isCategory: true),
                 Icon = new FontIcon { Glyph = glyph },
+                Tag = cat,
                 SelectsOnInvoked = false,
-                // System starts expanded — it's the category that holds
-                // the default landing page (Overview, see OnShellLoaded)
-                // and the most-visited group overall, so
-                // collapsing it just makes the user click it open on every
-                // Settings open. Other categories stay collapsed so the
-                // nav tree doesn't fill the sidebar by default.
-                IsExpanded = cat == SettingsCategory.System,
+                IsExpanded = _open.Contains(cat),
             };
 
             foreach (var page in pages)
@@ -212,7 +216,8 @@ public sealed partial class SettingsShell : UserControl
     }
 
     /// <summary>Rebuild the nav after a page's availability changed (e.g. the
-    /// control-interfaces probe answered), preserving the current selection.
+    /// control-interfaces probe answered), keeping the open groups and the page
+    /// in view.
     /// No-op when the set of shown pages is already correct.</summary>
     private void RebuildNavMenu()
     {
@@ -222,12 +227,17 @@ public sealed partial class SettingsShell : UserControl
             .ToHashSet();
         if (available.SetEquals(_listed)) return;
 
-        var selectedId = (Nav.SelectedItem as NavigationViewItem)?.Tag as string;
+        foreach (var group in Nav.MenuItems.OfType<NavigationViewItem>())
+            if (group.Tag is SettingsCategory cat)
+            {
+                if (group.IsExpanded) _open.Add(cat);
+                else _open.Remove(cat);
+            }
         Nav.MenuItems.Clear();
         Nav.FooterMenuItems.Clear();
         _listed.Clear();
         BuildNavMenu();
-        if (selectedId != null && FindMenuItem(selectedId) is { } item)
+        if (_pageId != null && FindMenuItem(_pageId) is { } item)
             Nav.SelectedItem = item;
     }
 
@@ -295,6 +305,8 @@ public sealed partial class SettingsShell : UserControl
             if (args.SelectedItem is not NavigationViewItem item) return;
             if (item.Tag is not string pageId) return;
             if (!_pageById.TryGetValue(pageId, out var page)) return;
+            if (pageId == _pageId) return;   // only its menu item is new
+            _pageId = pageId;
 
             if (!_pageCache.TryGetValue(pageId, out var content))
             {

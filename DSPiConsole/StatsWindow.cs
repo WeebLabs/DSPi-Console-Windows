@@ -244,11 +244,11 @@ public sealed partial class StatsWindow : Window
             _middle.Children.Add(Rule());
             var reset = new Button { Content = "Reset Lowest and Highest", FontSize = 11, Padding = new Thickness(8, 2, 8, 3), MinHeight = 0 };
             reset.Click += (_, _) => _vm.ResetWatermarks();
-            var flags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            var flags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
             flags.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _streamingDot, new TextBlock { Text = "Audio Streaming", FontSize = 10, Foreground = _secondary } } });
             var buffers = new StackPanel { Spacing = 12 };
-            buffers.Children.Add(TitleRow(SectionLabel("HOW FULL EACH OUTPUT'S BUFFER IS"), reset));
-            buffers.Children.Add(flags);
+            buffers.Children.Add(SectionLabel("HOW FULL EACH OUTPUT'S BUFFER IS"));
+            buffers.Children.Add(TitleRow(flags, reset));
             buffers.Children.Add(_bufferRows);
             _middle.Children.Add(buffers);
         }

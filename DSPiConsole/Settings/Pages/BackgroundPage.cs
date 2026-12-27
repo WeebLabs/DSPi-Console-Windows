@@ -56,8 +56,8 @@ internal sealed class BackgroundPanel : UserControl
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(new SettingsCard
         {
-            Header = "Show save button when changes pending",
-            Description = "Reveals a one-click save button next to the preset dropdown whenever the current state diverges from the loaded preset.",
+            Header = "Show a Save button for unsaved preset changes",
+            Description = "The button appears beside the preset list while the preset has unsaved changes.",
             Content = _showSaveButton,
         });
         // The same section heading the Device page uses for Source names.
