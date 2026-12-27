@@ -316,6 +316,7 @@ public partial class MainViewModel
         {
             if (_csGeneration is not { } generation || generation != _device.Generation)
                 return DSPiConsole.Core.Models.CsStatus.TransferFailed;
+            using var edit = BeginControlsEdit();
             byte result = write();
             var read = reread() ?? reread();
             if (_device.Generation != generation) return DSPiConsole.Core.Models.CsStatus.TransferFailed;
@@ -481,6 +482,7 @@ public partial class MainViewModel
                 trigger = held;
             }
             var next = start ?? (macro.IsConfigured ? trigger : new CsAutoTrigger());
+            using var edit = BeginControlsEdit();
 
             byte result = ok;
             // Over Wi-Fi the trigger could not be switched on (again). Switching it off is fine.

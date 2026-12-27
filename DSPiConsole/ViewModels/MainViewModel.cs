@@ -660,7 +660,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         _presetsChecked = false;
                         ActivePreset = -1;
                         ResetSaving();
-                        ClearIoUndoLog();
+                        ForgetSettingsHistory();
                     }
                 });
             }
@@ -937,7 +937,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void PrepareForDeviceSwitch()
     {
         ResetSaving();
-        ClearIoUndoLog();
+        ForgetSettingsHistory();
         ResetDeviceGlobals();
     }
 
@@ -1143,29 +1143,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public byte SetOutputPinValue(int pinOutputId, byte pin)
     {
-        byte before = GetOutputPinValue(pinOutputId);
-        bool hasRight = PwmSupported && pinOutputId < NumOutputSlots;
-        byte beforeR = hasRight ? GetOutputPinR(pinOutputId) : (byte)0;
+        NoteWiringEdit();
         var status = _device.SetOutputPin(pinOutputId, pin);
         if (status == Usb.PinConfigResult.Success)
         {
             _outputPins[pinOutputId] = pin;
             // A left pin that breaks the pair moves the right pin to its
             // partner, whatever the slot type.
-            if (hasRight) FetchOutputPinR(pinOutputId);
-            // The undo puts the right pin back too: the firmware only restores
-            // the default pairing (left ^ 1), not a right pin chosen apart.
-            bool rightMoved = hasRight && GetOutputPinR(pinOutputId) != beforeR;
-            if (before != pin) RecordIoUndo(() =>
-                {
-                    SetOutputPinValue(pinOutputId, before);
-                    if (rightMoved && GetOutputPinR(pinOutputId) != beforeR) SetOutputPinR(pinOutputId, beforeR);
-                },
-                c =>
-                {
-                    if (c.OutputPins is { } a && pinOutputId < a.Length) a[pinOutputId] = before;
-                    if (rightMoved && c.OutputPinsR is { } r && pinOutputId < r.Length) r[pinOutputId] = beforeR;
-                });
+            if (PwmSupported && pinOutputId < NumOutputSlots) FetchOutputPinR(pinOutputId);
         }
         return status;
     }
@@ -1272,13 +1257,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Set the GPIO pin for SPDIF input <paramref name="index"/>.</summary>
     public byte SetSpdifRxPin(byte pin, int index = 0)
     {
-        byte before = SpdifRxPinAt(index);
+        NoteWiringEdit();
         var status = _device.SetSpdifRxPin(pin, index);
         if (status == PinConfigResult.Success)
         {
             if (index <= 0) _spdifRxPin = pin;
             else if (index - 1 < _spdifRxPinsExt.Length) _spdifRxPinsExt[index - 1] = pin;
-            if (before != pin) RecordIoUndo(() => SetSpdifRxPin(before, index), c => { if (c.SpdifPins is { } a && index >= 0 && index < a.Length) a[index] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(SpdifRxPin)));
         }
         return status;
@@ -1287,12 +1271,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Switch the S/PDIF input block on or off. A PinConfigResult status.</summary>
     public byte SetSpdifRxEnable(bool enable)
     {
-        bool before = _spdifRxEnabled;
+        NoteWiringEdit();
         var status = _device.SetSpdifRxEnable(enable);
         if (status == PinConfigResult.Success)
         {
             _spdifRxEnabled = enable;
-            if (before != enable) RecordIoUndo(() => SetSpdifRxEnable(before), c => c.SpdifEnabled = before);
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(SpdifRxEnabled));
@@ -1307,13 +1290,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// every new input's pin as one unit, so it is all or nothing).</summary>
     public byte SetSpdifInputCount(int target)
     {
-        int before = SpdifEnabledCount;
+        NoteWiringEdit();
         target = Math.Clamp(target, 1, Math.Max(1, _spdifInputCount));
         var status = _device.SetSpdifRxCount(target);
         if (status == PinConfigResult.Success)
         {
             _spdifRxCount = target;
-            if (before != target) RecordIoUndo(() => SetSpdifInputCount(before), c => { if (c.SpdifCount != null) c.SpdifCount = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(SpdifInputCount));
@@ -1327,12 +1309,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Switch the I2S input block on or off. A PinConfigResult status.</summary>
     public byte SetI2sInputEnable(bool enable)
     {
-        bool before = _i2sInputEnabled;
+        NoteWiringEdit();
         var status = _device.SetI2sInputEnable(enable);
         if (status == PinConfigResult.Success)
         {
             _i2sInputEnabled = enable;
-            if (before != enable) RecordIoUndo(() => SetI2sInputEnable(before), c => c.I2sEnabled = before);
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sInputEnabled));
@@ -1378,12 +1359,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <see cref="PinConfigResult"/> status byte.</summary>
     public byte SetAdatEnable(bool enable)
     {
-        bool before = _adatEnabled;
+        NoteWiringEdit();
         var status = _device.SetAdatEnable(enable);
         if (status == PinConfigResult.Success)
         {
             _adatEnabled = enable;
-            if (before != enable) RecordIoUndo(() => SetAdatEnable(before), c => c.AdatEnabled = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatEnabled)));
         }
         return status;
@@ -1393,13 +1373,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <see cref="PinConfigResult"/> status byte.</summary>
     public byte SetAdatPin(byte pin)
     {
-        byte before = _adatPin;
+        NoteWiringEdit();
         var status = _device.SetAdatPin(pin);
         if (status == PinConfigResult.Success)
         {
             // Firmware 1.1.7: only 0xFF means the default; GPIO 0 is a pin.
             _adatPin = pin == 0xFF ? AdatDefaultPin : pin;
-            if (before != _adatPin) RecordIoUndo(() => SetAdatPin(before), c => c.AdatPin = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatPin)));
         }
         return status;
@@ -1446,13 +1425,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Set the I2S input data pin for stereo pair <paramref name="pair"/>.</summary>
     public byte SetI2sRxPin(byte pin, int pair = 0)
     {
-        byte before = I2sRxPinAt(pair);
+        NoteWiringEdit();
         var status = _device.SetI2sRxPin(pin, pair);
         if (status == PinConfigResult.Success)
         {
             if (pair <= 0) _i2sRxPin = pin;
             else if (pair - 1 < _i2sRxPinsExt.Length) _i2sRxPinsExt[pair - 1] = pin;
-            if (before != pin) RecordIoUndo(() => SetI2sRxPin(before, pair), c => { if (c.I2sRxPins is { } a && pair >= 0 && pair < a.Length) a[pair] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2sRxPin)));
         }
         return status;
@@ -1462,12 +1440,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <see cref="PinConfigResult"/> status byte.</summary>
     public byte SetI2sInputChannels(int count)
     {
-        int before = _i2sInputChannels;
+        NoteWiringEdit();
         var status = _device.SetI2sInputChannels(count);
         if (status == PinConfigResult.Success)
         {
             _i2sInputChannels = (byte)count;
-            if (before != count) RecordIoUndo(() => SetI2sInputChannels(before), c => { if (c.I2sChannels != null) c.I2sChannels = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sInputChannels));
@@ -1492,12 +1469,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public bool SetI2sInputRate(uint hz)
     {
         if (!IsDeviceConnected) return false;
-        uint before = _i2sInputRateHz;
+        NoteWiringEdit();
         var ok = _device.SetInputRate(hz);
         if (ok)
         {
             _i2sInputRateHz = hz;
-            if (before != hz) RecordIoUndo(() => SetI2sInputRate(before), c => { if (c.I2sRate != null) c.I2sRate = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sInputRateHz));
@@ -1508,12 +1484,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public byte SetOutputSlotType(int slot, OutputSlotType type)
     {
-        var before = GetOutputSlotType(slot);
+        NoteWiringEdit();
         var status = _device.SetOutputType(slot, type);
         if (status == PinConfigResult.Success)
         {
             _outputSlotTypes[slot] = type;
-            if (before != type) RecordIoUndo(() => SetOutputSlotType(slot, before), c => { if (c.SlotTypes is { } a && slot < a.Length) a[slot] = (byte)before; });
             // AnySlotIsI2S is a computed property that depends on the
             // slot-type array; settings UI subscribers (Hardware pages)
             // watch it to decide whether BCK/MCK combos are editable.
@@ -1528,12 +1503,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public byte SetI2SBckPin(byte pin)
     {
-        byte before = _i2sBckPin;
+        NoteWiringEdit();
         var status = _device.SetI2SBckPin(pin);
         if (status == PinConfigResult.Success)
         {
             _i2sBckPin = pin;
-            if (before != pin) RecordIoUndo(() => SetI2SBckPin(before), c => { if (c.BckPins is { } a) a[0] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2SBckPin)));
         }
         return status;
@@ -1541,12 +1515,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public byte SetMckEnable(bool enabled)
     {
-        bool before = _mckEnabled;
+        NoteWiringEdit();
         var status = _device.SetMckEnable(enabled);
         if (status == PinConfigResult.Success)
         {
             _mckEnabled = enabled;
-            if (before != enabled) RecordIoUndo(() => SetMckEnable(before), c => c.MckEnabled = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckEnabled)));
         }
         return status;
@@ -1554,12 +1527,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public byte SetMckPin(byte pin)
     {
-        byte before = _mckPin;
+        NoteWiringEdit();
         var status = _device.SetMckPin(pin);
         if (status == PinConfigResult.Success)
         {
             _mckPin = pin;
-            if (before != pin) RecordIoUndo(() => SetMckPin(before), c => c.MckPin = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckPin)));
         }
         return status;
@@ -1567,12 +1539,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public byte SetMckMultiplier(int multiplier)
     {
-        int before = _mckMultiplier;
+        NoteWiringEdit();
         var status = _device.SetMckMultiplier(multiplier);
         if (status == PinConfigResult.Success)
         {
             _mckMultiplier = multiplier;
-            if (before != multiplier) RecordIoUndo(() => SetMckMultiplier(before), c => c.MckMultiplier = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckMultiplier)));
         }
         return status;
@@ -2686,6 +2657,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    partial void OnLgSoundSyncEnabledChanging(bool value)
+    {
+        if (_applyingDeviceState == 0) NoteDeviceEdit();
+    }
+
     partial void OnLgSoundSyncEnabledChanged(bool value)
     {
         if (_applyingDeviceState == 0) SendLoose(() => _device.SetLgSoundSyncEnabled(value));
@@ -2858,6 +2834,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         // The device refuses a hold of 0 ms on an enabled mute.
         if (config.Enabled && config.HoldMs == 0) config = config.With(holdMs: 5);
+        NoteDeviceEdit();
         var before = DacHwMute;
         DacHwMute = config;
         ulong generation = _device.Generation;
@@ -3042,6 +3019,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public async Task<bool> SetPresetStartup(byte mode, byte defaultSlot)
     {
         if (!IsDeviceConnected) return false;
+        NoteDeviceEdit();
         var before = (_presetStartupMode, _presetDefaultSlot);
         (_presetStartupMode, _presetDefaultSlot) = (mode, defaultSlot);
         PresetsChanged?.Invoke(this, EventArgs.Empty);
@@ -3080,40 +3058,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(I2sInputChannels));
         OnPropertyChanged(nameof(I2sInputRateHz));
         OnPropertyChanged(nameof(SampleRateHz));
-    }
-
-    // Ordered undo log of individual wiring edits. An undo replays it in REVERSE (newest edit undone first) so a GPIO shuffle
-    // between IO functions unwinds through the same valid intermediate states the
-    // forward edits passed through — avoiding transient pin conflicts a fixed-order
-    // baseline restore could hit. Each entry re-applies its field's pre-edit value.
-    private readonly List<Action> _ioUndoLog = new();
-    private readonly object _ioUndoLock = new();
-    private bool _suppressUndoRecording;
-
-    /// <summary>Record an IO edit. <paramref name="unpatch"/> writes the
-    /// edit's previous value into a config: the first edit after a baseline
-    /// takes the baseline as "now, with this edit undone", since every other
-    /// field is still at its baseline then. Settings Revert moves the board
-    /// back to it through <see cref="PinIOApply"/>.</summary>
-    private void RecordIoUndo(Action revert, Action<PinIOConfig> unpatch)
-    {
-        if (_suppressUndoRecording) return;
-        PinIOConfig? baseline = null;
-        lock (_ioUndoLock) if (_ioUndoLog.Count == 0) baseline = CurrentPinIOConfig();
-        if (baseline != null) unpatch(baseline);
-        lock (_ioUndoLock)
-        {
-            if (_ioUndoLog.Count == 0) _pinIOBaseline = baseline;
-            _ioUndoLog.Add(revert);
-        }
-    }
-
-    /// <summary>The IO configuration before the first unsaved IO edit.</summary>
-    private PinIOConfig? _pinIOBaseline;
-
-    private void ClearIoUndoLog()
-    {
-        lock (_ioUndoLock) { _ioUndoLog.Clear(); _pinIOBaseline = null; }
     }
 
     /// <summary>

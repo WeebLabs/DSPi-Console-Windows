@@ -126,15 +126,24 @@ public sealed class DeviceSaveBar : SavingView
     private readonly FontIcon _icon = SaveUi.Icon();
     private readonly TextBlock _title = SaveUi.Caption();
     private readonly TextBlock _detail = SaveUi.Caption();
-    private readonly Button _saveNow;
+    private readonly Button _undo, _saveNow;
     private readonly StackPanel _wiring, _temporary;
     private readonly TextBlock _wiringTitle = SaveUi.Caption(secondary: false);
     private readonly Button _savePreset;
-    private bool _onDevicePage, _onWiringPage;
+    private bool _onDevicePage, _onWiringPage, _pageUndoes;
 
     public DeviceSaveBar(MainViewModel vm) : base(vm)
     {
         Typography.SetNumeralAlignment(_title, FontNumeralAlignment.Tabular);
+        _undo = SaveUi.SmallButton("Undo", async () =>
+        {
+            try
+            {
+                if (await vm.UndoSettingsAsync() is { Count: > 0 } problems)
+                    await PresetDialogs.ProblemAsync(vm, XamlRoot, "Not Everything Was Put Back", string.Join("\n", problems));
+            }
+            catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("DeviceSaveBar.Undo", ex); }
+        });
         _saveNow = SaveUi.SmallButton("", vm.SaveDeviceSettingsNow, SaveUi.SaveNowHelp);
         _savePreset = SaveUi.SmallButton("Save Preset", async () =>
         {
@@ -148,8 +157,8 @@ public sealed class DeviceSaveBar : SavingView
             _savePreset));
         _temporary = Section(new TemporaryChangesRow(vm));
 
-        var status = SaveUi.Row(_icon, new StackPanel { Children = { _title, _detail } }, _saveNow);
-        // The button comes and goes; the bar keeps its height.
+        var status = SaveUi.Row(_icon, new StackPanel { Children = { _title, _detail } }, _undo, _saveNow);
+        // The buttons come and go; the bar keeps its height.
         status.MinHeight = 28;
         status.Margin = new Thickness(24, 6, 24, 6);
         Content = new StackPanel { Children = { SaveUi.Divider(), _wiring, _temporary, status } };
@@ -163,11 +172,14 @@ public sealed class DeviceSaveBar : SavingView
     }
 
     /// <summary>What the page in view edits.</summary>
-    public void SetPage(bool onDevice, bool holdsWiring)
+    public void SetPage(Settings.ISettingsPage page)
     {
-        (_onDevicePage, _onWiringPage) = (onDevice, holdsWiring);
+        (_onDevicePage, _onWiringPage, _pageUndoes) = (page.IsDevicePage, page.HoldsWiring, page.CanUndo);
         Refresh();
     }
+
+    protected override bool Follows(string? property) => base.Follows(property) || property is nameof(MainViewModel.SettingsUndo)
+        or nameof(MainViewModel.IsUndoingSettings) or nameof(MainViewModel.DeviceFlowRunning);
 
     protected override void Refresh()
     {
@@ -190,6 +202,16 @@ public sealed class DeviceSaveBar : SavingView
         ToolTipService.SetToolTip(_title, failed || (wiring && saved) ? null : status.Detail);
         _saveNow.Content = failed ? "Try Again" : "Save Now";
         _saveNow.Visibility = SaveUi.Show(status.CanSaveNow);
+
+        _undo.Visibility = SaveUi.Show(_pageUndoes && (Vm.SettingsUndo != null || Vm.IsUndoingSettings));
+        _undo.IsEnabled = Vm.CanUndoSettings;
+        ToolTipService.SetToolTip(_undo, Vm.SettingsUndo switch
+        {
+            SettingsUndoKind.Wiring => "Put back the last change to the inputs, outputs and pins",
+            SettingsUndoKind.Controls => "Put back the last change to the controls",
+            SettingsUndoKind.Device => "Put back the last change to the device settings",
+            _ => null,
+        });
     }
 }
 

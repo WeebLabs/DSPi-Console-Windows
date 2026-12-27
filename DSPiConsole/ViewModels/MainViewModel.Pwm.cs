@@ -63,16 +63,12 @@ public partial class MainViewModel
     public byte SetOutputPinR(int slot, byte pin)
     {
         if (slot < 0 || slot >= _outputPinsR.Length) return PinConfigResult.InvalidOutput;
-        byte before = _outputPinsR[slot];
+        NoteWiringEdit();
         var status = _device.SetOutputPinR(slot, pin);
         if (status == PinConfigResult.Success)
         {
             if (pin == 0xFF) FetchOutputPinR(slot);
             else _outputPinsR[slot] = pin;
-            byte now = _outputPinsR[slot];
-            if (before != now)
-                RecordIoUndo(() => SetOutputPinR(slot, before),
-                    c => { if (c.OutputPinsR is { } a && slot < a.Length) a[slot] = before; });
         }
         return status;
     }
@@ -81,12 +77,9 @@ public partial class MainViewModel
     public byte SetPwmLevel(int slot, byte level)
     {
         if (slot < 0 || slot >= _pwmLevels.Length || level > PwmLevelHigh) return PinConfigResult.InvalidPin;
-        byte before = _pwmLevels[slot];
+        NoteWiringEdit();
         if (!_device.SetPwmLevel(slot, level)) return PIN_IO_NO_ANSWER;
         _pwmLevels[slot] = level;
-        if (before != level)
-            RecordIoUndo(() => SetPwmLevel(slot, before),
-                c => { if (c.PwmLevels is { } a && slot < a.Length) a[slot] = before; });
         return PinConfigResult.Success;
     }
 

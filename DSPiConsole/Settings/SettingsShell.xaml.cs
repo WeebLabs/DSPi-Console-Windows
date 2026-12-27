@@ -308,7 +308,7 @@ public sealed partial class SettingsShell : UserControl
             // the user just asked for.
             Reveal.Cancel(PageScroll);
             PageHost.Content = content;
-            _saveBar.SetPage(page.IsDevicePage, page.HoldsWiring);
+            _saveBar.SetPage(page);
             // Every page shares this one scroller, so a page opens wherever the
             // last one was left unless it is sent back to the top. The layout is
             // flushed first: the swap only invalidates it, and scroll requests

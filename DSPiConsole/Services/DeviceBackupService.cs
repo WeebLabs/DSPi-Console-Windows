@@ -305,6 +305,8 @@ public static partial class DeviceBackupService
         public bool WirelessWritten { get; set; }
         /// <summary>The live sound is not the active preset any more.</summary>
         public bool SoundReplaced { get; set; }
+        /// <summary>The latency went ahead of the wiring.</summary>
+        public bool LatencyDone { get; set; }
     }
 
     /// <summary>
@@ -379,6 +381,7 @@ public static partial class DeviceBackupService
                 ActiveSlot = dir.ActiveSlot,
                 StartupMode = dir.StartupMode,
                 DefaultSlot = dir.StartupSlot,
+                LatencyId = vm.OutputLatencySupported ? vm.OutputLatencyStatus.RequestedId : (byte)0,
             };
             NoteProvenance(doc, vm, report);
 
@@ -452,6 +455,7 @@ public static partial class DeviceBackupService
         {
             report.StaysMuted = true;
         }
+        if (report.WroteAnything) vm.ForgetSettingsHistory();
         if (!report.Completed && run.WirelessWritten)
             report.Note("Wireless settings that were already restored stay that way.");
         DeviceRefusal.Refused -= onRefused;
@@ -472,6 +476,11 @@ public static partial class DeviceBackupService
             case DeviceBackupStepKind.WirelessInputs:
                 run.WirelessWritten = true;
                 await RestoreWirelessAsync(doc.Wireless!, vm, report, DeviceBackupWirelessPart.Inputs, ct);
+                break;
+
+            case DeviceBackupStepKind.LongerLatency:
+                run.LatencyDone = true;
+                await RestoreLatencyAsync(step.Value, vm, report);
                 break;
 
             case DeviceBackupStepKind.Hardware:
@@ -718,17 +727,19 @@ public static partial class DeviceBackupService
         if (settings.StartupVolume is { } start)
             vm.SetStartupVolume(new StartupVolume(start.Fixed, start.Db));
 
-        if (settings.OutputLatencyId is int latency)
-        {
-            string label = vm.OutputLatencyLabel(latency);
-            if (!vm.OutputLatencySupported)
-                report.Skip("Output latency (not supported by this firmware)");
-            else if (latency is < 1 or > 255
-                     || (vm.OutputLatencyOptions.Count > 0 && vm.OutputLatencyOptions.All(o => o.Id != latency)))
-                report.Skip($"Output latency {label} (not offered by this firmware)");
-            else if (latency != vm.OutputLatencyStatus.RequestedId && !await vm.SetOutputLatencyAsync((byte)latency))
-                FailUnlessGone(vm, report, $"Output latency {label} (the device did not take it)");
-        }
+        if (settings.OutputLatencyId is int latency && !run.LatencyDone) await RestoreLatencyAsync(latency, vm, report);
+    }
+
+    private static async Task RestoreLatencyAsync(int latency, MainViewModel vm, DeviceBackupRestoreReport report)
+    {
+        string label = vm.OutputLatencyLabel(latency);
+        if (!vm.OutputLatencySupported)
+            report.Skip("Output latency (not supported by this firmware)");
+        else if (latency is < 1 or > 255
+                 || (vm.OutputLatencyOptions.Count > 0 && vm.OutputLatencyOptions.All(o => o.Id != latency)))
+            report.Skip($"Output latency {label} (not offered by this firmware)");
+        else if (latency != vm.OutputLatencyStatus.RequestedId && !await vm.SetOutputLatencyAsync((byte)latency))
+            FailUnlessGone(vm, report, $"Output latency {label} (the device did not take it)");
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
@@ -777,6 +788,7 @@ public static partial class DeviceBackupService
     private static string Describe(DeviceBackupStep step, MainViewModel vm, int presetIndex, int presetCount) => step.Kind switch
     {
         DeviceBackupStepKind.WirelessInputs => "Restoring wireless inputs",
+        DeviceBackupStepKind.LongerLatency => "Restoring the output latency",
         DeviceBackupStepKind.Hardware => "Restoring inputs, outputs and pins",
         DeviceBackupStepKind.RestorePreset => $"Writing preset {presetIndex} of {presetCount}: {step.Preset!.DisplayName}",
         DeviceBackupStepKind.RemovePreset => $"Removing preset {step.Slot + 1}: {vm.GetPresetName(step.Slot)}",

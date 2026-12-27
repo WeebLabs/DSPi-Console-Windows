@@ -62,6 +62,9 @@ public interface ISettingsPage
 
     /// <summary>It is about the wiring, which a preset can have of its own.</summary>
     bool HoldsWiring => false;
+
+    /// <summary>Its changes are among those the save bar's Undo takes back.</summary>
+    bool CanUndo => IsDevicePage;
 }
 
 /// <summary>

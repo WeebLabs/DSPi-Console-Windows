@@ -175,6 +175,7 @@ internal sealed class FakePinDevice : IPinIODevice
                 return 0;
             case PinIOOp.AdatPin(var p): return C.AdatEnabled == true ? Claim([p], "adat") : Store([p]);
             case PinIOOp.AdatEnable(var on): return on ? Claim([C.AdatPin!.Value], "adat") : (byte)0;
+            case PinIOOp.AdatInPin(AdatInputPinUnset): return C.AdatInEnabled == true ? PinConfigOutputActive : PinConfigSuccess;
             case PinIOOp.AdatInPin(var p): return C.AdatInEnabled == true ? Claim([p], "adatIn") : Store([p]);
             case PinIOOp.AdatInEnable(var on):
                 if (!on) return C.InputSource == InputSourceAdat ? PinConfigOutputActive : (byte)0;
@@ -326,6 +327,20 @@ public class PinIOApplyTests
         Assert.Equal([16, 26], dev.C.BckPins);
         Assert.Equal([1, 0, 0, 0], dev.C.SlotTypes);
         AssertBefore(First(dev, new PinIOOp.BckPin(0, 16)), First(dev, new PinIOOp.SlotType(0, 1)));
+    }
+
+    /// <summary>The device takes "no pin" only while the input is off.</summary>
+    [Fact]
+    public void AnAdatInputGoesBackToNoPin()
+    {
+        var cur = Base();
+        (cur.AdatInPin, cur.AdatInEnabled) = (20, true);
+        var dev = new FakePinDevice(cur);
+        var tgt = cur.Clone();
+        (tgt.AdatInPin, tgt.AdatInEnabled) = (AdatInputPinUnset, false);
+        Assert.Empty(Apply(dev, tgt).Problems);
+        Assert.Equal(AdatInputPinUnset, dev.C.AdatInPin);
+        AssertBefore(First(dev, new PinIOOp.AdatInEnable(false)), First(dev, new PinIOOp.AdatInPin(AdatInputPinUnset)));
     }
 
     /// <summary>Moving the clock pair the I2S outputs run on parks them on S/PDIF.</summary>

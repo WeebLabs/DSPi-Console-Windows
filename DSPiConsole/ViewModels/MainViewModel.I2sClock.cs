@@ -109,7 +109,7 @@ public partial class MainViewModel
     /// the live mode is read back to confirm.</summary>
     public void SetI2sClockMode(byte mode)
     {
-        byte before = _i2sClockMode;
+        NoteWiringEdit();
         byte want = (byte)(mode == I2sClock.ModeSlave ? I2sClock.ModeSlave : I2sClock.ModeMaster);
         if (!_device.SetI2SClockMode(want)) return;
 
@@ -124,7 +124,6 @@ public partial class MainViewModel
             live = _device.GetI2SClockMode();
         }
         _i2sClockMode = live ?? want;
-        if (before != _i2sClockMode) RecordIoUndo(() => SetI2sClockMode(before), c => { if (c.ClockMode != null) c.ClockMode = before; });
         _i2sSlaveStatus = _device.GetI2SSlaveStatus();
         _dispatcher.TryEnqueue(() =>
         {
@@ -138,13 +137,12 @@ public partial class MainViewModel
     /// <see cref="PinConfigResult"/> status byte.</summary>
     public byte SetI2sClockPinMode(byte mode)
     {
-        byte before = _i2sClockPinMode;
+        NoteWiringEdit();
         byte want = (byte)(mode == I2sClock.PinModeSplit ? I2sClock.PinModeSplit : I2sClock.PinModeUnified);
         var status = _device.SetI2SClockPinMode(want);
         if (status == PinConfigResult.Success)
         {
             _i2sClockPinMode = want;
-            if (before != want) RecordIoUndo(() => SetI2sClockPinMode(before), c => { if (c.ClockPinMode != null) c.ClockPinMode = before; });
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sClockPinMode));
@@ -158,12 +156,11 @@ public partial class MainViewModel
     /// <see cref="PinConfigResult"/> status byte.</summary>
     public byte SetI2sBckPinSlave(byte pin)
     {
-        byte before = _i2sBckPinSlave;
+        NoteWiringEdit();
         var status = _device.SetI2SBckPin(pin, I2sClock.BckRoleSlave);
         if (status == PinConfigResult.Success)
         {
             _i2sBckPinSlave = pin;
-            if (before != pin) RecordIoUndo(() => SetI2sBckPinSlave(before), c => { if (c.BckPins is { } a) a[1] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2sBckPinSlave)));
         }
         return status;

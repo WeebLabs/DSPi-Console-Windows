@@ -69,6 +69,7 @@ public partial class MainViewModel
     public async Task<bool> SetOutputLatencyAsync(byte optionId)
     {
         if (!OutputLatencySupported) return false;
+        NoteDeviceEdit();
         OutputLatencyStatus = OutputLatencyStatus with { RequestedId = optionId };
         ulong generation = _device.Generation;
         return await Task.Run(() =>
@@ -239,6 +240,7 @@ public partial class MainViewModel
     {
         if (!InputSourceNamesSupported || source is < 0 or > DeviceNameText.MaxSourceId)
             return false;
+        NoteDeviceEdit();
         var clean = DeviceNameText.Sanitize(name);
         var previous = _inputSourceNames[source];
         _inputSourceNames[source] = clean;
@@ -320,6 +322,7 @@ public partial class MainViewModel
     public async Task<bool> SetDeviceNameAsync(string name)
     {
         if (!DeviceNameSupported) return false;
+        NoteDeviceEdit();
         var serial = _device.SelectedDeviceInfo?.Serial;
         var clean = DeviceNameText.Sanitize(name);
         var previous = DeviceName;

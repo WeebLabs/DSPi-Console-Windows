@@ -488,6 +488,7 @@ public static class PresetFileService
 
         if (options.HardwareIo)
         {
+            using var undo = vm.NoteHardwareImport();
             await ApplyIoAsync(vm, doc, report, options);
             if (!options.OnlyPresetWiring)
             {
@@ -1066,7 +1067,8 @@ public static class PresetFileService
 
         if (current.AdatInPin != null)
         {
-            target.AdatInPin = io.AdatInputPin;
+            // A file without a pin leaves the board's alone.
+            target.AdatInPin = io.AdatInputPin == PinIO.AdatInputPinUnset ? null : io.AdatInputPin;
             target.AdatInClockMode = io.AdatInputClockMode;
             target.AdatInEnabled = io.AdatInputEnabled;
         }

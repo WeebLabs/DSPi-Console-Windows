@@ -25,6 +25,7 @@ public sealed class HardwareBluetoothPage : ISettingsPage
     public SettingsCategory Category => SettingsCategory.Connectivity;
     public string IconGlyph => ""; // Bluetooth
     public int Order => 20;
+    public bool CanUndo => false;
     public bool IsAvailable(MainViewModel vm) => vm.BluetoothInputSupported;
     public UIElement BuildContent(MainViewModel vm) => new BluetoothPanel(vm);
 }

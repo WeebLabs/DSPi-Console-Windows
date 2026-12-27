@@ -15,7 +15,7 @@ namespace DSPiConsole.ViewModels;
 /// Applying many pin settings at once (the Mac's PinIOApplyDevice). Firmware
 /// 1.1.7 lets a function hold its pins only while it is in use, so a sequence
 /// of plain SETs in the old order is refused part-way; the preset import,
-/// Settings Revert and Reset Pins go through <see cref="PinIOApply"/> instead,
+/// Undo in Settings and Reset Pins go through <see cref="PinIOApply"/> instead,
 /// which releases, stores, moves and starts in the order the board accepts.
 /// </summary>
 public partial class MainViewModel
@@ -76,6 +76,7 @@ public partial class MainViewModel
     /// </summary>
     public (IReadOnlyList<string> Problems, IReadOnlyList<string> Notes) ApplyPinIO(PinIOConfig target)
     {
+        using var step = BeginWiringEdit();
         var device = new VmPinIODevice(this);
         ulong connection = _device.Transport.Generation;
         var current = CurrentPinIOConfig();
@@ -94,7 +95,7 @@ public partial class MainViewModel
     }
 
     /// <summary>The view model's setters as the routine's device: each SET is
-    /// recorded and notified exactly as a Settings edit would be.</summary>
+    /// notified exactly as a Settings edit would be.</summary>
     private sealed class VmPinIODevice(MainViewModel vm) : IPinIODevice
     {
         private static readonly TimeSpan ApplyTimeout = TimeSpan.FromMilliseconds(1500);

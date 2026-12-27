@@ -57,6 +57,7 @@ public partial class MainViewModel
     public Task<bool> SetDecodeConfigAsync(DecodeConfig config)
     {
         if (!DecodeConfigSupported || config == _decodeConfig) return Task.FromResult(true);
+        NoteWiringEdit();
         _decodeConfig = config;
         OnPropertyChanged(nameof(DecodeConfig));
         return DecodeSend(config);

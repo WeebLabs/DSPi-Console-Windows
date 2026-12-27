@@ -76,21 +76,9 @@ public partial class MainViewModel
     /// <see cref="AwaitOutputBlock"/>.</summary>
     private byte SetOutputBlock(Func<OutputBlock, OutputBlock> change, Func<byte> send)
     {
-        var before = EventualOutputBlock;
+        NoteWiringEdit();
         var status = send();
         if (status != PinConfigResult.Success) return status;
-        var after = change(before);
-        if (after != before)
-            RecordIoUndo(() =>
-                {
-                    if (before.On != after.On) { SetOutputsEnabled(before.On); AwaitOutputBlock(on: before.On); }
-                    if (before.Count != after.Count) { SetOutputSlotCount(before.Count); AwaitOutputBlock(count: before.Count); }
-                },
-                c =>
-                {
-                    if (c.OutputsOn != null) c.OutputsOn = before.On;
-                    c.OutputCount = before.Count;
-                });
         OnUiThread(() => PublishOutputBlock(_outputBlock, change(EventualOutputBlock)));
         return status;
     }

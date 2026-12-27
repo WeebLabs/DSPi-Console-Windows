@@ -204,6 +204,8 @@ public sealed record DeviceBackupTarget
     public int ActiveSlot { get; init; }
     public byte StartupMode { get; init; }
     public byte DefaultSlot { get; init; }
+    /// <summary>The output latency option it is on; 0 when it has none.</summary>
+    public byte LatencyId { get; init; }
 
     public bool IsOccupied(int slot) => slot >= 0 && slot < 16 && (OccupiedMask & (1 << slot)) != 0;
 }
@@ -213,6 +215,9 @@ public enum DeviceBackupStepKind
     /// <summary>The radio settings inputs depend on (Bluetooth, AirPlay, VBAN),
     /// before any preset selects one (DeviceBackupService.Sections.cs).</summary>
     WirelessInputs,
+    /// <summary>A longer output latency (Value), before any wiring: the device
+    /// takes no PWM output while it is on one of the shortest.</summary>
+    LongerLatency,
     /// <summary>The device's own inputs, outputs and pins, with its limiters and
     /// decode settings (Hardware), before the presets that use them.</summary>
     Hardware,
@@ -259,7 +264,9 @@ public sealed record DeviceBackupStep(
 /// The radio settings come first, so that every input a preset selects is there,
 /// then the device's own wiring, which the presets run on. Then each preset,
 /// removals, the startup slot and the active preset. Loading that one may
-/// change the volume, so the device settings follow it.
+/// change the volume, so the device settings follow it. Only a longer output
+/// latency goes ahead of the wiring, which may need it; a shorter one waits,
+/// since the device's own wiring may not allow it.
 /// </summary>
 public static class DeviceBackupPlan
 {
@@ -276,6 +283,9 @@ public static class DeviceBackupPlan
         // whose input is Bluetooth must find it on, or it is saved on USB.
         if (options.Wireless && doc.Wireless != null)
             steps.Add(new DeviceBackupStep(DeviceBackupStepKind.WirelessInputs));
+        if (options.DeviceSettings && doc.DeviceSettings?.OutputLatencyId is <= 255 and var latency
+            && target.LatencyId > 0 && latency > target.LatencyId)
+            steps.Add(new DeviceBackupStep(DeviceBackupStepKind.LongerLatency, Value: latency));
         if (options.HardwareIo && doc.Hardware != null)
             steps.Add(new DeviceBackupStep(DeviceBackupStepKind.Hardware));
 

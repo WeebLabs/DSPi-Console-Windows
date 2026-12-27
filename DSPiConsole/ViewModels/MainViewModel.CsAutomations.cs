@@ -67,6 +67,7 @@ public partial class MainViewModel
         lock (_csWriteLock)
         {
             if (!CsConfigRead) return false;
+            using var edit = BeginControlsEdit();
             bool done = _device.SetCsAutoArmed(on, clearTrips: on);
             RefreshCsAutoStatus();
             return done;

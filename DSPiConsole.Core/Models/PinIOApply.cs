@@ -402,7 +402,7 @@ public sealed class PinIOApply
             case PinIOOp.I2sRxPin(_, var p): return [p];
             case PinIOOp.MckPin(var p): return [p];
             case PinIOOp.AdatPin(var p): return [p];
-            case PinIOOp.AdatInPin(var p): return [p];
+            case PinIOOp.AdatInPin(var p): return p == PinIO.AdatInputPinUnset ? [] : [p];
             case PinIOOp.OutputPinR(_, var p): return [p];
             case PinIOOp.BckPin(_, var p): return [p, Next(p)];
             case PinIOOp.SlotType(var s, PinIO.OutputTypePwm):
@@ -678,7 +678,7 @@ public sealed class PinIOApply
             }
         }
         if (_cur.AdatEnabled != true && Change(_tgt.AdatPin, _cur.AdatPin) is byte ap) Send(new PinIOOp.AdatPin(ap));
-        if (_cur.AdatInEnabled != true && Change(_tgt.AdatInPin, _cur.AdatInPin) is byte aip && aip != PinIO.AdatInputPinUnset)
+        if (_cur.AdatInEnabled != true && Change(_tgt.AdatInPin, _cur.AdatInPin) is byte aip)
             Send(new PinIOOp.AdatInPin(aip));
     }
 

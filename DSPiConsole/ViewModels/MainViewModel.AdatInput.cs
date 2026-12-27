@@ -102,12 +102,11 @@ public partial class MainViewModel
     /// <see cref="PinConfigResult"/> status byte.</summary>
     public byte SetAdatInputEnable(bool enable)
     {
-        bool before = _adatInputEnabled;
+        NoteWiringEdit();
         var status = _device.SetAdatInputEnable(enable);
         if (status == PinConfigResult.Success)
         {
             _adatInputEnabled = enable;
-            if (before != enable) RecordIoUndo(() => SetAdatInputEnable(before), c => c.AdatInEnabled = before);
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(AdatInputEnabled));
@@ -120,12 +119,11 @@ public partial class MainViewModel
     /// <summary>Set the ADAT-input RX GPIO (0x6A; 0xFF clears).</summary>
     public byte SetAdatInputPin(byte pin)
     {
-        byte before = _adatInputPin;
+        NoteWiringEdit();
         var status = _device.SetAdatInputPin(pin);
         if (status == PinConfigResult.Success)
         {
             _adatInputPin = pin;
-            if (before != pin) RecordIoUndo(() => SetAdatInputPin(before), c => c.AdatInPin = before);
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(AdatInputPin));
@@ -138,13 +136,12 @@ public partial class MainViewModel
     /// <summary>Set the ADAT-input clock mode (0x6C; 0=master, 1=slave).</summary>
     public byte SetAdatInputClockMode(byte mode)
     {
-        byte before = _adatInputClockMode;
+        NoteWiringEdit();
         byte want = (byte)(mode == 1 ? 1 : 0);
         var status = _device.SetAdatInputClockMode(want);
         if (status == PinConfigResult.Success)
         {
             _adatInputClockMode = want;
-            if (before != want) RecordIoUndo(() => SetAdatInputClockMode(before), c => c.AdatInClockMode = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatInputClockMode)));
         }
         return status;

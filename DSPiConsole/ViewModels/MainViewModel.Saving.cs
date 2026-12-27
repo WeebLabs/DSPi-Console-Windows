@@ -110,6 +110,7 @@ public partial class MainViewModel
         if (now?.Has(SaveFlags.SoundAutomatic) != true) _automaticGroups.Clear();
 
         SaveState = now;
+        FollowWiringOwner();
         PresetsDirty = unsaved;
         if (now?.Has(SaveFlags.Temporary) == true) ReadTemporarySettings();
         else TemporarySettings = default;
@@ -167,6 +168,7 @@ public partial class MainViewModel
 
     public void SetSavePolicy(SavePolicy policy)
     {
+        NoteDeviceEdit();
         DeviceSavePolicy = policy;
         DeviceWrite(() =>
         {
@@ -177,6 +179,7 @@ public partial class MainViewModel
 
     public void SetStartupVolume(StartupVolume volume)
     {
+        NoteDeviceEdit();
         DeviceStartupVolume = volume;
         DeviceWrite(() =>
         {

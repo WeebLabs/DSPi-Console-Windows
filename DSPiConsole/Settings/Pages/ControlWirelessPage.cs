@@ -27,6 +27,7 @@ public sealed class ControlWirelessPage : ISettingsPage
     public SettingsCategory Category => SettingsCategory.Connectivity;
     public string IconGlyph => ""; // Wifi
     public int Order => 10;
+    public bool CanUndo => false;
     public bool IsAvailable(MainViewModel vm) => vm.WirelessSupported;
     public UIElement BuildContent(MainViewModel vm) => new WirelessPanel(vm);
 }

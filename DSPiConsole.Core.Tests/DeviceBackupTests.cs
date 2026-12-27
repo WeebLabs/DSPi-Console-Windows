@@ -288,6 +288,21 @@ public class DeviceBackupTests
         Assert.False(Planned(new()));
     }
 
+    [Theory]
+    [InlineData(6, 1, true)]    // the wiring may need it
+    [InlineData(1, 6, false)]   // the device's own wiring may not allow it yet
+    [InlineData(5, 5, false)]
+    [InlineData(5, 0, false)]   // a device without the setting
+    public void OnlyALongerLatencyGoesAheadOfTheWiring(int wanted, byte now, bool first)
+    {
+        var doc = Backup(0);
+        doc.DeviceSettings = new DeviceBackupDeviceSettings { OutputLatencyId = wanted };
+        var target = new DeviceBackupTarget { LatencyId = now };
+        Assert.Equal(first, Kinds(DeviceBackupPlan.Build(doc, new(), target, new()))[0] == DeviceBackupStepKind.LongerLatency);
+        Assert.DoesNotContain(DeviceBackupStepKind.LongerLatency,
+            Kinds(DeviceBackupPlan.Build(doc, new() { DeviceSettings = false }, target, new())));
+    }
+
     [Fact]
     public void AStartupPresetAlreadySetIsNotWritten()
     {
