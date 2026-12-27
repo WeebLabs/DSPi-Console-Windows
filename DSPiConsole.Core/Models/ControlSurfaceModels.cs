@@ -49,7 +49,7 @@ public enum CsAuxExtras : byte
     Linear = 0x04,
 }
 
-/// <summary>DSP parameter a control drives or reflects (firmware CsNoun, 0..93).
+/// <summary>DSP parameter a control drives or reflects (firmware CsNoun).
 /// The picker reads which nouns are available (and their ranges/units/targets)
 /// live from caps — this enum is for the few places that special-case a noun.</summary>
 public enum CsNoun : byte
@@ -117,9 +117,25 @@ public enum CsNoun : byte
     BtProgress = 91,    // continuous percent 0..100, read-only
     BtNowPlaying = 92,  // text, two lines; its bar plots BtProgress
     BtTrack = 93,       // text, two lines
+    // caps v25/v26: the wireless state, radio builds only.
     WifiStatus = 94,    // text
+    WifiIp = 95,        // text
+    WifiRssi = 96,      // dBm, read-only; -100 reads as no signal
+    WifiConnected = 97, // bool, read-only
+    WifiEnable = 98,
     // caps v27: switch a wireless input. A record naming one is set over USB only.
-    BtEnable = 99, AirplayEnable = 100
+    BtEnable = 99, AirplayEnable = 100,
+    BtStream = 101,     // text
+    BtBitrate = 102, BtSignal = 103, BtBuffer = 104,
+    AirplayStream = 105, // text
+    AirplayBitrate = 106,
+    SpdifFormat = 107,  // enum, read-only: what the S/PDIF input carries
+    BtConnected = 108,  // bool, read-only
+    PresetPrevious = 109, // trigger only
+    // caps v28: the Automatic Runs switch.
+    AutomationArm = 110,
+    // caps v29/v30: the tone controls.
+    Tone = 111, ToneBass = 112, ToneTreble = 113, ToneTilt = 114, ToneMode = 115
 }
 
 /// <summary>Verb a control performs (firmware CsAction). Value = bit position;
@@ -256,8 +272,8 @@ public static class CsStatus
         Busy => "Device busy — try again",
         IrInUse => "An IR receiver is already configured",
         NoIr => "No IR receiver is active",
-        InvalidMacro => "Invalid macro",
-        InvalidStep => "Invalid macro step",
+        InvalidMacro => "The automation or its number of actions isn't valid",
+        InvalidStep => "An action of the automation isn't valid",
         DisplayInUse => "A display is already configured",
         PinNotI2c => "Those pins aren't an I2C pair — SDA must be an even GPIO",
         I2cInUse => "That I2C bus belongs to the external control interface",
@@ -266,9 +282,24 @@ public static class CsStatus
         InvalidTrigger => "A trigger or condition isn't valid on this device",
         ConditionFalse => "Not run: its conditions are not met right now",
         WiredOnly => "This can only be set up over USB. Connect the DSPi by USB and try again",
-        TransferFailed => "Failed to apply the change",
-        _ => $"Error 0x{code:X2}"
+        _ => "Failed to apply the change"
     };
+
+    /// <summary>The same for an automation, where a USB-only function is one of
+    /// several actions.</summary>
+    public static string AutomationMessage(byte code) => code == WiredOnly
+        ? "One of its actions can only be used over USB. Connect the DSPi by USB and try again"
+        : Message(code);
+
+    /// <summary>Why a stored control is not running, from its slot's health.</summary>
+    public static string InactiveReason(byte code) => code == InvalidTarget
+        ? "Not running: a selected channel is not available on this device. Choose other channels, then apply."
+        : $"Not running: {Lower(Message(code))}.";
+
+    /// <summary>A message as part of a longer sentence. An abbreviation keeps its
+    /// capitals.</summary>
+    public static string Lower(string text) =>
+        text.Length > 1 && char.IsUpper(text[0]) && !char.IsUpper(text[1]) ? char.ToLowerInvariant(text[0]) + text[1..] : text;
 }
 
 /// <summary>Shared constants for the control-surface feature.</summary>
@@ -317,6 +348,10 @@ public static class CsLimits
     public const double IndicatorDelayUnitSeconds = 0.1;
     /// <summary>A trigger's <c>hold_off</c> and <c>release</c>.</summary>
     public const double TriggerDelayUnitSeconds = 0.01;
+    /// <summary>The release delay the firmware uses while the field is 0.</summary>
+    public const double TriggerReleaseDefaultSeconds = 2;
+    /// <summary>The hold-off a new trigger starts with: half a second.</summary>
+    public const ushort TriggerHoldOffDefault = 50;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -372,6 +407,34 @@ public static class CsWire
         _ => 1                                // 1 dB / 1 % / 1 kbps
     };
 
+    /// <summary>A value with its unit, in the decimals its unit is read in.</summary>
+    public static string FormatValue(double v, CsUnit u)
+    {
+        string n = v.ToString("F" + (u == CsUnit.None ? 0 : Decimals(u)), System.Globalization.CultureInfo.InvariantCulture);
+        return u switch
+        {
+            CsUnit.None => n,
+            CsUnit.Q => $"Q {n}",
+            _ => $"{n} {UnitSymbol(u)}",
+        };
+    }
+
+    public static int Decimals(CsUnit u) => u switch
+    {
+        CsUnit.Hz or CsUnit.Percent or CsUnit.MsLog or CsUnit.Kbps => 0,
+        CsUnit.Q or CsUnit.Ms => 2,
+        _ => 1,
+    };
+
+    /// <summary>What one wheel notch moves a value field by.</summary>
+    public static double FieldStep(CsUnit u) => u switch
+    {
+        CsUnit.Hz or CsUnit.MsLog or CsUnit.Kbps => 10,
+        CsUnit.Percent => 1,
+        CsUnit.Q or CsUnit.Ms => 0.1,
+        _ => 0.5,
+    };
+
     /// <summary>Write a NUL-terminated name field of <paramref name="size"/> bytes,
     /// cut at a character so the terminator always fits.</summary>
     public static void WriteName(string name, byte[] dest, int offset, int size = CsLimits.NameLen)
@@ -399,38 +462,38 @@ public static class CsWire
     };
 }
 
-/// <summary>Client-side display metadata for the 94 nouns (the wire format
+/// <summary>Client-side display metadata, in the macOS Console's names, for the nouns (the wire format
 /// carries no strings). Kept minimal — the picker still reads availability,
 /// ranges, units and targets from caps.</summary>
 public static class CsNounInfo
 {
     private static readonly string[] Names =
     {
-        "User Volume", "Master Volume", "User Mute", "Loudness", "Crossfeed",
-        "Volume Leveller", "Preset", "Input Source", "Clip", "EQ Bypass",
+        "Volume", "Master Volume", "Mute", "Loudness", "Crossfeed",
+        "Volume Leveller", "Preset", "Input Source", "Clipping", "EQ Bypass",
         "LG Sound Sync", "Crossfeed Preset", "Crossfeed ITD", "Leveller Amount",
-        "Leveller Speed", "Leveller Lookahead", "Preamp", "Output Gain",
+        "Leveller Speed", "Leveller Lookahead", "Input Preamp", "Output Gain",
         "Output Mute", "Output Enable", "Filter Frequency", "Filter Gain",
         "Filter Q", "Filter Type", "Filter Bypass", "Signal Generator",
-        "DAC Mute Test", "Clip (Channel)", "Level", "S/PDIF Lock", "Sample Rate",
-        "USB Streaming", "ADAT Active", "LG Present", "LG Muted",
+        "DAC Mute Test", "Channel Clipping", "Channel Level", "S/PDIF Lock", "Sample Rate",
+        "USB Streaming", "ADAT Active", "LG Source Present", "LG Muted",
         // caps v4
-        "Stereo Upmixer", "Upmix Centre Mode", "Upmix Surround Mode",
-        "Upmix Strength", "Upmix Centre Width", "Upmix Centre Presence",
-        "Psychoacoustic Bass", "Bass Cutoff Frequency", "Bass Harmonics",
-        "Bass Drive", "Bass Character", "Original Bass Level",
-        "Output Delay", "Reload Preset",
+        "Upmixer", "Upmixer Centre Mode", "Upmixer Surround Mode",
+        "Upmixer Strength", "Upmixer Width", "Upmixer Presence",
+        "Psychoacoustic Bass", "Psych Bass Cutoff Frequency", "Psych Bass Harmonics",
+        "Psych Bass Drive", "Psych Bass Character", "Psych Bass Original Level",
+        "Output Delay", "Preset Reload",
         // caps v7
         "Loudness Reference SPL", "Loudness Intensity",
         // caps v8 / v9
-        "Input Level (Loudest)", "Macro",
+        "Input Signal Level", "Running Automation",
         // caps v10. The three display nouns name what the control does rather
         // than leaning on a "Display" prefix — a page picker that reads "Show
         // Page" and an arming button that reads "Allow Editing" each say it
         // once. "Browse/Adjust" is both halves of PAGE_VALUE: gated behind
         // arming it moves through pages, armed it moves the shown value.
         "CPU Load", "Show Page", "Allow Editing", "Browse/Adjust",
-        // caps v14-v16 (the macOS Console's names)
+        // caps v14-v16
         "Subharmonic Synthesizer", "Subharm 24-36 Hz Level", "Subharm 36-56 Hz Level",
         "Subharm LF Boost", "Subharm 56-80 Hz Level", "Subharm Selectivity",
         "Subharm Selectivity Depth", "Subharm Selectivity Hold", "Subharm Sub Ceiling",
@@ -442,13 +505,23 @@ public static class CsNounInfo
         // caps v20
         "Output Limiter", "Limiter Threshold", "Limiter Release", "Limiter Link Group",
         "Limiter Gain Reduction",
-        // caps v21 / v22 (the macOS Console's names)
+        // caps v21 / v22
         "Save Preset", "Target Latency",
-        // caps v23 / v24 (the macOS Console's names)
+        // caps v23 / v24
         "Bluetooth Play", "Bluetooth Pause", "Bluetooth Stop", "Bluetooth Next Track",
         "Bluetooth Previous Track", "Bluetooth Play/Pause",
         "Bluetooth Title", "Bluetooth Artist", "Bluetooth Album", "Bluetooth Playing State",
-        "Bluetooth Track Progress", "Bluetooth Now Playing", "Bluetooth Track"
+        "Bluetooth Track Progress", "Bluetooth Now Playing", "Bluetooth Track",
+        // caps v25 - v27. The enables carry the family's name, like Loudness.
+        "Wi-Fi Status", "Wi-Fi IP Address", "Wi-Fi Signal", "Wi-Fi Connected", "Wi-Fi",
+        "Bluetooth", "AirPlay", "Bluetooth Stream", "Bluetooth Bitrate", "Bluetooth Signal",
+        "Bluetooth Buffer", "AirPlay Stream", "AirPlay Bitrate", "S/PDIF Format",
+        "Bluetooth Connected", "Previous Preset",
+        // caps v28. Beside "Run Automation" in one menu, "Automations" would read
+        // as the same thing.
+        "Automatic Runs",
+        // caps v29 / v30
+        "Tone", "Tone Bass", "Tone Treble", "Tone Tilt", "Tone Mode",
     };
 
     private static readonly string[] SubharmSelectNames = { "All", "Percussive", "Sustained" };
@@ -461,7 +534,7 @@ public static class CsNounInfo
           "Preset 6", "Preset 7", "Preset 8", "Preset 9", "Preset 10" };
 
     private static readonly string[] InputSourceNames =
-        { "USB", "S/PDIF", "I2S", "ADAT", "S/PDIF 2", "S/PDIF 3", "S/PDIF 4", "Bluetooth" };
+        { "USB", "S/PDIF", "I2S", "ADAT", "S/PDIF 2", "S/PDIF 3", "S/PDIF 4", "Bluetooth", "AirPlay", "VBAN" };
 
     private static readonly string[] CrossfeedPresetNames =
         { "Default", "Chu Moy", "Jan Meier", "Custom" };
@@ -476,6 +549,8 @@ public static class CsNounInfo
           "Notch", "All Pass", "All Pass (1st)", "Low Shelf (1st)",
           "High Shelf (1st)", "Linkwitz Transform", "High Cut 6dB", "Low Cut 6dB" };
 
+    private static readonly string[] SpdifFormatNames = { "PCM", "AC-3", "DTS", "Other Bitstream" };
+    private static readonly string[] ToneModeNames = { "Standard", "Quad 33", "Quad 34" };
     private static readonly string[] SampleRateNames = { "44.1 kHz", "48 kHz", "96 kHz" };
 
     // Both wire 0/1/2; the app shows the upmixer's product mode names. The centre
@@ -495,6 +570,8 @@ public static class CsNounInfo
             CsNoun.LevellerSpeed => LevellerSpeedNames,
             CsNoun.FilterType => FilterTypeNames,
             CsNoun.SampleRate => SampleRateNames,
+            CsNoun.SpdifFormat => SpdifFormatNames,
+            CsNoun.ToneMode => ToneModeNames,
             CsNoun.UpmixCenterMode => UpmixCenterModeNames,
             CsNoun.UpmixSurroundMode => UpmixSurroundModeNames,
             CsNoun.SubharmSelect => SubharmSelectNames,
@@ -505,10 +582,29 @@ public static class CsNounInfo
             CsNoun.OutputLatency => OutputLatency.FallbackLabels,
             _ => null
         };
-        return table != null && value >= 0 && value < table.Length
-            ? table[value]
-            : value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (table != null && value >= 0 && value < table.Length) return table[value];
+        string index = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return (CsNoun)noun switch
+        {
+            CsNoun.SpdifFormat => $"Format {index}",
+            CsNoun.ToneMode => $"Mode {index}",
+            _ => index,
+        };
     }
+
+    /// <summary>The words for the two states of an on/off noun.</summary>
+    public static string BoolLabel(int noun, bool on) => (CsNoun)noun switch
+    {
+        CsNoun.Clip or CsNoun.ClipCh => on ? "Clipping" : "Not clipping",
+        CsNoun.UserMute or CsNoun.OutputMute or CsNoun.LgMuted => on ? "Muted" : "Unmuted",
+        CsNoun.SpdifLock => on ? "Locked" : "Unlocked",
+        CsNoun.UsbStreaming or CsNoun.AdatActive or CsNoun.Siggen => on ? "Active" : "Idle",
+        CsNoun.LgPresent => on ? "Present" : "Absent",
+        CsNoun.BtPlaying => on ? "Playing" : "Not playing",
+        CsNoun.WifiConnected => on ? "Connected" : "Offline",
+        CsNoun.BtConnected => on ? "Connected" : "Not connected",
+        _ => on ? "On" : "Off",
+    };
 
     /// <summary>A filter band a noun addresses: PEQ bands 0-9, crossover bands 20-23.</summary>
     public static string BandName(int band) =>
@@ -521,7 +617,7 @@ public static class CsNounInfo
 
     /// <summary>The name a control's editor shows for a noun, which for a few
     /// depends on whether the control acts or indicates: a button clears
-    /// clipping where an LED shows it. After the macOS Console.</summary>
+    /// clipping where an LED shows it.</summary>
     public static string Name(int noun, CsType type)
     {
         bool indicator = type is CsType.Led or CsType.LedPwm;
@@ -529,49 +625,63 @@ public static class CsNounInfo
         {
             CsNoun.Clip when !indicator => "Clear Clipping",
             CsNoun.DacMuteTest when !indicator => "Test DAC Mute",
-            CsNoun.Macro when indicator => "Running Macro",
+            CsNoun.PresetReload when !indicator => "Reload Preset",
+            CsNoun.Macro when !indicator => "Run Automation",
             _ => Name(noun),
         };
     }
 
     /// <summary>One family of the function menu: its title, the noun that
-    /// switches the feature on and off (labelled Enable/Disable inside it), and
-    /// its nouns in the order the menu lists them.</summary>
-    public sealed record Category(string Title, CsNoun? Enable, CsNoun[] Nouns);
+    /// switches the feature on and off (labelled Enable/Disable inside it), its
+    /// nouns in the order the menu lists them, and the word dropped from a name
+    /// inside it, which the title already says.</summary>
+    public sealed record Category(string Title, CsNoun? Enable, CsNoun[] Nouns, string? Strip = null);
 
-    /// <summary>The function menu's families, in the macOS Console's order (with
-    /// the output limiter, which it files under Other, given its own). A noun
+    /// <summary>The function menu's families, in the macOS Console's order. A noun
     /// in none of them is listed under Other.</summary>
     public static readonly Category[] Categories =
     {
         new("Volume & Mute", null, new[] { CsNoun.UserVolume, CsNoun.MasterVolume, CsNoun.UserMute }),
-        new("Loudness", CsNoun.Loudness, new[] { CsNoun.Loudness, CsNoun.LoudnessSpl, CsNoun.LoudnessIntensity }),
-        new("Crossfeed", CsNoun.Crossfeed, new[] { CsNoun.Crossfeed, CsNoun.CrossfeedPreset, CsNoun.CrossfeedItd }),
-        new("Volume Leveller", CsNoun.Leveller, new[] { CsNoun.Leveller, CsNoun.LevellerAmount, CsNoun.LevellerSpeed, CsNoun.LevellerLookahead }),
+        new("Loudness", CsNoun.Loudness, new[] { CsNoun.Loudness, CsNoun.LoudnessSpl, CsNoun.LoudnessIntensity }, "Loudness"),
+        new("Tone", CsNoun.Tone, new[] { CsNoun.Tone, CsNoun.ToneMode, CsNoun.ToneBass, CsNoun.ToneTreble, CsNoun.ToneTilt }, "Tone"),
+        new("Crossfeed", CsNoun.Crossfeed, new[] { CsNoun.Crossfeed, CsNoun.CrossfeedPreset, CsNoun.CrossfeedItd }, "Crossfeed"),
+        new("Volume Leveller", CsNoun.Leveller, new[] { CsNoun.Leveller, CsNoun.LevellerAmount, CsNoun.LevellerSpeed,
+            CsNoun.LevellerLookahead }, "Leveller"),
         new("Psychoacoustic Bass", CsNoun.Psybass, new[] { CsNoun.Psybass, CsNoun.PsybassCutoff, CsNoun.PsybassHarmonics,
-            CsNoun.PsybassDrive, CsNoun.PsybassCharacter, CsNoun.PsybassOriginal }),
+            CsNoun.PsybassDrive, CsNoun.PsybassCharacter, CsNoun.PsybassOriginal }, "Psych Bass"),
         new("Subharmonic Synth", CsNoun.Subharm, new[] { CsNoun.Subharm, CsNoun.SubharmLow, CsNoun.SubharmHigh, CsNoun.SubharmTop,
             CsNoun.SubharmBoost, CsNoun.SubharmSelect, CsNoun.SubharmDepth, CsNoun.SubharmHold, CsNoun.SubharmCeiling,
-            CsNoun.SubharmLink, CsNoun.SubharmSolo }),
-        new("Tube Modeller", CsNoun.Tube, new[] { CsNoun.Tube, CsNoun.TubeType, CsNoun.TubeDrive, CsNoun.TubeMix }),
-        new("Output Limiter", CsNoun.Limiter, new[] { CsNoun.Limiter, CsNoun.LimiterThreshold, CsNoun.LimiterRelease,
-            CsNoun.LimiterLink, CsNoun.LimiterGr }),
+            CsNoun.SubharmLink, CsNoun.SubharmSolo }, "Subharm"),
+        new("Tube Modeller", CsNoun.Tube, new[] { CsNoun.Tube, CsNoun.TubeType, CsNoun.TubeDrive, CsNoun.TubeMix }, "Tube"),
         new("Upmixer", CsNoun.Upmix, new[] { CsNoun.Upmix, CsNoun.UpmixCenterMode, CsNoun.UpmixSurroundMode,
-            CsNoun.UpmixStrength, CsNoun.UpmixWidth, CsNoun.UpmixPresence }),
-        new("Device", null, new[] { CsNoun.Preset, CsNoun.PresetReload, CsNoun.PresetSave, CsNoun.InputSource,
-            CsNoun.LgSync, CsNoun.OutputLatency }),
-        new("Bluetooth", null, new[] { CsNoun.BtPlayPause, CsNoun.BtPlay, CsNoun.BtPause, CsNoun.BtStop,
-            CsNoun.BtNext, CsNoun.BtPrev, CsNoun.BtPlaying, CsNoun.BtProgress, CsNoun.BtNowPlaying,
-            CsNoun.BtTrack, CsNoun.BtTitle, CsNoun.BtArtist, CsNoun.BtAlbum }),
+            CsNoun.UpmixStrength, CsNoun.UpmixWidth, CsNoun.UpmixPresence }, "Upmixer"),
+        new("Output Limiter", CsNoun.Limiter, new[] { CsNoun.Limiter, CsNoun.LimiterThreshold, CsNoun.LimiterRelease,
+            CsNoun.LimiterLink, CsNoun.LimiterGr }, "Limiter"),
+        new("Device", null, new[] { CsNoun.Preset, CsNoun.PresetPrevious, CsNoun.PresetReload, CsNoun.PresetSave,
+            CsNoun.InputSource, CsNoun.LgSync, CsNoun.OutputLatency }),
+        new("Bluetooth", CsNoun.BtEnable, new[] { CsNoun.BtEnable, CsNoun.BtPlayPause, CsNoun.BtPlay, CsNoun.BtPause,
+            CsNoun.BtStop, CsNoun.BtNext, CsNoun.BtPrev, CsNoun.BtConnected, CsNoun.BtPlaying, CsNoun.BtProgress,
+            CsNoun.BtNowPlaying, CsNoun.BtTrack, CsNoun.BtTitle, CsNoun.BtArtist, CsNoun.BtAlbum,
+            CsNoun.BtStream, CsNoun.BtBitrate, CsNoun.BtSignal, CsNoun.BtBuffer }, "Bluetooth"),
+        new("AirPlay", CsNoun.AirplayEnable, new[] { CsNoun.AirplayEnable, CsNoun.AirplayStream, CsNoun.AirplayBitrate }, "AirPlay"),
+        new("Wi-Fi", CsNoun.WifiEnable, new[] { CsNoun.WifiEnable, CsNoun.WifiStatus, CsNoun.WifiIp, CsNoun.WifiRssi,
+            CsNoun.WifiConnected }, "Wi-Fi"),
         new("Channels", null, new[] { CsNoun.Preamp, CsNoun.OutputGain, CsNoun.OutputMute, CsNoun.OutputEnable, CsNoun.OutputDelay }),
         new("Filters", null, new[] { CsNoun.EqBypass, CsNoun.FilterFreq, CsNoun.FilterGain, CsNoun.FilterQ,
-            CsNoun.FilterType, CsNoun.FilterBypass }),
-        new("Tools", null, new[] { CsNoun.Macro, CsNoun.Siggen, CsNoun.DacMuteTest, CsNoun.Clip }),
+            CsNoun.FilterType, CsNoun.FilterBypass }, "Filter"),
+        new("Tools", null, new[] { CsNoun.Macro, CsNoun.AutomationArm, CsNoun.Siggen, CsNoun.DacMuteTest, CsNoun.Clip }),
         new("Display", null, new[] { CsNoun.DisplayPage, CsNoun.PageValue, CsNoun.DisplayEdit }),
-        new("Auxiliary Outputs", CsNoun.Aux, new[] { CsNoun.Aux, CsNoun.AuxLevel }),
+        new("Auxiliary Outputs", CsNoun.Aux, new[] { CsNoun.Aux, CsNoun.AuxLevel }, "Aux"),
         new("Status", null, new[] { CsNoun.CpuLoad, CsNoun.ClipCh, CsNoun.Level, CsNoun.InputLevelMax, CsNoun.SpdifLock,
-            CsNoun.SampleRate, CsNoun.UsbStreaming, CsNoun.AdatActive, CsNoun.LgPresent, CsNoun.LgMuted }),
+            CsNoun.SpdifFormat, CsNoun.SampleRate, CsNoun.UsbStreaming, CsNoun.AdatActive, CsNoun.LgPresent, CsNoun.LgMuted }),
     };
+
+    private static readonly string[] AutomationFirst = { "Status", "Device", "Bluetooth", "Wi-Fi", "AirPlay", "Volume & Mute" };
+
+    /// <summary>The same families with those automations are usually about first.</summary>
+    public static readonly Category[] AutomationCategories =
+        AutomationFirst.Select(t => Categories.Single(c => c.Title == t))
+            .Concat(Categories.Where(c => !AutomationFirst.Contains(c.Title))).ToArray();
 
     /// <summary>A noun's label inside its family's submenu, where the family
     /// title already says what it belongs to.</summary>
@@ -581,53 +691,9 @@ public static class CsNounInfo
         // than changing it.
         if (category?.Enable is { } enable && (int)enable == noun)
             return type is CsType.Led or CsType.LedPwm or CsType.None ? "Enabled" : "Enable/Disable";
-        return (CsNoun)noun switch
-        {
-            CsNoun.LoudnessSpl => "Reference SPL",
-            CsNoun.LoudnessIntensity => "Intensity",
-            CsNoun.CrossfeedPreset => "Preset",
-            CsNoun.CrossfeedItd => "ITD",
-            CsNoun.LevellerAmount => "Amount",
-            CsNoun.LevellerSpeed => "Speed",
-            CsNoun.LevellerLookahead => "Lookahead",
-            CsNoun.PsybassCutoff => "Cutoff Frequency",
-            CsNoun.PsybassHarmonics => "Harmonics",
-            CsNoun.PsybassDrive => "Drive",
-            CsNoun.PsybassCharacter => "Character",
-            CsNoun.SubharmLow => "24-36 Hz Level",
-            CsNoun.SubharmHigh => "36-56 Hz Level",
-            CsNoun.SubharmTop => "56-80 Hz Level",
-            CsNoun.SubharmBoost => "LF Boost",
-            CsNoun.SubharmSelect => "Selectivity",
-            CsNoun.SubharmDepth => "Selectivity Depth",
-            CsNoun.SubharmHold => "Selectivity Hold",
-            CsNoun.SubharmCeiling => "Sub Ceiling",
-            CsNoun.SubharmLink => "Pair Link",
-            CsNoun.SubharmSolo => "Solo",
-            CsNoun.TubeType => "Type",
-            CsNoun.TubeDrive => "Drive",
-            CsNoun.TubeMix => "Mix",
-            CsNoun.LimiterThreshold => "Threshold",
-            CsNoun.LimiterRelease => "Release",
-            CsNoun.LimiterLink => "Link Group",
-            CsNoun.LimiterGr => "Gain Reduction",
-            CsNoun.UpmixCenterMode => "Centre Mode",
-            CsNoun.UpmixSurroundMode => "Surround Mode",
-            CsNoun.UpmixStrength => "Strength",
-            CsNoun.UpmixWidth => "Centre Width",
-            CsNoun.UpmixPresence => "Centre Presence",
-            CsNoun.FilterFreq => "Frequency",
-            CsNoun.FilterGain => "Gain",
-            CsNoun.FilterQ => "Q",
-            CsNoun.FilterType => "Type",
-            CsNoun.FilterBypass => "Bypass",
-            CsNoun.AuxLevel => "Level",
-            // The Bluetooth submenu already says it ("Bluetooth > Next Track").
-            >= CsNoun.BtPlay and <= CsNoun.BtTrack when category?.Title == "Bluetooth"
-                                                    && Name(noun).StartsWith("Bluetooth ", StringComparison.Ordinal)
-                => Name(noun)["Bluetooth ".Length..],
-            _ => Name(noun, type),
-        };
+        string name = Name(noun, type);
+        return category?.Strip is { } strip && name.StartsWith(strip + " ", StringComparison.Ordinal)
+            ? name[(strip.Length + 1)..] : name;
     }
 
     /// <summary>What a Bluetooth transport trigger sends, for the binding
@@ -644,11 +710,22 @@ public static class CsNounInfo
         _ => null,
     };
 
+    /// <summary>What a trigger does, as the end of a sentence. Its name carries the
+    /// verb ("Clear Clipping").</summary>
+    public static string TriggerPhrase(int noun) => BtTransportCommand(noun) is { } cmd
+        ? $"send {cmd} to the Bluetooth device"
+        : (CsNoun)noun switch
+        {
+            CsNoun.PresetPrevious => "load the previous preset",
+            CsNoun.DacMuteTest => "test DAC mute",
+            _ => Name(noun, CsType.Button).ToLowerInvariant(),
+        };
+
     // ── Which picker offers a noun (caps v24 rules; after the macOS CsCatalog) ──
 
     private static readonly ushort TriggerOnly = (ushort)(1 << (int)CsAction.Trigger);
 
-    /// <summary>Nouns a control, IR command or macro step whose action mask is
+    /// <summary>Nouns a control, IR command or automation action whose action mask is
     /// <paramref name="actions"/> can drive. Text never qualifies.</summary>
     public static List<int> BindableNouns(IReadOnlyList<CsNounDesc?> descs, ushort actions)
     {
@@ -659,7 +736,7 @@ public static class CsNounInfo
     }
 
     /// <summary>Nouns a trigger or condition can watch: those an indicator can show,
-    /// less the running macro, which the firmware refuses in a term.</summary>
+    /// less the running automation, which the firmware refuses in a term.</summary>
     public static List<int> WatchableNouns(IReadOnlyList<CsNounDesc?> descs)
     {
         var list = BindableNouns(descs, (1 << (int)CsAction.IndEquals) | (1 << (int)CsAction.IndAbove) | (1 << (int)CsAction.IndLevel));
@@ -963,6 +1040,28 @@ public sealed class CsMacroStep
 
     public CsMacroStep Clone() => (CsMacroStep)MemberwiseClone();
 
+    private static readonly CsAction[] StepActions =
+        { CsAction.Set, CsAction.Toggle, CsAction.Inc, CsAction.Dec, CsAction.Trigger };
+
+    /// <summary>The actions a step may take on a function, in menu order.</summary>
+    public static List<CsAction> ActionsFor(CsNounDesc nd) => StepActions.Where(nd.SupportsAction).ToList();
+
+    /// <summary>Operands that fit the action and function the step now has. Set
+    /// starts on "on" or at the top of the range.</summary>
+    public void ResetOperands(CsNounDesc nd)
+    {
+        var action = (CsAction)Action;
+        Step = 0;
+        Value = action != CsAction.Set ? (short)0 : nd.Kind switch
+        {
+            CsKind.Continuous => nd.MaxQ,
+            CsKind.Bool => (short)1,
+            _ => (short)0,
+        };
+        // The device refuses a wrap on anything but stepping through a list.
+        if (nd.Kind != CsKind.Enum || action is not (CsAction.Inc or CsAction.Dec)) Flags &= ~CsFlags.Wrap;
+    }
+
     public bool WireEquals(CsMacroStep other)
     {
         if (other == null) return false;
@@ -1069,6 +1168,30 @@ public sealed class CsAutoTerm
 
     public bool IsConfigured => Op != CsAutoOp.None;
 
+    /// <summary>The state an on/off term waits for. "Is not On" and "is Off" are one
+    /// test.</summary>
+    public bool State
+    {
+        get => (Op == CsAutoOp.Ne) != (Value != 0);
+        set { Op = CsAutoOp.Eq; Value = (short)(value ? 1 : 0); }
+    }
+
+    /// <summary>A valid comparison for a function: on, the first selection, or a
+    /// quarter of the way up its range.</summary>
+    public void ResetComparison(CsNounDesc nd)
+    {
+        bool number = nd.Kind == CsKind.Continuous;
+        Op = number ? CsAutoOp.Ge : CsAutoOp.Eq;
+        Value = number ? (short)(nd.MinQ + (nd.MaxQ - nd.MinQ) / 4) : (short)(nd.Kind == CsKind.Bool ? 1 : 0);
+        Flags = CsFlags.None;
+    }
+
+    /// <summary>The device refuses "every channel" on fewer than two.</summary>
+    public void Sanitize()
+    {
+        if (CsChannelLayout.Count(Targets) < 2) Flags &= ~CsFlags.RequireAll;
+    }
+
     public void WriteTo(byte[] b, int off)
     {
         b[off] = Noun;
@@ -1092,6 +1215,9 @@ public sealed class CsAutoTerm
     public CsAutoTerm Clone() => (CsAutoTerm)MemberwiseClone();
 }
 
+/// <summary>Which of a trigger record's two lists.</summary>
+public enum CsAutoPart { Events, Conditions }
+
 /// <summary>What starts a macro by itself (54 bytes, CS.AUTO_TRIGGER; caps v28): the
 /// trigger with the same number as the macro. All zero = run by hand only.</summary>
 public sealed class CsAutoTrigger
@@ -1108,6 +1234,71 @@ public sealed class CsAutoTrigger
 
     public bool IsConfigured => ToBytes().Any(b => b != 0);
     public bool IsEnabled => (Flags & CsAutoFlags.Enabled) != 0;
+    public int EventCount => Events.Count(t => t.IsConfigured);
+    public int ConditionCount => Conditions.Count(t => t.IsConfigured);
+
+    public double HoldOffSeconds
+    {
+        get => HoldOff * CsLimits.TriggerDelayUnitSeconds;
+        set => HoldOff = Units(value, 0);
+    }
+
+    /// <summary>The release delay in effect. The device reads a stored 0 as its
+    /// default.</summary>
+    public double ReleaseSeconds
+    {
+        get => Release == 0 ? CsLimits.TriggerReleaseDefaultSeconds : Release * CsLimits.TriggerDelayUnitSeconds;
+        set => Release = Units(value, 1) is var units && units == Units(CsLimits.TriggerReleaseDefaultSeconds, 1) ? (ushort)0 : units;
+    }
+
+    private static ushort Units(double seconds, int min) =>
+        (ushort)Math.Clamp(Math.Round(seconds / CsLimits.TriggerDelayUnitSeconds), min, ushort.MaxValue);
+
+    /// <summary>The conditions are never read: nothing starts this automation and a
+    /// run by hand ignores them.</summary>
+    public bool ConditionsUnused => ConditionCount > 0 && (Flags & (CsAutoFlags.Enabled | CsAutoFlags.GateManual)) == 0;
+
+    public CsAutoTerm[] Terms(CsAutoPart part) => part == CsAutoPart.Events ? Events : Conditions;
+
+    public void SetFlag(CsAutoFlags flag, bool on)
+    {
+        if (on) Flags |= flag; else Flags &= ~flag;
+    }
+
+    /// <summary>Append a term. The first trigger brings the defaults of a new
+    /// automation, and a condition with nothing to start it applies to runs by
+    /// hand.</summary>
+    public void Add(CsAutoPart part, CsAutoTerm term)
+    {
+        var terms = Terms(part);
+        int i = Array.FindIndex(terms, t => !t.IsConfigured);
+        if (i < 0) return;
+        if (part == CsAutoPart.Events && EventCount == 0)
+        {
+            SetFlag(CsAutoFlags.Enabled | CsAutoFlags.FireAtBoot, true);
+            HoldOff = CsLimits.TriggerHoldOffDefault;
+        }
+        if (part == CsAutoPart.Conditions && ConditionCount == 0 && EventCount == 0) SetFlag(CsAutoFlags.GateManual, true);
+        term.Sanitize();
+        terms[i] = term;
+    }
+
+    /// <summary>Remove a term and close the gap. Settings that lose their meaning go
+    /// with it, so an emptied trigger is the all-zero record again.</summary>
+    public void Remove(CsAutoPart part, int index)
+    {
+        var terms = Terms(part);
+        if (index < 0 || index >= terms.Length) return;
+        Array.Copy(terms, index + 1, terms, index, terms.Length - index - 1);
+        terms[^1] = new CsAutoTerm();
+        if (EventCount < 2) SetFlag(CsAutoFlags.AllEvents, false);
+        if (EventCount == 0)
+        {
+            SetFlag(CsAutoFlags.Enabled | CsAutoFlags.FireAtBoot, false);
+            HoldOff = Release = 0;
+        }
+        if (ConditionCount == 0) SetFlag(CsAutoFlags.GateManual, false);
+    }
 
     private static CsAutoTerm[] NewTerms(int n)
     {
@@ -1166,6 +1357,9 @@ public sealed class CsAutoStatusPacket
     public byte[] Status = new byte[CsLimits.MaxMacros];     // @8
     public byte[] FireCount = new byte[CsLimits.MaxMacros];  // @16, stops at 255
 
+    public bool IsPending(int i) => (PendingMask & (1 << i)) != 0;
+    public bool IsTripped(int i) => (TrippedMask & (1 << i)) != 0;
+
     public static CsAutoStatusPacket? FromBytes(byte[] d)
     {
         if (d == null || d.Length < WireSize) return null;
@@ -1185,6 +1379,19 @@ public sealed class CsAutoStatusPacket
         Array.Copy(d, 16, s.FireCount, 0, CsLimits.MaxMacros);
         return s;
     }
+}
+
+public enum CsAutomationReason : byte { Started = 1, Tripped = 2, ConditionFalse = 3, EventEnded = 4, ManualRefused = 5 }
+
+/// <summary>What just happened to an automation (NOTIFY_EVT_CS_AUTOMATION, 8 bytes:
+/// version, event, flags, sequence, automation, reason, event term, 0).</summary>
+public readonly record struct CsAutomationEvent(int Automation, CsAutomationReason Reason)
+{
+    public const byte EventId = 0x17;
+
+    public static CsAutomationEvent? FromNotification(ReadOnlySpan<byte> p) =>
+        p.Length >= 8 && p[0] == 2 && p[1] == EventId && p[4] < CsLimits.MaxMacros
+            ? new CsAutomationEvent(p[4], (CsAutomationReason)p[5]) : null;
 }
 
 /// <summary>The 12-byte CsExtStatusPacket (CS.EXT_STATUS): the macro companion to
@@ -1322,6 +1529,15 @@ public static class CsDisplayModels
     /// for a level bar and so keep the value on a line of its own.</summary>
     public static bool HasSpareRow(int model) =>
         (CsDisplayModel)model is CsDisplayModel.Lcd2004 or CsDisplayModel.CharOled20x4;
+
+    /// <summary>Text columns of a model's title row, the small font on a graphic
+    /// panel.</summary>
+    public static int Columns(int model) => (CsDisplayModel)model switch
+    {
+        CsDisplayModel.Lcd1602 or CsDisplayModel.CharOled16x2 => 16,
+        CsDisplayModel.Lcd2004 or CsDisplayModel.CharOled20x2 or CsDisplayModel.CharOled20x4 => 20,
+        _ => 21,
+    };
 
     /// <summary>The addresses worth offering: the two model defaults plus the
     /// SSD1306 / SH1106 alternates a jumper selects.</summary>

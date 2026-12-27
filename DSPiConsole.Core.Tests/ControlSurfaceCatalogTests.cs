@@ -102,7 +102,7 @@ public class ControlSurfaceCatalogTests
             Assert.Single(CsNounInfo.Categories, c => c.Nouns.Contains((CsNoun)n));
         }
         var bt = CsNounInfo.Categories.Single(c => c.Title == "Bluetooth");
-        Assert.Equal(Bluetooth.OrderBy(n => n), bt.Nouns.Select(n => (int)n).OrderBy(n => n));
+        Assert.Equal(Bluetooth, bt.Nouns.Select(n => (int)n).Where(n => n < V24Radio.Length).OrderBy(n => n));
         Assert.Equal("Bluetooth Playing State", CsNounInfo.Name(CsNoun.BtPlaying));
         Assert.Equal("Bluetooth Next Track", CsNounInfo.Name(CsNoun.BtNext));
         // Inside its submenu the family name is dropped.
@@ -116,7 +116,8 @@ public class ControlSurfaceCatalogTests
     {
         Assert.Equal("Bluetooth", CsNounInfo.EnumLabel((int)CsNoun.InputSource, 7));
         Assert.Equal("S/PDIF 4", CsNounInfo.EnumLabel((int)CsNoun.InputSource, 6));
-        Assert.Equal("8", CsNounInfo.EnumLabel((int)CsNoun.InputSource, 8));
+        Assert.Equal("VBAN", CsNounInfo.EnumLabel((int)CsNoun.InputSource, 9));
+        Assert.Equal("10", CsNounInfo.EnumLabel((int)CsNoun.InputSource, 10));
     }
 
     /// <summary>Trigger-only nouns have no value to show, so the page picker drops them.</summary>

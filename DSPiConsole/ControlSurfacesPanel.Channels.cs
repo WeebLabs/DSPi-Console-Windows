@@ -7,7 +7,7 @@ namespace DSPiConsole;
 
 /// <summary>
 /// The channels a record acts on, edited the same way for a control, a remote
-/// button, a macro step and a display page: the channel picker, the band, and a
+/// button, an automation's actions and triggers, and a display page: the channel picker, the band, and a
 /// line for what is missing or was dropped. Ticking a channel repaints these in
 /// place and never refills the card, which would close the open picker.
 /// </summary>
@@ -84,7 +84,7 @@ public sealed partial class ControlSurfacesPanel
         },
         () => step < _vm.CsMacros[macro].StepCount && _vm.CsMacros[macro].Steps[step] is { Targets: 0 } live
               && live.Noun == _macroDrafts[macro].Steps[step].Noun,
-        "this step");
+        "this action");
 
     private TargetFields PageTargets(int page) => new(PageKey(page),
         () => PageAt(page).Noun, () => (PageAt(page).Targets, PageAt(page).Index),

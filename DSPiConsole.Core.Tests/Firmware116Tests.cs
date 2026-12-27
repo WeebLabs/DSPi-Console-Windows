@@ -185,7 +185,7 @@ public class Firmware116Tests
         Assert.Equal("Device", device?.Title);
         Assert.Same(device, CsNounInfo.CategoryOf((int)CsNoun.PresetSave));
         Assert.Equal(
-            new[] { CsNoun.Preset, CsNoun.PresetReload, CsNoun.PresetSave, CsNoun.InputSource, CsNoun.LgSync, CsNoun.OutputLatency },
+            new[] { CsNoun.Preset, CsNoun.PresetPrevious, CsNoun.PresetReload, CsNoun.PresetSave, CsNoun.InputSource, CsNoun.LgSync, CsNoun.OutputLatency },
             device!.Nouns);
         // Value = option ID - 1; the fallback labels when no table is known.
         Assert.Equal("0.67 ms", CsNounInfo.EnumLabel((int)CsNoun.OutputLatency, 0));

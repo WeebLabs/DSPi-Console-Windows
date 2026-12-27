@@ -40,6 +40,7 @@ public partial class MainViewModel
         _device.AutomaticChangeNotified += (_, offset) => _dispatcher.TryEnqueue(() => NoteAutomaticChange(offset));
 
         HookCsAuxNotifications();
+        HookCsAutomationNotifications();
 
         _device.StatusEventNotified += (_, eventId) =>
         {

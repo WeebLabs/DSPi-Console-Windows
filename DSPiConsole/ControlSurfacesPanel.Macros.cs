@@ -2,24 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using DSPiConsole.Controls;
 using DSPiConsole.Core.Models;
 using DSPiConsole.Settings;
 using Microsoft.UI;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
-using Windows.System;
 using Windows.UI;
 
 namespace DSPiConsole;
 
 /// <summary>
-/// Macros: a sequence of up to eight delayed steps a button, remote key or this
-/// page can run. An Apply writes the whole macro, which the device stores by
-/// itself; what it does while the records go over is in
+/// Automations: a sequence of up to eight delayed actions a button, remote key or
+/// this page can run (a macro, on the wire), and what starts it by itself, which is
+/// in <c>ControlSurfacesPanel.Automations.cs</c>. An Apply writes both halves, which
+/// the device stores by itself; what it does while the records go over is in
 /// <see cref="ViewModels.MainViewModel.SetCsMacro"/>.
 /// </summary>
 public sealed partial class ControlSurfacesPanel
@@ -28,36 +30,52 @@ public sealed partial class ControlSurfacesPanel
 
     private readonly HashSet<int> _macroExpanded = new();
     // A slot is "shown" once it holds something or the user just added it, so a
-    // freshly added (still empty) card doesn't vanish before its first Apply.
+    // freshly added card doesn't vanish before its first Apply.
     private readonly HashSet<int> _macroAdded = new();
 
     private int? _applyingMacro;
 
-    // Live handles refreshed without a section rebuild: the pieces that change on
-    // every edit (pill, title, summary, Apply) and the macro Run button.
-    private readonly Dictionary<int, (Border Pill, Ellipse Dot, TextBlock Label)> _macroPills = new();
-    private readonly Dictionary<int, (TextBlock Title, TextBlock Summary)> _macroLabels = new();
-    private readonly Dictionary<int, Button> _macroApply = new();
-    private readonly Dictionary<int, Button> _macroFireButtons = new();
+    private readonly Dictionary<int, AutomationCard> _macroCards = new();
+    /// <summary>Why the device last refused something about an automation, said on
+    /// its card until the next try.</summary>
+    private readonly Dictionary<int, string> _macroNotices = new();
 
-    // Macro card internals. Every edit inside a card updates these in place: only
-    // adding or removing a whole macro touches the section panel.
-    private readonly Dictionary<int, FrameworkElement> _macroCards = new();
-    private readonly Dictionary<int, TextBox> _macroNameBoxes = new();
-    private readonly Dictionary<int, StackPanel> _macroStepHosts = new();
-    private readonly Dictionary<int, TextBlock> _macroEmptyHints = new();
-    private readonly Dictionary<int, Button> _macroAddStep = new();
-    private readonly Dictionary<(int Macro, int Step), MacroStepCard> _macroStepCards = new();
-
-    /// <summary>The mutable parts of one macro-step card: its editor rows (refilled
-    /// on a noun/action change) and the header chrome whose enabled state depends on
-    /// the step's position in the sequence.</summary>
-    private sealed class MacroStepCard
+    /// <summary>One automation's card. Every edit updates it in place: only adding or
+    /// removing a whole automation touches the section panel.</summary>
+    private sealed class AutomationCard
     {
-        public FrameworkElement Card = null!;
+        /// <summary>Every part is there, so it can be repainted.</summary>
+        public bool Built;
+        public Expander Root = null!;
+        public Border Badge = null!;
+        public FontIcon Icon = null!;
+        public (Border Pill, Ellipse Dot, TextBlock Label) Pill;
+        public TextBlock Title = null!, Summary = null!;
+        /// <summary>A fault or a refusal, under the summary.</summary>
+        public TextBlock Notice = null!;
+        public FrameworkElement Stopped = null!;
+        public Button Resume = null!, Run = null!, Delete = null!, Revert = null!, Apply = null!;
+        /// <summary>Beside Apply: what has to change before it can be used.</summary>
+        public TextBlock Problem = null!;
+
+        public TextBox Name = null!;
+        public StackPanel ActionHost = null!;
+        public TextBlock NoActions = null!;
+        public TextBlock? ActionsDetail;
+        public Button AddAction = null!;
+        public readonly List<ActionCard> Actions = new();
+        /// <summary>Null on firmware whose automations are only run by hand.</summary>
+        public TriggerEditor? Triggers;
+    }
+
+    /// <summary>The mutable parts of one action: its editor rows, the ones its
+    /// operation decides, and the header whose buttons depend on its position.</summary>
+    private sealed class ActionCard
+    {
+        public TextBlock Summary = null!;
         public StackPanel Rows = null!;
-        public Button Up = null!;
-        public Button Down = null!;
+        public StackPanel Operands = null!;
+        public Button Up = null!, Down = null!;
     }
 
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _macroPoll;
@@ -66,16 +84,29 @@ public sealed partial class ControlSurfacesPanel
     private const int MacroPollSlowMs = 2000;
     private const int MacroPollFastTicks = 25;   // ~10 s of close watching
 
-    // Segoe Fluent Icons: reorder chevrons on a macro step.
-    private const string GlyphChevronUp = "";
-    private const string GlyphChevronDown = "";
+    private const string GlyphChevronUp = "", GlyphChevronDown = "", GlyphRemove = "",
+        GlyphRunning = "", GlyphBolt = "", GlyphList = "";
 
-    private bool MacroShown(int idx) => _macroDrafts[idx].IsConfigured || _macroAdded.Contains(idx);
+    private static readonly Color AutomationPurple = Color.FromArgb(255, 0xC9, 0x9A, 0xF0),
+        RunningGreen = Color.FromArgb(255, 100, 200, 140), IdleGrey = Color.FromArgb(255, 140, 160, 180),
+        WarningAmber = Color.FromArgb(255, 240, 180, 90);
+
+    private static readonly FontFamily NumberFont = new("Cascadia Code, Consolas, monospace");
+
+    /// <summary>Triggers and actions in words, with this device's names in them.</summary>
+    private CsAutomationText AutomationWords => _automationWords ??= new(_vm.CsNounDescFor, _vm.CsTargetsLabel, EnumLabel);
+    private CsAutomationText? _automationWords;
+
+    private bool MacroShown(int idx) =>
+        _macroDrafts[idx].IsConfigured || _triggerDrafts[idx].IsConfigured || _macroAdded.Contains(idx);
+
+    private bool MacroLive(int idx) => _vm.CsMacros[idx].IsConfigured || _vm.CsTriggers[idx].IsConfigured;
 
     private int FirstFreeMacro()
     {
+        // One still being removed is not free yet.
         for (int i = 0; i < _vm.CsMacroMax; i++)
-            if (!MacroShown(i)) return i;
+            if (!MacroShown(i) && _applyingMacro != i) return i;
         return -1;
     }
 
@@ -88,18 +119,9 @@ public sealed partial class ControlSurfacesPanel
         {
             MacrosPanel.Children.Clear();
             _macroCards.Clear();
-            _macroPills.Clear();
-            _macroLabels.Clear();
-            _macroApply.Clear();
-            _macroFireButtons.Clear();
-            _macroNameBoxes.Clear();
-            _macroStepHosts.Clear();
-            _macroEmptyHints.Clear();
-            _macroAddStep.Clear();
-            _macroStepCards.Clear();
             _targetViews.Clear();
             for (int i = 0; i < _vm.CsMacroMax; i++)
-                if (MacroShown(i)) MacrosPanel.Children.Add(BuildMacroCard(i));
+                if (MacroShown(i)) MacrosPanel.Children.Add(BuildMacroCard(i).Root);
         }
         finally { _building = false; }
         UpdateMacrosChrome();
@@ -107,52 +129,41 @@ public sealed partial class ControlSurfacesPanel
 
     private void UpdateMacrosChrome()
     {
-        int shown = _macroCards.Count;
-        MacrosHeading.Text = shown > 0 ? $"{shown} of {_vm.CsMacroMax} macros in use" : "";
-        MacrosEmptyHint.Visibility = Vis(shown == 0);
-        AddMacroButton.IsEnabled = FirstFreeMacro() >= 0;
+        MacrosEmptyHint.Visibility = Vis(_macroCards.Count == 0);
+        AddMacroButton.IsEnabled = FirstFreeMacro() >= 0 && _vm.IsDeviceConnected;
+        MacrosFullText.Text = $"All {_vm.CsMacroMax} automation slots are in use.";
+        MacrosFullText.Visibility = Vis(_macroCards.Count > 0 && _macroCards.Count == _vm.CsMacroMax);
     }
 
-    /// <summary>Build one macro's card and insert it at its slot-ordered position,
-    /// leaving the other cards untouched.</summary>
+    /// <summary>Build one automation's card and insert it at its slot-ordered
+    /// position, leaving the other cards untouched.</summary>
     private void InsertMacroCard(int idx)
     {
-        int pos = 0;
-        for (int i = 0; i < idx; i++) if (_macroCards.ContainsKey(i)) pos++;
+        int pos = _macroCards.Keys.Count(i => i < idx);
         _building = true;
-        try { MacrosPanel.Children.Insert(pos, BuildMacroCard(idx)); }
+        try { MacrosPanel.Children.Insert(pos, BuildMacroCard(idx).Root); }
         finally { _building = false; }
         UpdateMacrosChrome();
     }
 
-    /// <summary>Remove one macro's card element and drop its handles.</summary>
     private void RemoveMacroCard(int idx)
     {
-        if (_macroCards.TryGetValue(idx, out var card)) MacrosPanel.Children.Remove(card);
-        _macroCards.Remove(idx);
-        _macroPills.Remove(idx);
-        _macroLabels.Remove(idx);
-        _macroApply.Remove(idx);
-        _macroFireButtons.Remove(idx);
-        _macroNameBoxes.Remove(idx);
-        _macroStepHosts.Remove(idx);
-        _macroEmptyHints.Remove(idx);
-        _macroAddStep.Remove(idx);
-        foreach (var key in _macroStepCards.Keys.Where(k => k.Macro == idx).ToList())
-            RemoveStepHandles(idx, key.Step);
+        if (!_macroCards.Remove(idx, out var card)) return;
+        MacrosPanel.Children.Remove(card.Root);
+        foreach (var key in MacroTargetKeys(idx)) RemoveTargetView(key);
         UpdateMacrosChrome();
     }
 
-    private void RemoveStepHandles(int idx, int step)
-    {
-        _macroStepCards.Remove((idx, step));
-        RemoveTargetView(StepKey(idx, step));
-    }
+    /// <summary>Every channel row an automation's card can hold.</summary>
+    private static IEnumerable<string> MacroTargetKeys(int idx) =>
+        Enumerable.Range(0, CsLimits.MaxMacroSteps).Select(s => StepKey(idx, s))
+            .Concat(Enumerable.Range(0, CsLimits.MaxAutoEvents).Select(i => TermKey(idx, CsAutoPart.Events, i)))
+            .Concat(Enumerable.Range(0, CsLimits.MaxAutoConditions).Select(i => TermKey(idx, CsAutoPart.Conditions, i)));
 
-    private FrameworkElement BuildMacroCard(int idx)
+    private AutomationCard BuildMacroCard(int idx)
     {
-        var draft = _macroDrafts[idx];
-        var expander = new Expander
+        var card = _macroCards[idx] = new AutomationCard();
+        var expander = card.Root = new Expander
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -160,544 +171,628 @@ public sealed partial class ControlSurfacesPanel
         };
         expander.Expanding += (_, _) => { _macroExpanded.Add(idx); Reveal.Bring(expander); };
         expander.Collapsed += (_, _) => _macroExpanded.Remove(idx);
-
-        expander.Header = BuildMacroHeader(idx);
+        expander.Header = BuildMacroHeader(idx, card);
 
         var body = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
 
-        var nameBox = new TextBox { PlaceholderText = "Name", Text = draft.Name, MinWidth = 220 };
-        nameBox.LostFocus += (_, _) => CommitMacroName(idx, nameBox.Text);
-        nameBox.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) CommitMacroName(idx, nameBox.Text); };
-        _macroNameBoxes[idx] = nameBox;
-        body.Children.Add(Row("Name", nameBox));
-
-        // Steps live in their own host panel so one can be appended or dropped
-        // without disturbing the rest of the card.
-        var stepHost = new StackPanel { Spacing = 8 };
-        _macroStepHosts[idx] = stepHost;
-        for (int s = 0; s < draft.StepCount; s++)
-            stepHost.Children.Add(BuildMacroStepCard(idx, s));
-        body.Children.Add(stepHost);
-
-        var hint = new TextBlock
+        // The draft follows the typing, so an Apply never misses the last word.
+        var name = card.Name = new TextBox { PlaceholderText = $"Automation {idx + 1}", Text = _macroDrafts[idx].Name, MinWidth = 220 };
+        name.TextChanging += (box, _) => FitWhileTyping(box, CsLimits.NameLen - 1);
+        name.TextChanged += (_, _) =>
         {
-            Text = "No steps yet. Each step fires one parameter change after its own delay.",
-            FontSize = 11,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = SecondaryBrush,
+            if (_macroDrafts[idx].Name == name.Text.Trim()) return;
+            _macroDrafts[idx].Name = name.Text.Trim();
+            RefreshMacroIndicators();
         };
-        _macroEmptyHints[idx] = hint;
-        body.Children.Add(hint);
+        body.Children.Add(Row("Name", name));
 
-        var addStep = new Button { Content = "Add Step", HorizontalAlignment = HorizontalAlignment.Left };
-        addStep.Click += (_, _) => AddMacroStep(idx);
-        _macroAddStep[idx] = addStep;
-        body.Children.Add(addStep);
+        if (_vm.CsAutomationsSupported) BuildTriggerEditor(idx, card, body);
 
-        body.Children.Add(BuildMacroApplyRow(idx));
+        card.AddAction = new Button { Content = AddContent(_vm.CsAutomationsSupported ? "Add" : "Add Action"), Padding = AddPadding };
+        AutomationProperties.SetName(card.AddAction, "Add Action");
+        card.AddAction.Click += (_, _) => AddMacroStep(idx);
+        if (_vm.CsAutomationsSupported) body.Children.Add(EditorHeading("Actions", card.AddAction, out card.ActionsDetail));
+
+        // Actions live in their own host panel so one can be appended or dropped
+        // without disturbing the rest of the card.
+        card.ActionHost = new StackPanel { Spacing = 8 };
+        body.Children.Add(card.ActionHost);
+        for (int s = 0; s < _macroDrafts[idx].StepCount; s++) AppendActionCard(idx, card);
+        card.NoActions = new TextBlock
+        {
+            Text = "No actions yet. Each one changes a function, after a wait of its own.",
+            FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush,
+        };
+        body.Children.Add(card.NoActions);
+        if (!_vm.CsAutomationsSupported)
+        {
+            card.AddAction.HorizontalAlignment = HorizontalAlignment.Left;
+            body.Children.Add(card.AddAction);
+        }
+
+        body.Children.Add(BuildMacroApplyRow(idx, card));
         expander.Content = body;
-        _macroCards[idx] = expander;
+        card.Built = true;
         UpdateMacroStepChrome(idx);
-        return expander;
+        return card;
     }
 
-    /// <summary>Refresh what depends on a macro's step count and step positions:
-    /// the reorder buttons, the empty hint, the Add Step button, and the header.
-    /// Nothing is rebuilt.</summary>
+    /// <summary>Cut a name to the bytes the device stores as it is typed, keeping the
+    /// caret where it was.</summary>
+    private static void FitWhileTyping(TextBox box, int maxBytes)
+    {
+        string fit = ChannelNameLimit.Fit(box.Text, maxBytes);
+        if (fit == box.Text) return;
+        int caret = box.SelectionStart;
+        box.Text = fit;
+        box.SelectionStart = Math.Min(caret, fit.Length);
+    }
+
+    private static readonly Thickness AddPadding = new(10, 3, 10, 4);
+
+    private static StackPanel AddContent(string text) => new()
+    {
+        Orientation = Orientation.Horizontal, Spacing = 6,
+        Children =
+        {
+            new FontIcon { Glyph = "", FontSize = 11, VerticalAlignment = VerticalAlignment.Center },
+            new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
+        },
+    };
+
+    /// <summary>A part's name, a few words on what it does, and its add button, all on
+    /// one line.</summary>
+    private static Grid EditorHeading(string title, FrameworkElement add, out TextBlock detail)
+    {
+        var grid = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var text = new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetHeadingLevel(text, AutomationHeadingLevel.Level3);
+        detail = new TextBlock { FontSize = 11, Foreground = SecondaryBrush, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(detail, 1);
+        Grid.SetColumn(add, 2);
+        grid.Children.Add(text);
+        grid.Children.Add(detail);
+        grid.Children.Add(add);
+        return grid;
+    }
+
+    /// <summary>Refresh what depends on how many actions there are and their order:
+    /// the reorder buttons, the empty hint and the add button.</summary>
     private void UpdateMacroStepChrome(int idx)
     {
+        if (!_macroCards.TryGetValue(idx, out var card)) return;
         int count = _macroDrafts[idx].StepCount;
-        for (int s = 0; s < count; s++)
+        for (int s = 0; s < card.Actions.Count; s++)
         {
-            if (!_macroStepCards.TryGetValue((idx, s), out var step)) continue;
-            step.Up.IsEnabled = s > 0;
-            step.Down.IsEnabled = s < count - 1;
+            card.Actions[s].Up.IsEnabled = s > 0;
+            card.Actions[s].Down.IsEnabled = s < count - 1;
         }
-        if (_macroEmptyHints.TryGetValue(idx, out var hint))
-            hint.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (_macroAddStep.TryGetValue(idx, out var add))
-            add.IsEnabled = count < _vm.CsMacroStepMax;
+        card.NoActions.Visibility = Vis(count == 0);
+        LimitAdd(card.AddAction, count, _vm.CsMacroStepMax, "actions");
         RefreshMacroIndicators();
     }
 
-    /// <summary>Reflect the draft back into an existing macro card — after an Apply
-    /// or a Revert — by adding or dropping step cards at the end and refilling the
-    /// rest in place, instead of rebuilding the card.</summary>
+    private static void LimitAdd(Control add, int count, int limit, string what)
+    {
+        add.IsEnabled = count < limit;
+        // A disabled button shows no tooltip, so its heading does.
+        if (add.Parent is Grid heading)
+            ToolTipService.SetToolTip(heading, count < limit ? null : $"An automation holds up to {limit} {what}");
+    }
+
+    /// <summary>Reflect the drafts back into an existing card, after a Revert or a
+    /// change on the device, by adding or dropping actions at the end and refilling
+    /// the rest in place, instead of rebuilding the card.</summary>
     private void SyncMacroCard(int idx)
     {
-        if (!_macroCards.ContainsKey(idx) || !_macroStepHosts.TryGetValue(idx, out var host))
-        {
-            RebuildMacroCards();
-            return;
-        }
+        if (!_macroCards.TryGetValue(idx, out var card)) return;
         var draft = _macroDrafts[idx];
-        bool wasBuilding = _building;
-        _building = true;
-        try
-        {
-            if (_macroNameBoxes.TryGetValue(idx, out var nameBox) && nameBox.Text != draft.Name)
-                nameBox.Text = draft.Name;
-
-            while (host.Children.Count > draft.StepCount)
-            {
-                int last = host.Children.Count - 1;
-                host.Children.RemoveAt(last);
-                RemoveStepHandles(idx, last);
-            }
-            while (host.Children.Count < draft.StepCount)
-                host.Children.Add(BuildMacroStepCard(idx, host.Children.Count));
-        }
-        finally { _building = wasBuilding; }
-
-        for (int s = 0; s < draft.StepCount; s++) PopulateMacroStepRows(idx, s);
+        if (card.Name.Text.Trim() != draft.Name) card.Name.Text = draft.Name;
+        while (card.Actions.Count > draft.StepCount) DropLastAction(idx, card);
+        for (int s = 0; s < card.Actions.Count; s++) PopulateMacroStepRows(idx, s);
+        while (card.Actions.Count < draft.StepCount) AppendActionCard(idx, card);
+        SyncTriggerEditor(idx, card);
         UpdateMacroStepChrome(idx);
     }
 
-    private FrameworkElement BuildMacroHeader(int idx)
+    private void DropLastAction(int idx, AutomationCard card)
     {
-        // Only what the device already holds can be fired: an unapplied draft isn't
-        // there yet. While this macro is the running one the button stops it.
-        var fire = new Button { Content = _vm.CsRunningMacro == idx ? "Stop" : "Run", Padding = new Thickness(12, 3, 12, 4) };
-        fire.IsEnabled = (_vm.CsMacros[idx].StepCount > 0 || _vm.CsRunningMacro == idx);
-        fire.Click += (_, _) => FireMacro(idx);
-        _macroFireButtons[idx] = fire;
+        int last = card.Actions.Count - 1;
+        card.ActionHost.Children.RemoveAt(last);
+        card.Actions.RemoveAt(last);
+        RemoveTargetView(StepKey(idx, last));
+    }
 
-        var header = BuildRecordHeader(
-            glyph: "",                                  // play
-            accent: Color.FromArgb(255, 0xC9, 0x9A, 0xF0),    // soft purple
-            title: MacroTitle(idx),
-            summary: MacroSummary(idx),
-            statusText: MacroStatusText(idx),
-            statusColor: MacroStatusColor(idx),
-            onDelete: () => RemoveMacro(idx),
-            extra: fire,
-            pill: out var pill,
-            labels: out var labels);
-        _macroPills[idx] = pill;
-        _macroLabels[idx] = labels;
-        return header;
+    private StackPanel BuildMacroHeader(int idx, AutomationCard card)
+    {
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 3; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        card.Icon = new FontIcon { FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        card.Badge = new Border
+        {
+            Width = 34, Height = 34, CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center, Child = card.Icon,
+        };
+        grid.Children.Add(card.Badge);
+
+        card.Title = new TextBlock { FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        card.Summary = new TextBlock
+        {
+            FontSize = 11, Foreground = SecondaryBrush,
+            TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        card.Notice = WarningLine("");
+        // Spoken as it appears: the button that caused it keeps the focus.
+        AutomationProperties.SetLiveSetting(card.Notice, AutomationLiveSetting.Polite);
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1, Children = { card.Title, card.Summary, card.Notice } };
+        Grid.SetColumn(words, 1);
+        grid.Children.Add(words);
+
+        // Only what the device already holds can be run: an unapplied draft isn't
+        // there yet. While this one is running the button stops it.
+        card.Run = new Button { Padding = new Thickness(12, 3, 12, 4), VerticalAlignment = VerticalAlignment.Center };
+        card.Run.Click += (_, _) => FireMacro(idx);
+        Grid.SetColumn(card.Run, 2);
+        grid.Children.Add(card.Run);
+
+        var dot = new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 3, 9, 4), VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { dot, label } },
+        };
+        card.Pill = (pill, dot, label);
+        Grid.SetColumn(pill, 3);
+        grid.Children.Add(pill);
+
+        card.Delete = StepIconButton(GlyphRemove, "Remove this automation", () => RemoveMacro(idx));
+        Grid.SetColumn(card.Delete, 4);
+        grid.Children.Add(card.Delete);
+
+        card.Stopped = BuildStoppedRow(idx, card);
+        return new StackPanel { Spacing = 6, Padding = new Thickness(0, 8, 0, 8), Children = { grid, card.Stopped } };
     }
 
     private string MacroTitle(int idx) =>
-        _macroDrafts[idx].Name.Length > 0 ? _macroDrafts[idx].Name : $"Macro {idx + 1}";
+        _macroDrafts[idx].Name.Length > 0 ? _macroDrafts[idx].Name : $"Automation {idx + 1}";
 
-    private FrameworkElement BuildMacroStepCard(int macro, int step)
+    // ── Actions ──────────────────────────────────────────────────────────────
+
+    /// <summary>One entry of an automation's lists: a bordered card with its number,
+    /// its summary and its buttons, over the rows that edit it.</summary>
+    private static Border EntryCard(int number, out TextBlock summary, out StackPanel rows, params Button[] buttons)
     {
-        var draft = _macroDrafts[macro].Steps[step];
-        var card = new Border
+        var head = new Grid { ColumnSpacing = 6 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.Children.Add(new TextBlock
+        {
+            Text = $"{number}", FontSize = 12, FontFamily = NumberFont, Foreground = SecondaryBrush, MinWidth = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        summary = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(summary, 1);
+        head.Children.Add(summary);
+        foreach (var b in buttons)
+        {
+            Grid.SetColumn(b, head.ColumnDefinitions.Count);
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.Children.Add(b);
+        }
+        rows = new StackPanel { Spacing = 8 };
+        return new Border
         {
             CornerRadius = new CornerRadius(6),
             BorderThickness = new Thickness(1),
             BorderBrush = Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var sb) && sb is Brush sbr
                 ? sbr : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
             Padding = new Thickness(10, 8, 10, 10),
+            Child = new StackPanel { Spacing = 8, Children = { head, rows } },
         };
-        var panel = new StackPanel { Spacing = 8 };
-
-        // Step header: ordinal, reorder, remove.
-        var head = new Grid { ColumnSpacing = 6 };
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = new TextBlock
-        {
-            Text = $"Step {step + 1}",
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        Grid.SetColumn(label, 0);
-        head.Children.Add(label);
-        var up = StepIconButton(GlyphChevronUp, "Move up", step > 0, () => MoveMacroStep(macro, step, -1), 1);
-        var down = StepIconButton(GlyphChevronDown, "Move down", step < _macroDrafts[macro].StepCount - 1,
-            () => MoveMacroStep(macro, step, +1), 2);
-        head.Children.Add(up);
-        head.Children.Add(down);
-        head.Children.Add(StepIconButton("", "Remove this step", true, () => RemoveMacroStep(macro, step), 3));
-        panel.Children.Add(head);
-
-        // The editable rows live in their own panel so a noun or action change can
-        // refill just this step in place, the way a binding card refills its body.
-        var rows = new StackPanel { Spacing = 8 };
-        panel.Children.Add(rows);
-        _macroStepCards[(macro, step)] = new MacroStepCard
-        {
-            Card = card, Rows = rows, Up = up, Down = down,
-        };
-        PopulateMacroStepRows(macro, step);
-
-        card.Child = panel;
-        return card;
     }
 
-    /// <summary>Fill (or refill) one macro step's editor rows in place. Used instead
-    /// of rebuilding the macro card when only this step's own options change, so the
-    /// card keeps its scroll position and the other steps are left alone.</summary>
-    private void PopulateMacroStepRows(int macro, int step)
+    private void AppendActionCard(int macro, AutomationCard card)
     {
-        if (!_macroStepCards.TryGetValue((macro, step), out var card)) return;
-        var panel = card.Rows;
+        int step = card.Actions.Count;
+        var action = new ActionCard
+        {
+            Up = StepIconButton(GlyphChevronUp, $"Move action {step + 1} up", () => MoveMacroStep(macro, step, -1), "Move up"),
+            Down = StepIconButton(GlyphChevronDown, $"Move action {step + 1} down", () => MoveMacroStep(macro, step, +1), "Move down"),
+        };
+        var remove = StepIconButton(GlyphRemove, $"Remove action {step + 1}", () => RemoveMacroStep(macro, step), "Remove this action");
+        card.ActionHost.Children.Add(EntryCard(step + 1, out action.Summary, out action.Rows, action.Up, action.Down, remove));
+        card.Actions.Add(action);
+        PopulateMacroStepRows(macro, step);
+    }
+
+    /// <summary>Fill (or refill) one action's editor rows in place. The rows edit the
+    /// record they were filled from, so a field that commits as its action goes away
+    /// cannot write into another one.</summary>
+    private void PopulateMacroStepRows(int macro, int step, bool focusFunction = false)
+    {
+        if (!_macroCards.TryGetValue(macro, out var card) || step >= card.Actions.Count) return;
+        var rows = card.Actions[step].Rows;
+        var draft = _macroDrafts[macro].Steps[step];
         bool wasBuilding = _building;
         _building = true;
         try
         {
-            panel.Children.Clear();
+            rows.Children.Clear();
             _targetViews.Remove(StepKey(macro, step));
-            var draft = _macroDrafts[macro].Steps[step];
 
-            TextBox delayBox = null!;
-            delayBox = NumberField(draft.PreDelaySeconds, CsUnit.None, v =>
+            var function = NounMenuButton(MacroStepNouns(), CsType.Button, draft.Noun, noun => ChangeStepNoun(macro, step, noun),
+                categories: CsNounInfo.AutomationCategories);
+            NameFunctionButton(function, "What this action controls.");
+            rows.Children.Add(Row("Function", function));
+            if (focusFunction) FocusSoon(function);
+
+            var operands = card.Actions[step].Operands = new StackPanel { Spacing = 8 };
+            if (_vm.CsNounDescFor(draft.Noun) is { } nd)
             {
-                var s = _macroDrafts[macro].Steps[step];
-                s.PreDelaySeconds = v;
-                // The wire field is 10 ms units capped at ~10.9 minutes, so echo
-                // what was actually stored instead of leaving a typed -5 or 9999
-                // on screen that the step doesn't hold.
-                if (Math.Abs(s.PreDelaySeconds - v) > 0.0005)
-                    delayBox.Text = FormatNumber(s.PreDelaySeconds);
-                RefreshMacroIndicators();
-            });
-            ToolTipService.SetToolTip(delayBox,
-                "Wait this long before running the step (10 ms resolution, up to 655 s)");
-            panel.Children.Add(Row("Delay (s)", delayBox));
-
-            panel.Children.Add(BuildMacroStepNounRow(macro, step, draft));
-
-            var nd = _vm.CsNounDescFor(draft.Noun);
-            if (nd != null)
-            {
-                var actions = MacroStepActions(nd);
+                var actions = CsMacroStep.ActionsFor(nd);
                 if (actions.Count > 1)
-                    panel.Children.Add(BuildMacroStepActionRow(macro, step, draft, actions));
-
-                if (nd.IsTargeted) panel.Children.Add(BuildTargetRows(StepTargets(macro, step), nd));
-                var operand = BuildMacroStepOperand(macro, step, nd);
-                if (operand != null) panel.Children.Add(operand);
-                if (nd.Kind == CsKind.Enum && (CsAction)draft.Action is CsAction.Inc or CsAction.Dec)
                 {
-                    var wrap = new CheckBox
+                    var operation = Choice(actions.Select(a => (a, OperationName(a, nd))).ToList(), (CsAction)draft.Action, a =>
                     {
-                        Content = "Wrap around at the ends",
-                        IsChecked = (draft.Flags & CsFlags.Wrap) != 0,
-                    };
-                    wrap.Checked += (_, _) =>
-                    { _macroDrafts[macro].Steps[step].Flags |= CsFlags.Wrap; RefreshMacroIndicators(); };
-                    wrap.Unchecked += (_, _) =>
-                    { _macroDrafts[macro].Steps[step].Flags &= ~CsFlags.Wrap; RefreshMacroIndicators(); };
-                    panel.Children.Add(wrap);
+                        draft.Action = (byte)a;
+                        draft.ResetOperands(nd);
+                        PopulateStepOperands(operands, draft, nd);
+                    }, 160);
+                    ToolTipService.SetToolTip(operation, "What it does to the function.");
+                    rows.Children.Add(Row("Operation", operation));
                 }
+                if (nd.IsTargeted) rows.Children.Add(BuildTargetRows(StepTargets(macro, step), nd));
+                rows.Children.Add(operands);
+                PopulateStepOperands(operands, draft, nd);
             }
+
+            var wait = new ValueField("s", (float)draft.PreDelaySeconds, v => { draft.PreDelaySeconds = v; RefreshMacroIndicators(); },
+                0, (float)(ushort.MaxValue * CsLimits.MacroDelayUnitSeconds), 0.1f, 2);
+            ToolTipService.SetToolTip(wait, "Delay after the previous action before this one runs.");
+            rows.Children.Add(Row("Wait Before", wait));
         }
         finally { _building = wasBuilding; }
         RefreshMacroIndicators();
     }
 
-    private FrameworkElement BuildMacroStepNounRow(int macro, int step, CsMacroStep draft)
+    /// <summary>A list is stepped through, not turned up.</summary>
+    private static string OperationName(CsAction a, CsNounDesc nd) => a switch
     {
-        var nounCombo = new ComboBox { MinWidth = 200 };
-        int selected = -1, i2 = 0;
-        foreach (var (noun, _) in MacroStepNouns())
+        CsAction.Inc when nd.Kind == CsKind.Enum => "Next",
+        CsAction.Dec when nd.Kind == CsKind.Enum => "Previous",
+        _ => ActionName(a),
+    };
+
+    private void ChangeStepNoun(int macro, int step, int noun)
+    {
+        var next = _macroDrafts[macro].Steps[step].Clone();
+        (next.Targets, next.Index) = Retarget(StepKey(macro, step), next.Noun, noun, next.Targets, next.Index);
+        next.Noun = (byte)noun;
+        if (_vm.CsNounDescFor(noun) is { } nd)
         {
-            nounCombo.Items.Add(new ComboBoxItem { Content = CsNounInfo.Name(noun), Tag = noun });
-            if (noun == draft.Noun) selected = i2;
-            i2++;
+            var actions = CsMacroStep.ActionsFor(nd);
+            if (!actions.Contains((CsAction)next.Action)) next.Action = (byte)actions.FirstOrDefault();
+            next.ResetOperands(nd);
         }
-        nounCombo.SelectedIndex = selected;
-        nounCombo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (nounCombo.SelectedItem is ComboBoxItem it && it.Tag is int noun)
-            {
-                var s = _macroDrafts[macro].Steps[step];
-                (s.Targets, s.Index) = Retarget(StepKey(macro, step), s.Noun, noun, s.Targets, s.Index);
-                s.Noun = (byte)noun;
-                var acts = _vm.CsNounDescFor(noun) is { } nd2 ? MacroStepActions(nd2) : new List<CsAction>();
-                s.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
-                s.Value = 0; s.Step = 0;
-                s.Flags &= ~CsFlags.Wrap;
-                PopulateMacroStepRows(macro, step);
-            }
-        };
-        return Row("Controls", nounCombo);
+        _macroDrafts[macro].Steps[step] = next;
+        PopulateMacroStepRows(macro, step, focusFunction: true);
     }
 
-    private FrameworkElement BuildMacroStepActionRow(int macro, int step, CsMacroStep draft,
-                                                     List<CsAction> actions)
+    /// <summary>The value, step size or wrap an operation takes.</summary>
+    private void PopulateStepOperands(StackPanel host, CsMacroStep draft, CsNounDesc nd)
     {
-        var actionCombo = new ComboBox { MinWidth = 160 };
-        int sel = 0;
-        for (int i = 0; i < actions.Count; i++)
+        bool wasBuilding = _building;
+        _building = true;
+        try
         {
-            actionCombo.Items.Add(new ComboBoxItem { Content = ActionName(actions[i]), Tag = actions[i] });
-            if ((byte)actions[i] == draft.Action) sel = i;
+            host.Children.Clear();
+            if (StepOperand(draft, nd) is { } row) host.Children.Add(row);
+            host.Visibility = Vis(host.Children.Count > 0);
         }
-        actionCombo.SelectedIndex = sel;
-        actionCombo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (actionCombo.SelectedItem is ComboBoxItem it && it.Tag is CsAction a)
-            {
-                var s = _macroDrafts[macro].Steps[step];
-                s.Action = (byte)a;
-                s.Value = 0; s.Step = 0;
-                if (a is not (CsAction.Inc or CsAction.Dec)) s.Flags &= ~CsFlags.Wrap;
-                PopulateMacroStepRows(macro, step);
-            }
-        };
-        return Row("Action", actionCombo);
+        finally { _building = wasBuilding; }
+        RefreshMacroIndicators();
     }
 
-    private static Button StepIconButton(string glyph, string tip, bool enabled, Action onClick, int column)
+    private FrameworkElement? StepOperand(CsMacroStep draft, CsNounDesc nd)
+    {
+        switch ((CsAction)draft.Action)
+        {
+            case CsAction.Set when nd.Kind == CsKind.Continuous:
+            {
+                var field = NumberOf(nd, draft.Value, v => { draft.Value = v; RefreshMacroIndicators(); });
+                ToolTipService.SetToolTip(field, $"The value to set ({RangeText(nd)}).");
+                return Row("Value", field);
+            }
+            case CsAction.Set:
+            {
+                var combo = Choice(SelectionsOf(draft.Noun, nd), draft.Value, v => { draft.Value = v; RefreshMacroIndicators(); });
+                ToolTipService.SetToolTip(combo, "The value to set.");
+                return Row("Value", combo);
+            }
+            case CsAction.Inc or CsAction.Dec when nd.Kind == CsKind.Continuous:
+            {
+                bool octaves = CsWire.UnitStepsInOctaves(nd.Unit);
+                double usual = CsWire.DefaultStep(nd.Unit);
+                var field = new ValueField(octaves ? "oct" : CsWire.UnitSymbol(nd.Unit),
+                    (float)(draft.Step == 0 ? usual : CsWire.DecodeStep(draft.Step, nd.Unit)),
+                    v => { draft.Step = CsWire.EncodeStep(v, nd.Unit); RefreshMacroIndicators(); },
+                    0, (float)CsWire.DecodeStep(short.MaxValue, nd.Unit), (float)(octaves ? usual : CsWire.FieldStep(nd.Unit)), octaves ? 3 : CsWire.Decimals(nd.Unit));
+                ToolTipService.SetToolTip(field, octaves ? "How far each run moves it, in octaves." : "How far each run moves it.");
+                return Row("Step Size", field);
+            }
+            case CsAction.Inc or CsAction.Dec when nd.Kind == CsKind.Enum:
+                return FlagBox("Wrap Around", "Step past the last position back to the first.", draft.Flags.HasFlag(CsFlags.Wrap), on =>
+                {
+                    if (on) draft.Flags |= CsFlags.Wrap; else draft.Flags &= ~CsFlags.Wrap;
+                    RefreshMacroIndicators();
+                });
+            default:
+                return null;   // Toggle and Trigger take no operand
+        }
+    }
+
+    /// <summary>What an on/off function or a list can be set to or read as.</summary>
+    private List<(short, string)> SelectionsOf(int noun, CsNounDesc nd) => nd.Kind == CsKind.Bool
+        ? new List<(short, string)> { (1, CsNounInfo.BoolLabel(noun, true)), (0, CsNounInfo.BoolLabel(noun, false)) }
+        : Enumerable.Range(0, Math.Max(1, (int)nd.EnumCount)).Select(i => ((short)i, EnumLabel(noun, i))).ToList();
+
+    private static string RangeText(CsNounDesc nd) =>
+        $"{CsWire.FormatValue(CsWire.DecodeValue(nd.MinQ, nd.Unit), nd.Unit)} to {CsWire.FormatValue(CsWire.DecodeValue(nd.MaxQ, nd.Unit), nd.Unit)}";
+
+    /// <summary>A field for a value inside a function's range.</summary>
+    private static ValueField NumberOf(CsNounDesc nd, short value, Action<short> commit) =>
+        new(CsWire.UnitSymbol(nd.Unit), (float)CsWire.DecodeValue(value, nd.Unit), v => commit(CsWire.EncodeValue(v, nd.Unit)),
+            (float)CsWire.DecodeValue(nd.MinQ, nd.Unit), (float)CsWire.DecodeValue(nd.MaxQ, nd.Unit),
+            (float)CsWire.FieldStep(nd.Unit), CsWire.Decimals(nd.Unit), 88);
+
+    private ComboBox Choice<T>(IReadOnlyList<(T Value, string Label)> items, T selected, Action<T> pick, double minWidth = 120)
+    {
+        var combo = new ComboBox { MinWidth = minWidth };
+        foreach (var (_, label) in items) combo.Items.Add(label);
+        combo.SelectedIndex = items.ToList().FindIndex(i => EqualityComparer<T>.Default.Equals(i.Value, selected));
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (!_building && combo.SelectedIndex >= 0) pick(items[combo.SelectedIndex].Value);
+        };
+        return combo;
+    }
+
+    private CheckBox FlagBox(string label, string tip, bool on, Action<bool> set)
+    {
+        var box = new CheckBox { Content = label, IsChecked = on };
+        void Send(bool value) { if (!_building) set(value); }
+        box.Checked += (_, _) => Send(true);
+        box.Unchecked += (_, _) => Send(false);
+        ToolTipService.SetToolTip(box, tip);
+        return box;
+    }
+
+    /// <summary>Its caption is the choice, so a screen reader needs the row's name
+    /// before it.</summary>
+    private static void NameFunctionButton(DropDownButton button, string tip)
+    {
+        AutomationProperties.SetName(button, $"Function, {button.Content}");
+        ToolTipService.SetToolTip(button, tip);
+    }
+
+    /// <summary>Once the menu it was opened from has closed.</summary>
+    private void FocusSoon(Control control) => DispatcherQueue.TryEnqueue(() => control.Focus(FocusState.Programmatic));
+
+    private static Button StepIconButton(string glyph, string name, Action onClick, string? tip = null)
     {
         var b = new Button
         {
             Content = new FontIcon { Glyph = glyph, FontSize = 12 },
             Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(6, 2, 6, 2),
-            IsEnabled = enabled,
+            Padding = new Thickness(6),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTipService.SetToolTip(b, tip);
+        AutomationProperties.SetName(b, name);
+        ToolTipService.SetToolTip(b, tip ?? name);
         b.Click += (_, _) => onClick();
-        Grid.SetColumn(b, column);
         return b;
     }
 
-    private FrameworkElement? BuildMacroStepOperand(int macro, int step, CsNounDesc nd)
+    /// <summary>Append an action that is already valid: one new card joins the list,
+    /// nothing else is touched.</summary>
+    private void AddMacroStep(int idx)
     {
-        var draft = _macroDrafts[macro].Steps[step];
-        var action = (CsAction)draft.Action;
-
-        // Every one of these writes the draft, so each has to re-run the dirty
-        // check: the card's Apply button is enabled from it.
-        if (action is CsAction.Inc or CsAction.Dec)
+        var macro = _macroDrafts[idx];
+        if (macro.StepCount >= _vm.CsMacroStepMax || !_macroCards.TryGetValue(idx, out var card)) return;
+        int at = macro.StepCount;
+        var step = new CsMacroStep();
+        if (MacroStepNouns() is { Count: > 0 } nouns && _vm.CsNounDescFor(nouns[0]) is { } nd)
         {
-            string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Step (octaves)"
-                : nd.Unit == CsUnit.None ? "Step (positions)" : StepLabel(nd.Unit);
-            var box = NumberField(CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
-            {
-                _macroDrafts[macro].Steps[step].Step = CsWire.EncodeStep(v, nd.Unit);
-                RefreshMacroIndicators();
-            });
-            return Row(label, box);
+            step.Noun = (byte)nouns[0];
+            step.Action = (byte)CsMacroStep.ActionsFor(nd)[0];
+            (step.Targets, step.Index) = Retarget(StepKey(idx, at), null, nouns[0], 0, 0);
+            step.ResetOperands(nd);
         }
-        if (action != CsAction.Set) return null;   // Toggle / Trigger take no operand
-
-        if (nd.Kind == CsKind.Bool)
-        {
-            var combo = new ComboBox { MinWidth = 120 };
-            combo.Items.Add(new ComboBoxItem { Content = "Off", Tag = (short)0 });
-            combo.Items.Add(new ComboBoxItem { Content = "On", Tag = (short)1 });
-            combo.SelectedIndex = draft.Value != 0 ? 1 : 0;
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (_building) return;
-                if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
-                {
-                    _macroDrafts[macro].Steps[step].Value = v;
-                    RefreshMacroIndicators();
-                }
-            };
-            return Row("Value", combo);
-        }
-        if (nd.Kind == CsKind.Enum)
-        {
-            var combo = new ComboBox { MinWidth = 120 };
-            for (int i = 0; i < Math.Max(1, (int)nd.EnumCount); i++)
-                combo.Items.Add(new ComboBoxItem { Content = EnumLabel(draft.Noun, i), Tag = (short)i });
-            combo.SelectedIndex = Math.Clamp((int)draft.Value, 0, Math.Max(0, nd.EnumCount - 1));
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (_building) return;
-                if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
-                {
-                    _macroDrafts[macro].Steps[step].Value = v;
-                    RefreshMacroIndicators();
-                }
-            };
-            return Row("Value", combo);   // a step's noun is never the macro noun
-        }
-        var num = NumberField(CsWire.DecodeValue(draft.Value, nd.Unit), nd.Unit, v =>
-        {
-            _macroDrafts[macro].Steps[step].Value = CsWire.EncodeValue(v, nd.Unit);
-            RefreshMacroIndicators();
-        });
-        return Row(ValueLabel(nd.Unit), num);
+        macro.Steps[at] = step;
+        macro.StepCount++;
+        AppendActionCard(idx, card);
+        UpdateMacroStepChrome(idx);
     }
 
-    private FrameworkElement BuildMacroApplyRow(int idx)
+    /// <summary>Remove an action. The ones after it shift up, so their cards are
+    /// refilled and the now-surplus last card is dropped.</summary>
+    private void RemoveMacroStep(int idx, int step)
     {
-        var panel = new StackPanel
+        var macro = _macroDrafts[idx];
+        if (step >= macro.StepCount || !_macroCards.TryGetValue(idx, out var card)) return;
+        Array.Copy(macro.Steps, step + 1, macro.Steps, step, macro.Steps.Length - step - 1);
+        macro.Steps[^1] = new CsMacroStep();
+        macro.StepCount--;
+        DropLastAction(idx, card);
+        ClearChannelNotes(idx);
+        for (int s = step; s < macro.StepCount; s++) PopulateMacroStepRows(idx, s);
+        UpdateMacroStepChrome(idx);
+        // The button that did this went with the last card.
+        if (step == macro.StepCount) FocusSoon(card.AddAction);
+    }
+
+    /// <summary>Swap an action with its neighbour: both cards are refilled in place.</summary>
+    private void MoveMacroStep(int idx, int step, int delta)
+    {
+        var macro = _macroDrafts[idx];
+        int dest = step + delta;
+        if (step >= macro.StepCount || dest < 0 || dest >= macro.StepCount) return;
+        (macro.Steps[step], macro.Steps[dest]) = (macro.Steps[dest], macro.Steps[step]);
+        ClearChannelNotes(idx);
+        PopulateMacroStepRows(idx, step);
+        PopulateMacroStepRows(idx, dest);
+        UpdateMacroStepChrome(idx);
+    }
+
+    /// <summary>What a function change dropped is noted by position, so the notes go
+    /// before positions change, and once the edit is sent.</summary>
+    private void ClearChannelNotes(int idx)
+    {
+        foreach (var key in MacroTargetKeys(idx)) _droppedChannels.Remove(key);
+        RefreshTargetViews();
+    }
+
+    /// <summary>What an action may change: everything that takes one of its
+    /// operations, less running an automation, which cannot nest, and Browse/Adjust,
+    /// which acts on whatever is on the display. The device refuses both.</summary>
+    private List<int> MacroStepNouns() => Enumerable.Range(0, _vm.CsNounDescs.Count)
+        .Where(n => n is not ((int)CsNoun.Macro or (int)CsNoun.PageValue)
+                    && _vm.CsNounDescs[n] is { IsBindable: true } nd && CsMacroStep.ActionsFor(nd).Count > 0)
+        .ToList();
+
+    // ── Apply, remove, run ───────────────────────────────────────────────────
+
+    private Grid BuildMacroApplyRow(int idx, AutomationCard card)
+    {
+        var row = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        card.Problem = WarningLine("");
+        card.Problem.VerticalAlignment = VerticalAlignment.Center;
+        card.Revert = new Button { Content = "Revert" };
+        card.Revert.Click += (_, _) =>
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Margin = new Thickness(0, 6, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        var revert = new Button { Content = "Revert" };
-        revert.Click += (_, _) =>
-        {
+            // Nothing to go back to: it was only ever here.
+            if (!MacroLive(idx)) { RemoveMacro(idx); return; }
+            _macroNotices.Remove(idx);
             SeedMacroDraftFrom(idx);
             SyncMacroCard(idx);
         };
-        var apply = new Button { Content = "Apply", Style = AccentStyle };
-        apply.Click += (_, _) => _ = ApplyMacroAsync(idx);
-        _macroApply[idx] = apply;
-        panel.Children.Add(revert);
-        panel.Children.Add(apply);
-        return panel;
-    }
-
-    private void CommitMacroName(int idx, string text)
-    {
-        _macroDrafts[idx].Name = (text ?? "").Trim();
-        RefreshMacroIndicators();
+        card.Apply = new Button { Content = "Apply", Style = AccentStyle };
+        card.Apply.Click += (_, _) => _ = WriteMacroAsync(idx);
+        Grid.SetColumn(card.Revert, 1);
+        Grid.SetColumn(card.Apply, 2);
+        row.Children.Add(card.Problem);
+        row.Children.Add(card.Revert);
+        row.Children.Add(card.Apply);
+        return row;
     }
 
     private void OnAddMacroClick(object sender, RoutedEventArgs e)
     {
         int idx = FirstFreeMacro();
         if (idx < 0) return;
-        _macroDrafts[idx] = new CsMacro();
+        _macroDrafts[idx] = new CsMacro { Name = $"Automation {idx + 1}" };
+        _triggerDrafts[idx] = new CsAutoTrigger();
+        _macroNotices.Remove(idx);
         _macroAdded.Add(idx);
         _macroExpanded.Add(idx);
         InsertMacroCard(idx);
-        if (_macroCards.TryGetValue(idx, out var card)) Reveal.Bring(card);
+        Reveal.Bring(_macroCards[idx].Root);
+        FocusSoon(_macroCards[idx].Name);
     }
 
-    private async void RemoveMacro(int idx)
+    private void RemoveMacro(int idx)
     {
-        bool wasLive = _vm.CsMacros[idx].IsConfigured;
+        if (_applyingMacro != null) return;
         _macroDrafts[idx] = new CsMacro();
+        _triggerDrafts[idx] = new CsAutoTrigger();
+        _macroNotices.Remove(idx);
         _macroAdded.Remove(idx);
         _macroExpanded.Remove(idx);
         RemoveMacroCard(idx);
-        if (!wasLive) return;
-
-        byte status = await Task.Run(() => _vm.SetCsMacro(idx, new CsMacro()));
-        SeedMacroDraftFrom(idx);
-        if (MacroShown(idx) && !_macroCards.ContainsKey(idx)) InsertMacroCard(idx);
-        RefreshStatusIndicators();
-        RaiseStateChanged();
-        if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
+        FocusSoon(AddMacroButton);
+        if (MacroLive(idx)) _ = WriteMacroAsync(idx, removing: true);
     }
 
-    /// <summary>Append a step: one new card joins the step host, nothing else in the
-    /// macro card is touched.</summary>
-    private void AddMacroStep(int idx)
-    {
-        var macro = _macroDrafts[idx];
-        if (macro.StepCount >= _vm.CsMacroStepMax) return;
-        if (!_macroStepHosts.TryGetValue(idx, out var host)) { SyncMacroCard(idx); return; }
-
-        var step = new CsMacroStep();
-        var noun = MacroStepNouns().FirstOrDefault();
-        if (noun.nd != null)
-        {
-            step.Noun = (byte)noun.noun;
-            var acts = MacroStepActions(noun.nd);
-            step.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
-            (step.Targets, step.Index) = Retarget(StepKey(idx, macro.StepCount), null, noun.noun, 0, 0);
-        }
-        int at = macro.StepCount;
-        macro.Steps[at] = step;
-        macro.StepCount++;
-
-        _building = true;
-        try { host.Children.Add(BuildMacroStepCard(idx, at)); }
-        finally { _building = false; }
-        UpdateMacroStepChrome(idx);
-    }
-
-    /// <summary>Remove a step. The steps after it shift up one, so their cards are
-    /// refilled with the shifted data and the now-surplus last card is dropped —
-    /// the cards above the removal never move.</summary>
-    private void RemoveMacroStep(int idx, int step)
-    {
-        var macro = _macroDrafts[idx];
-        if (step < 0 || step >= macro.StepCount) return;
-        if (!_macroStepHosts.TryGetValue(idx, out var host)) { SyncMacroCard(idx); return; }
-
-        ClearStepNotes(idx);
-        for (int s = step; s < macro.StepCount - 1; s++)
-            macro.Steps[s] = macro.Steps[s + 1];
-        macro.Steps[macro.StepCount - 1] = new CsMacroStep();
-        macro.StepCount--;
-
-        int last = host.Children.Count - 1;
-        if (last >= 0)
-        {
-            host.Children.RemoveAt(last);
-            RemoveStepHandles(idx, last);
-        }
-        for (int s = step; s < macro.StepCount; s++) PopulateMacroStepRows(idx, s);
-        UpdateMacroStepChrome(idx);
-    }
-
-    /// <summary>Swap a step with its neighbour: both cards are refilled with the
-    /// swapped data in place, so neither card is recreated.</summary>
-    private void MoveMacroStep(int idx, int step, int delta)
-    {
-        var macro = _macroDrafts[idx];
-        int dest = step + delta;
-        if (step < 0 || step >= macro.StepCount || dest < 0 || dest >= macro.StepCount) return;
-        ClearStepNotes(idx);
-        (macro.Steps[step], macro.Steps[dest]) = (macro.Steps[dest], macro.Steps[step]);
-        PopulateMacroStepRows(idx, step);
-        PopulateMacroStepRows(idx, dest);
-        UpdateMacroStepChrome(idx);
-    }
-
-    /// <summary>What a function change dropped is noted by a step's position, which
-    /// is about to change.</summary>
-    private void ClearStepNotes(int idx)
-    {
-        for (int s = 0; s < CsLimits.MaxMacroSteps; s++) _droppedChannels.Remove(StepKey(idx, s));
-        RefreshTargetViews();
-    }
-
-    private async Task ApplyMacroAsync(int idx)
+    /// <summary>Send an automation's drafts. A refused edit stays in the card to be
+    /// corrected; a refused removal shows the automation again.</summary>
+    private async Task WriteMacroAsync(int idx, bool removing = false)
     {
         if (_applyingMacro != null) return;
         _applyingMacro = idx;
+        _macroNotices.Remove(idx);
+        ClearChannelNotes(idx);
         RefreshMacroIndicators();
+        UpdateMacrosChrome();
 
+        ulong? generation = _vm.CsGeneration;
+        bool wasEnabled = _vm.CsTriggers[idx].IsEnabled;
         var macro = _macroDrafts[idx].Clone();
-        byte status = await Task.Run(() => _vm.SetCsMacro(idx, macro));
+        var trigger = _triggerDrafts[idx].Clone();
+        byte status;
+        try { status = await Task.Run(() => _vm.SetCsMacro(idx, macro, trigger)); }
+        finally { _applyingMacro = null; }
 
-        _applyingMacro = null;
-        // A refused one is put back as it was on the device; the draft stays, so
-        // the user still has their whole sequence to correct.
-        if (status == CsStatus.Success) SeedMacroDraftFrom(idx);
-        SyncMacroCard(idx);
-        // Bindings and remote buttons that fire a macro show its name.
+        // Another device's records may have arrived meanwhile, and this result is not
+        // theirs. None at all means this device would not say what it kept.
+        if (_vm.CsGeneration is not { } now || now == generation)
+        {
+            bool ok = status == CsStatus.Success;
+            // What was typed while this was on its way stays staged.
+            if ((ok || removing) && _macroDrafts[idx].WireEquals(macro) && _triggerDrafts[idx].WireEquals(trigger))
+            {
+                // The editor's rows hold on to the drafts, so those stay unless the
+                // device kept something else.
+                bool kept = !MacroDirty(idx);
+                if (kept) NoteMacroSeeds(idx);
+                else SeedMacroDraftFrom(idx);
+                if (ok) _macroAdded.Remove(idx);
+                if (!MacroShown(idx)) RemoveMacroCard(idx);
+                else if (!_macroCards.ContainsKey(idx)) InsertMacroCard(idx);
+                else if (!kept) SyncMacroCard(idx);
+            }
+            else NoteMacroSeeds(idx);
+            if (!ok)
+                _macroNotices[idx] = CsStatus.AutomationMessage(status) + "."
+                    + (wasEnabled && !_vm.CsTriggers[idx].IsEnabled ? " It will not start by itself until it is applied again." : "");
+        }
+        UpdateMacrosChrome();
+        // Bindings and remote buttons that run an automation show its name.
         RefreshStatusIndicators();
         RaiseStateChanged();
-        if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
     }
 
     private async void FireMacro(int idx)
     {
-        // Firing the running macro cancels it at its current step boundary; the
-        // Run button doubles as Stop while it is the one running.
+        // Firing the running one cancels it at its current action; the Run button
+        // doubles as Stop while it is the one running.
         bool running = _vm.CsRunningMacro == idx;
+        ulong? generation = _vm.CsGeneration;
+        _macroNotices.Remove(idx);
         byte status = await Task.Run(() => running ? Cancel() : _vm.CsMacroFire(idx));
+        if (_vm.CsGeneration != generation) return;
+        if (status != CsStatus.Success) _macroNotices[idx] = CsStatus.AutomationMessage(status) + ".";
+        else if (!running) StartMacroPoll();
         RefreshMacroIndicators();
-        if (!running)
-        {
-            if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
-            else StartMacroPoll();
-        }
 
         byte Cancel() { _vm.CsMacroCancel(); return CsStatus.Success; }
     }
 
-    /// <summary>Poll the extended status while a macro runs. Macro progress is the
-    /// one piece of CS state the firmware doesn't push a notification for, and a
-    /// sequence with long pre-delays can run for minutes.</summary>
+    /// <summary>Poll the extended status while an automation runs. Its progress is
+    /// the one piece of CS state the firmware doesn't push a notification for, and a
+    /// sequence with long waits can run for minutes.</summary>
     private void StartMacroPoll()
     {
+        if (!IsLoaded) return;
         _macroPoll ??= DispatcherQueue.CreateTimer();
         if (_macroPoll.IsRunning) return;
         _macroPollTicks = 0;
@@ -720,209 +815,94 @@ public sealed partial class ControlSurfacesPanel
         RefreshMacroIndicators();
         if (!alive || _vm.CsRunningMacro == null) { StopMacroPoll(); return; }
 
-        // A step's pre-delay reaches ~10.9 minutes, so a macro can legitimately
+        // An action's wait reaches ~10.9 minutes, so an automation can legitimately
         // run for a long time. Watch it closely at first, then ease off rather
         // than keep a twice-a-second transfer going for minutes.
         if (++_macroPollTicks == MacroPollFastTicks)
             sender.Interval = TimeSpan.FromMilliseconds(MacroPollSlowMs);
     }
 
-    private bool MacroDirty(int idx) => !_macroDrafts[idx].WireEquals(_vm.CsMacros[idx]);
-
-    /// <summary>A step the device would refuse for its channels.</summary>
-    private bool MacroHasProblem(int idx) =>
-        _macroDrafts[idx].Steps.Take(_macroDrafts[idx].StepCount).Any(s => TargetProblem(s.Noun, s.Targets, s.Index) != null);
-
-    private string MacroSummary(int idx)
-    {
-        var m = _macroDrafts[idx];
-        if (m.StepCount == 0) return "No steps";
-        double total = 0;
-        for (int s = 0; s < m.StepCount; s++) total += m.Steps[s].PreDelaySeconds;
-        string steps = $"{m.StepCount} step{(m.StepCount == 1 ? "" : "s")}";
-        return total > 0 ? $"{steps}  ·  {FormatNumber(total)} s total delay" : steps;
-    }
-
-    private string MacroStatusText(int idx)
-    {
-        if (_vm.CsRunningMacro == idx) return "Running";
-        if (MacroDirty(idx)) return "Pending";
-        byte health = _vm.CsExtStatus?.MacroHealth(idx) ?? CsStatus.Success;
-        return health == CsStatus.Success ? "Ready" : "Invalid";
-    }
-
-    private Color MacroStatusColor(int idx) => MacroStatusText(idx) switch
-    {
-        "Running" => Color.FromArgb(255, 100, 200, 140),
-        "Ready" => Color.FromArgb(255, 140, 160, 180),
-        _ => Color.FromArgb(255, 240, 180, 90),
-    };
-
-    /// <summary>Nouns a macro step may drive: everything accepting one of the step
-    /// actions, minus the macro noun itself (steps may not fire macros) and
-    /// Browse/Adjust (a stored sequence that edits whatever happens to be on the
-    /// display's screen is non-deterministic, and the firmware rejects it at step
-    /// validation for exactly that reason).</summary>
-    private IEnumerable<(int noun, CsNounDesc nd)> MacroStepNouns()
-    {
-        for (int n = 0; n < _vm.CsNounDescs.Count; n++)
-        {
-            if (n is (int)CsNoun.Macro or (int)CsNoun.PageValue) continue;
-            var nd = _vm.CsNounDescs[n];
-            if (nd == null || !nd.IsBindable) continue;
-            if (MacroStepActions(nd).Count == 0) continue;
-            yield return (n, nd);
-        }
-    }
-
-    /// <summary>The macro-step action subset a noun accepts: SET, TOGGLE, INC, DEC
-    /// or TRIGGER.</summary>
-    private static List<CsAction> MacroStepActions(CsNounDesc nd)
-    {
-        var subset = new[] { CsAction.Set, CsAction.Toggle, CsAction.Inc, CsAction.Dec, CsAction.Trigger };
-        return subset.Where(nd.SupportsAction).ToList();
-    }
-
-    // ── Shared card chrome ───────────────────────────────────────────────────
-
-    /// <summary>The macro card header: tinted glyph badge, title + summary,
-    /// an optional inline action button, a status pill and a delete button. Same
-    /// shape as a binding card's header so the sections read as one list.
-    /// The pill and the two text blocks come back out so an edit can refresh them
-    /// in place instead of rebuilding the card (which would drop typing focus).</summary>
-    private FrameworkElement BuildRecordHeader(string glyph, Color accent, string title, string summary,
-                                               string statusText, Color statusColor, Action onDelete,
-                                               FrameworkElement? extra,
-                                               out (Border Pill, Ellipse Dot, TextBlock Label) pill,
-                                               out (TextBlock Title, TextBlock Summary) labels)
-    {
-        var grid = new Grid { ColumnSpacing = 10, Padding = new Thickness(0, 8, 0, 8) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var badge = new Border
-        {
-            Width = 34,
-            Height = 34,
-            CornerRadius = new CornerRadius(8),
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(Color.FromArgb(0x2A, accent.R, accent.G, accent.B)),
-            Child = new FontIcon
-            {
-                Glyph = glyph,
-                FontSize = 15,
-                Foreground = new SolidColorBrush(accent),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
-        Grid.SetColumn(badge, 0);
-        grid.Children.Add(badge);
-
-        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
-        var titleText = new TextBlock
-        {
-            Text = title,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        var summaryText = new TextBlock
-        {
-            Text = summary,
-            FontSize = 11,
-            Foreground = SecondaryBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        stack.Children.Add(titleText);
-        stack.Children.Add(summaryText);
-        labels = (titleText, summaryText);
-        Grid.SetColumn(stack, 1);
-        grid.Children.Add(stack);
-
-        if (extra != null)
-        {
-            extra.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(extra, 2);
-            grid.Children.Add(extra);
-        }
-
-        var dot = new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
-        var label = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        content.Children.Add(dot);
-        content.Children.Add(label);
-        var capsule = new Border
-        {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(9, 3, 9, 4),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = content,
-        };
-        pill = (capsule, dot, label);
-        SetPill(pill, statusText, statusColor);
-        Grid.SetColumn(capsule, 3);
-        grid.Children.Add(capsule);
-
-        var del = new Button
-        {
-            Content = new FontIcon { Glyph = "", FontSize = 14 },
-            Background = new SolidColorBrush(Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(6),
-        };
-        ToolTipService.SetToolTip(del, "Remove");
-        del.Click += (_, _) => onDelete();
-        Grid.SetColumn(del, 4);
-        grid.Children.Add(del);
-
-        return grid;
-    }
-
-    // ── Status refresh ───────────────────────────────────────────────────────
-
-    /// <summary>Refresh the macro cards' status pills and buttons. Card
-    /// bodies are left alone, so an open editor keeps its focus and scroll.</summary>
-    private void RefreshMacroIndicators()
-    {
-        foreach (var (idx, pill) in _macroPills)
-            SetPill(pill, MacroStatusText(idx), MacroStatusColor(idx));
-        foreach (var (idx, labels) in _macroLabels)
-        {
-            labels.Title.Text = MacroTitle(idx);
-            labels.Summary.Text = MacroSummary(idx);
-        }
-        foreach (var (idx, apply) in _macroApply)
-        {
-            // Writing a macro is up to eight deferred SETs, which can take a
-            // noticeable moment; say so rather than just going grey.
-            bool inFlight = _applyingMacro == idx;
-            apply.Content = inFlight ? "Applying…" : "Apply";
-            apply.IsEnabled = MacroDirty(idx) && _applyingMacro == null && !MacroHasProblem(idx);
-        }
-        foreach (var (idx, fire) in _macroFireButtons)
-        {
-            // Running a macro mid-write would fire a half-written sequence.
-            bool running = _vm.CsRunningMacro == idx;
-            fire.IsEnabled = (_vm.CsMacros[idx].StepCount > 0 || running)
-                             && _applyingMacro == null;
-            fire.Content = running ? "Stop" : "Run";
-            // Run fires what the device holds, not the draft on screen — worth
-            // saying while the card has edits that haven't been applied.
-            ToolTipService.SetToolTip(fire, running ? "Stop the running macro"
-                : MacroDirty(idx) ? "Runs the version on the device — apply your changes first"
-                : "Run this macro on the device");
-        }
-    }
-
-    /// <summary>Stop the macro-progress poll when the window closes.</summary>
+    /// <summary>Stop the progress poll when the page goes.</summary>
     private void StopMacroPoll()
     {
         if (_macroPoll == null) return;
         _macroPoll.Stop();
         _macroPoll.Tick -= OnMacroPollTick;
+    }
+
+    // ── Status refresh ───────────────────────────────────────────────────────
+
+    private bool MacroDirty(int idx) =>
+        !_macroDrafts[idx].WireEquals(_vm.CsMacros[idx]) || !_triggerDrafts[idx].WireEquals(_vm.CsTriggers[idx]);
+
+    private string MacroSummary(int idx)
+    {
+        if (_vm.CsExtStatus is { } run && _vm.CsRunningMacro == idx) return CsAutomationText.Running(_vm.CsMacros[idx], run.MacroStep);
+        var live = _vm.CsAutoStatus;
+        return AutomationWords.Automation(_macroDrafts[idx], _triggerDrafts[idx],
+            new(_vm.CsTriggers[idx].IsConfigured, live?.IsPending(idx) == true, live?.FireCount[idx] ?? 0));
+    }
+
+    private (string Text, Color Color) MacroState(int idx) =>
+        _vm.CsRunningMacro == idx ? ("Running", RunningGreen)
+        : MacroDirty(idx) ? ("Pending", WarningAmber)
+        : _vm.CsAutomationFault(idx) != null ? ("Invalid", WarningAmber)
+        : MacroStopped(idx) ? ("Stopped", WarningAmber)
+        : ("Ready", IdleGrey);
+
+    /// <summary>Restate every card's header, buttons and summaries. The editors are
+    /// left alone, so an open one keeps its focus and scroll.</summary>
+    private void RefreshMacroIndicators()
+    {
+        bool connected = _vm.IsDeviceConnected, busy = _applyingMacro != null;
+        foreach (var (idx, card) in _macroCards)
+        {
+            if (!card.Built) continue;
+            var macro = _macroDrafts[idx];
+            var trigger = _triggerDrafts[idx];
+            bool running = _vm.CsRunningMacro == idx, dirty = MacroDirty(idx);
+
+            var (state, color) = MacroState(idx);
+            SetPill(card.Pill, state, color);
+            card.Title.Text = MacroTitle(idx);
+            card.Summary.Text = MacroSummary(idx);
+            var tint = running ? RunningGreen : trigger.IsEnabled && _vm.CsAutoStatus?.Armed == false ? IdleGrey : AutomationPurple;
+            card.Icon.Glyph = running ? GlyphRunning : trigger.IsEnabled ? GlyphBolt : GlyphList;
+            card.Icon.Foreground = new SolidColorBrush(tint);
+            card.Badge.Background = new SolidColorBrush(Color.FromArgb(0x2A, tint.R, tint.G, tint.B));
+            for (int s = 0; s < card.Actions.Count && s < macro.StepCount; s++)
+                card.Actions[s].Summary.Text = AutomationWords.Action(macro.Steps[s]);
+
+            SetNotice(card.Notice, _macroNotices.GetValueOrDefault(idx)
+                ?? (_vm.CsAutomationFault(idx) is { } fault ? CsStatus.AutomationMessage(fault) + "." : ""));
+            string? problem = dirty ? CsAutomationText.Problem(macro, trigger, (n, t, b) => TargetProblem(n, t, (byte)b)) : null;
+            card.Problem.Text = problem == null ? "" : problem + ".";
+
+            // Writing one is up to eleven deferred SETs, which can take a noticeable
+            // moment; say so rather than just going grey.
+            card.Apply.Content = _applyingMacro == idx ? "Applying…" : "Apply";
+            card.Apply.IsEnabled = dirty && !busy && connected && problem == null;
+            card.Revert.IsEnabled = dirty && !busy;
+            card.Delete.IsEnabled = !busy && (connected || !MacroLive(idx));
+
+            // Run fires what the device holds, not the draft on screen, which is
+            // worth saying while the card has edits that haven't been applied.
+            card.Run.Content = running ? "Stop" : "Run";
+            card.Run.IsEnabled = connected && (running || (!busy && _vm.CsMacros[idx].StepCount > 0));
+            string run = running ? "Stop this automation" : "Run this automation now";
+            AutomationProperties.SetName(card.Run, run);
+            ToolTipService.SetToolTip(card.Run, dirty && !running ? run + ", as it was last applied" : run);
+
+            RefreshTriggerEditor(idx, card);
+        }
+    }
+
+    /// <summary>Show a line and have a screen reader speak it, or take it away.</summary>
+    private static void SetNotice(TextBlock line, string text)
+    {
+        line.Visibility = Vis(text.Length > 0);
+        if (line.Text == text) return;
+        line.Text = text;
+        if (text.Length > 0) FrameworkElementAutomationPeer.CreatePeerForElement(line)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 }

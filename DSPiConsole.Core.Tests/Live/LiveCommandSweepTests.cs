@@ -1195,7 +1195,7 @@ public sealed partial class LiveCommandSweepTests
         {
             byte status = _d.SetCsBinding(slot, new CsBinding { Type = CsType.Ir, Gpio0 = pin, Gpio1 = CsLimits.GpioUnused });
             if (status != CsStatus.Success) { Fail($"IR receiver on GPIO {pin}: status {status}"); return; }
-            bool armed = _d.CsIrLearnArm();
+            bool armed = _d.CsIrLearnArm() == CsStatus.Success;
             var learn = _d.CsIrLearnRead();
             if (armed && learn?.State == CsIrLearnState.Armed)
             {

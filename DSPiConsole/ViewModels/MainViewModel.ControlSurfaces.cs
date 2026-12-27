@@ -12,7 +12,7 @@ namespace DSPiConsole.ViewModels;
 /// Control Surfaces + IR remote state and device orchestration (firmware CS page,
 /// caps v27 and later). The whole editor is caps-driven: we probe the caps header +
 /// per-noun descriptors, then read the binding slots, slot names, IR command
-/// sub-slots, macros, and the display config and its page table, every count from
+/// sub-slots, automations, and the display config and its page table, every count from
 /// the device.
 ///
 /// <para>Every write applies at once and the device stores it by itself. So the
@@ -241,6 +241,7 @@ public partial class MainViewModel
             _csNames = Fill(NewEmptyNames(), tables.Names);
             _csIrCommands = Fill(NewEmptyIrCommands(), tables.IrCommands);
             _csMacros = Fill(NewEmptyMacros(), tables.Macros);
+            _csTriggers = Fill(NewEmptyTriggers(), tables.Triggers);
             _csDisplayCfg = tables.DisplayCfg ?? new CsDisplayCfg();
             _csDisplayPages = Fill(NewEmptyDisplayPages(), tables.DisplayPages);
             _csDisplayMaxPages = (byte)(tables.DisplayPages?.Count ?? 0);
@@ -250,6 +251,7 @@ public partial class MainViewModel
             // Live state, not configuration: a miss here only shows late.
             _csStatus = _device.GetCsStatus();
             _csExtStatus = CsMacrosSupported ? _device.GetCsExtStatus() : null;
+            _csAutoStatus = CsAutomationsSupported ? _device.GetCsAutoStatus() : null;
             _csDisplayStatus = (CsDisplaySupported ? _device.GetCsDisplayStatus() : null) ?? new CsDisplayStatus();
             RefreshCsAux();
             PublishCsReload(true);
@@ -268,6 +270,7 @@ public partial class MainViewModel
         ControlSurfacesSupported = supported;
         OnPropertyChanged(nameof(CsStatus));
         OnPropertyChanged(nameof(CsExtStatus));
+        OnPropertyChanged(nameof(CsAutoStatus));
         OnPropertyChanged(nameof(CsDisplayCfg));
         OnPropertyChanged(nameof(CsDisplayStatus));
         // A refusal reported against the last device doesn't describe this one.
@@ -292,11 +295,13 @@ public partial class MainViewModel
         _csNames = NewEmptyNames();
         _csIrCommands = NewEmptyIrCommands();
         _csMacros = NewEmptyMacros();
+        _csTriggers = NewEmptyTriggers();
         _csDisplayCfg = new CsDisplayCfg();
         _csDisplayPages = NewEmptyDisplayPages();
         _csDisplayMaxPages = _csDisplayModelCount = 0;
         _csStatus = null;
         _csExtStatus = null;
+        _csAutoStatus = null;
         _csDisplayStatus = new CsDisplayStatus();
     }
 
@@ -450,14 +455,15 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// Write a whole macro. Steps go over one at a time, so nothing may run them
+    /// Write a whole automation. Steps go over one at a time, so nothing may run them
     /// while they are half written: a run in progress is cancelled, and a trigger
     /// that could start one is switched off for the duration. The changed steps go
-    /// first, then the header with the final step count. A refused edit puts the old
-    /// macro and its trigger back; a removed macro loses its trigger too. A trigger
-    /// the device cannot use starts nothing, and stays as it is.
+    /// first, then the header with the final step count, then the trigger. A refused
+    /// edit puts the old macro and its trigger back. A trigger the device cannot use
+    /// starts nothing, and stays as it is. A null <paramref name="start"/> keeps the
+    /// trigger the device holds, which a removed macro loses.
     /// </summary>
-    public byte SetCsMacro(int idx, CsMacro macro)
+    public byte SetCsMacro(int idx, CsMacro macro, CsAutoTrigger? start = null)
     {
         const byte ok = DSPiConsole.Core.Models.CsStatus.Success;
         const byte failed = DSPiConsole.Core.Models.CsStatus.TransferFailed;
@@ -466,45 +472,55 @@ public partial class MainViewModel
             if (_csGeneration is not { } generation || generation != _device.Generation) return failed;
             // What the device holds now, which another controller may have changed.
             if (_device.GetCsMacro(idx) is not { } live) return failed;
-            CsAutoTrigger? trigger = null;
-            if (_csCaps?.HasAutomations == true)
+            var trigger = new CsAutoTrigger();
+            if (CsAutomationsSupported)
             {
-                trigger = _device.GetCsAutoTrigger(idx);
-                if (trigger == null) return failed;
+                if (_device.GetCsAutoTrigger(idx) is not { } held) return failed;
+                trigger = held;
             }
+            var next = start ?? (macro.IsConfigured ? trigger : new CsAutoTrigger());
 
             byte result = ok;
-            bool paused = false;
-            if (trigger is { IsEnabled: true })
+            // Over Wi-Fi the trigger could not be switched on (again). Switching it off is fine.
+            if (next.IsEnabled && _device.IsOverWifi
+                && macro.Steps.Take(macro.StepCount).Any(s => CsNounInfo.UsbOnly(s.Noun)))
+                return DSPiConsole.Core.Models.CsStatus.WiredOnly;
+            if (macro.WireEquals(live))
             {
-                // Over Wi-Fi the trigger could not be switched on again.
-                if (_device.IsOverWifi && macro.Steps.Take(macro.StepCount).Any(s => CsNounInfo.UsbOnly(s.Noun)))
-                    return DSPiConsole.Core.Models.CsStatus.WiredOnly;
-                var off = trigger.Clone();
-                off.Flags &= ~CsAutoFlags.Enabled;
-                result = _device.SetCsAutoTrigger(idx, off);
-                if (result == ok) paused = true;
-                else if (result is not (failed or DSPiConsole.Core.Models.CsStatus.Pending
-                         or DSPiConsole.Core.Models.CsStatus.Busy or DSPiConsole.Core.Models.CsStatus.WiredOnly))
-                    result = ok;
-                else if (_device.Generation == generation)
-                    _device.SetCsAutoTrigger(idx, trigger);   // the switch-off may still have landed
+                if (!next.WireEquals(trigger)) result = _device.SetCsAutoTrigger(idx, next);
             }
-            if (result == ok)
+            else
             {
-                if (_device.GetCsExtStatus() is { } run && run.MacroRunning == idx) _device.CsMacroCancel();
-                result = WriteCsMacroOver(idx, macro, live, generation);
-                if (result == ok && trigger is { IsConfigured: true } && !macro.IsConfigured)
-                    result = _device.SetCsAutoTrigger(idx, new CsAutoTrigger());
-                else if (result == ok && paused)
-                    result = _device.SetCsAutoTrigger(idx, trigger!);
-                if (result != ok && _device.Generation == generation && _device.GetCsMacro(idx) is { } partial
-                    && WriteCsMacroOver(idx, live, partial, generation) == ok && paused)
-                    _device.SetCsAutoTrigger(idx, trigger!);
+                bool paused = false;
+                if (trigger.IsEnabled)
+                {
+                    var off = trigger.Clone();
+                    off.Flags &= ~CsAutoFlags.Enabled;
+                    result = _device.SetCsAutoTrigger(idx, off);
+                    if (result == ok) paused = true;
+                    else if (result is not (failed or DSPiConsole.Core.Models.CsStatus.Pending
+                             or DSPiConsole.Core.Models.CsStatus.Busy or DSPiConsole.Core.Models.CsStatus.WiredOnly))
+                        result = ok;
+                    else if (_device.Generation == generation)
+                        _device.SetCsAutoTrigger(idx, trigger);   // the switch-off may still have landed
+                }
+                if (result == ok)
+                {
+                    if (_device.GetCsExtStatus() is { } run && run.MacroRunning == idx) _device.CsMacroCancel();
+                    result = WriteCsMacroOver(idx, macro, live, generation);
+                    bool started = result == ok && (paused || !next.WireEquals(trigger)) && _device.Generation == generation;
+                    if (started) result = _device.SetCsAutoTrigger(idx, next);
+                    if (result != ok && _device.Generation == generation && _device.GetCsMacro(idx) is { } partial
+                        && WriteCsMacroOver(idx, live, partial, generation) == ok && (paused || started)
+                        && _device.Generation == generation)
+                        _device.SetCsAutoTrigger(idx, trigger);
+                }
             }
 
             if (_device.Generation != generation) return failed;
-            if (_device.GetCsMacro(idx) is { } read) _csMacros[idx] = read;
+            var read = _device.GetCsMacro(idx) ?? _device.GetCsMacro(idx);
+            var readTrigger = CsAutomationsSupported ? _device.GetCsAutoTrigger(idx) ?? _device.GetCsAutoTrigger(idx) : trigger;
+            if (read != null && readTrigger != null) (_csMacros[idx], _csTriggers[idx]) = (read, readTrigger);
             else
             {
                 MarkCsUnread(generation);
@@ -512,6 +528,7 @@ public partial class MainViewModel
             }
             RefreshCsStatus();
             RefreshCsExtStatus();
+            RefreshCsAutoStatus();
             return result;
         }
     }
@@ -537,7 +554,7 @@ public partial class MainViewModel
             ? _device.SetCsMacroHeader(idx, macro) : DSPiConsole.Core.Models.CsStatus.TransferFailed;
     }
 
-    /// <summary>Run a macro on the device now. Returns why it would not, or
+    /// <summary>Run an automation on the device now. Returns why it would not, or
     /// Success.</summary>
     public byte CsMacroFire(int idx)
     {
@@ -580,13 +597,13 @@ public partial class MainViewModel
         };
     }
 
-    /// <summary>Display name for a macro slot — its user-set name, or a positional
+    /// <summary>Display name for an automation — its user-set name, or a positional
     /// fallback while it is unnamed.</summary>
     public string CsMacroLabel(int idx)
     {
-        if (idx < 0 || idx >= _csMacros.Length) return $"Macro {idx + 1}";
+        if (idx < 0 || idx >= _csMacros.Length) return $"Automation {idx + 1}";
         var name = _csMacros[idx].Name;
-        return string.IsNullOrWhiteSpace(name) ? $"Macro {idx + 1}" : name;
+        return string.IsNullOrWhiteSpace(name) ? $"Automation {idx + 1}" : name;
     }
 
     /// <summary>The names of the channels a record acts on, short enough for a
@@ -640,8 +657,8 @@ public partial class MainViewModel
         return pos < ActiveOutputs.Count ? ActiveOutputs[pos] : null;
     }
 
-    /// <summary>Arm IR learn (10 s window). False if no live IR receiver.</summary>
-    public bool CsIrLearnArm() => _device.CsIrLearnArm();
+    /// <summary>Arm IR learn (10 s window). Returns why it would not, or Success.</summary>
+    public byte CsIrLearnArm() => _device.CsIrLearnArm();
 
     /// <summary>Cancel a pending IR learn.</summary>
     public void CsIrLearnCancel() => _device.CsIrLearnCancel();

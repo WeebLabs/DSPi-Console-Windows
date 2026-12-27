@@ -512,6 +512,10 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// ride every event.</summary>
     public event EventHandler<CsAuxNotification>? CsAuxNotified;
 
+    /// <summary>NOTIFY_EVT_CS_AUTOMATION (0x17, caps v28): an automation started by
+    /// itself, was stopped, or did not run.</summary>
+    public event EventHandler<CsAutomationEvent>? CsAutomationNotified;
+
     /// <summary>NOTIFY_EVT_INPUT_SOURCE_NAME (0x0F), one per renamed source
     /// after the device's flash write.</summary>
     public event EventHandler<InputSourceNameNotification>? InputSourceNameNotified;
@@ -1748,6 +1752,11 @@ public partial class DspDevice : ObservableObject, IDisposable
             case 0x0C: // CS_AUX: [ver, evt, flags, seq, slot, state, level_q8 LE, src]
                 if (len < 9) return;
                 CsAuxNotified?.Invoke(this, new CsAuxNotification(buf[4], buf[5] != 0, (ushort)(buf[6] | buf[7] << 8)));
+                break;
+
+            case CsAutomationEvent.EventId:
+                if (CsAutomationEvent.FromNotification(buf.AsSpan(0, len)) is { } automation)
+                    CsAutomationNotified?.Invoke(this, automation);
                 break;
 
             case 0x0D: // RTA_CONFIG: [ver, evt, flags, seq, RtaConfig(12) as applied, src]

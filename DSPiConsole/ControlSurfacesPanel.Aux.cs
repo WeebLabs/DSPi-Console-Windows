@@ -70,7 +70,7 @@ public sealed partial class ControlSurfacesPanel
         AddButtonText.Text = "Add Output";
         SectionFooter.Text =
             "An auxiliary output is a GPIO the DSPi switches or dims for you and never reads itself: it changes "
-            + "nothing about the sound. It exists so a button, knob, remote key or macro can drive something the "
+            + "nothing about the sound. It exists so a button, knob, remote key or automation can drive something the "
             + "device knows nothing about: an amplifier trigger, a speaker relay, a panel lamp, a fan.\n\n"
             + "An on/off output follows its switch. A dimmable output follows its switch and its level, so one "
             + "button and one knob can share a lamp. Turn on \"Active-low output\" for the relay and opto-isolator "
@@ -245,7 +245,7 @@ public sealed partial class ControlSurfacesPanel
         savedNote.Visibility = Vis(saved);
         var bootMode = new ComboBox { MinWidth = 160 };
         bootMode.Items.Add("Fixed");
-        bootMode.Items.Add("As you left it");
+        bootMode.Items.Add("As You Left It");
         bootMode.SelectedIndex = saved ? 1 : 0;
         bootMode.SelectionChanged += (_, _) =>
         {
@@ -260,15 +260,15 @@ public sealed partial class ControlSurfacesPanel
             RefreshStatusIndicators();
         };
         ToolTipService.SetToolTip(bootMode, "What this output does when the device starts up.");
-        panel.Children.Add(Row("At power-on", bootMode));
+        panel.Children.Add(Row("At Power-On", bootMode));
         panel.Children.Add(fixedRows);
         panel.Children.Add(savedNote);
         panel.Children.Add(Divider());
 
         // What drives it, from the other pages.
         var drivenHost = new StackPanel { Spacing = 2 };
-        var drivenRow = Row("Driven by", drivenHost);
-        ToolTipService.SetToolTip(drivenRow, "Controls on the Control Surfaces page, remote keys and macros pointed at this output.");
+        var drivenRow = Row("Driven By", drivenHost);
+        ToolTipService.SetToolTip(drivenRow, "Controls on the Control Surfaces page, remote keys and automations pointed at this output.");
         panel.Children.Add(drivenRow);
         _auxDrivenBy[slot] = (drivenHost, "");
         RefreshAuxDrivenBy(slot);
@@ -338,7 +338,7 @@ public sealed partial class ControlSurfacesPanel
         foreach (int slot in _auxDrivenBy.Keys.ToList()) RefreshAuxDrivenBy(slot);
     }
 
-    /// <summary>The controls, remote keys and macros pointed at this output.
+    /// <summary>The controls, remote keys and automations pointed at this output.
     /// Refilled only when what it says has changed.</summary>
     private void RefreshAuxDrivenBy(int slot)
     {
@@ -370,7 +370,7 @@ public sealed partial class ControlSurfacesPanel
             if (mac.Steps.Take(mac.StepCount).Any(st => st.IsConfigured && Drives(st.Noun, st.Targets)))
                 macros.Add(_vm.CsMacroLabel(m));
         }
-        if (macros.Count > 0) also.Add((macros.Count == 1 ? "the macro " : "the macros ") + string.Join(", ", macros));
+        if (macros.Count > 0) also.Add((macros.Count == 1 ? "the automation " : "the automations ") + string.Join(", ", macros));
 
         if (lines.Count == 0 && also.Count == 0)
             lines.Add(_drafts[slot].Type == CsType.AuxPwm

@@ -16,6 +16,7 @@ public sealed partial class ControlSurfacesPanel
     private readonly string[] _nameSeeds = new string[CsLimits.MaxBindings];
     private readonly IrCommand[] _irSeeds = new IrCommand[CsLimits.MaxIrCommands];
     private readonly CsMacro[] _macroSeeds = new CsMacro[CsLimits.MaxMacros];
+    private readonly CsAutoTrigger[] _triggerSeeds = new CsAutoTrigger[CsLimits.MaxMacros];
     private CsDisplayCfg _displayCfgShown = new();
     private CsDisplayPage[] _displayPagesShown = Array.Empty<CsDisplayPage>();
 
@@ -40,8 +41,16 @@ public sealed partial class ControlSurfacesPanel
     private void SeedMacroDraftFrom(int idx)
     {
         _macroDrafts[idx] = _vm.CsMacros[idx].Clone();
+        _triggerDrafts[idx] = _vm.CsTriggers[idx].Clone();
+        NoteMacroSeeds(idx);
+        foreach (var key in MacroTargetKeys(idx)) _droppedChannels.Remove(key);
+    }
+
+    /// <summary>What the drafts are compared with from now on.</summary>
+    private void NoteMacroSeeds(int idx)
+    {
         _macroSeeds[idx] = _vm.CsMacros[idx].Clone();
-        for (int s = 0; s < CsLimits.MaxMacroSteps; s++) _droppedChannels.Remove(StepKey(idx, s));
+        _triggerSeeds[idx] = _vm.CsTriggers[idx].Clone();
     }
 
     private void SeedDrafts()
@@ -50,6 +59,7 @@ public sealed partial class ControlSurfacesPanel
         _learningSub = null;
         _irAdded.Clear();
         _macroAdded.Clear();
+        _macroNotices.Clear();
         _pageDrafts.Clear();
         _droppedChannels.Clear();
         for (int i = 0; i < CsLimits.MaxBindings; i++) SeedDraftFrom(i);
@@ -82,7 +92,11 @@ public sealed partial class ControlSurfacesPanel
             RefreshAuxDrivenBy();
         }
         for (int idx = 0; idx < _vm.CsMacroMax; idx++) MergeMacro(idx);
-        if (_section == CsSection.Macros) UpdateMacrosChrome();
+        if (_section == CsSection.Macros)
+        {
+            UpdateMacrosChrome();
+            RefreshArmSwitch();
+        }
         RefreshTargetViews();
         RefreshStatusIndicators();
     }
@@ -139,14 +153,16 @@ public sealed partial class ControlSurfacesPanel
 
     private void MergeMacro(int idx)
     {
-        var live = _vm.CsMacros[idx];
-        if (live.WireEquals(_macroSeeds[idx])) return;
-        if (!_macroDrafts[idx].WireEquals(_macroSeeds[idx]))
+        // One being written settles by itself.
+        if (_applyingMacro == idx) return;
+        if (_vm.CsMacros[idx].WireEquals(_macroSeeds[idx]) && _vm.CsTriggers[idx].WireEquals(_triggerSeeds[idx])) return;
+        if (!_macroDrafts[idx].WireEquals(_macroSeeds[idx]) || !_triggerDrafts[idx].WireEquals(_triggerSeeds[idx]))
         {
-            _macroSeeds[idx] = live.Clone();
+            NoteMacroSeeds(idx);
             return;
         }
         SeedMacroDraftFrom(idx);
+        _macroAdded.Remove(idx);
         if (_section != CsSection.Macros) return;
         bool shown = _macroCards.ContainsKey(idx);
         if (shown && !MacroShown(idx)) RemoveMacroCard(idx);
@@ -178,9 +194,17 @@ public sealed partial class ControlSurfacesPanel
     /// <summary>Show the bar that says why there is nothing to edit, or the body.</summary>
     private bool ShowAvailability()
     {
-        bool supported = _vm.ControlSurfacesSupported, read = supported && _vm.CsConfigRead && _vm.CsCaps != null;
-        SetBar(UnsupportedBar, !supported);
-        SetBar(UnreadBar, supported && !read);
+        bool connected = _vm.IsDeviceConnected, supported = _vm.ControlSurfacesSupported;
+        bool read = connected && supported && _vm.CsConfigRead && _vm.CsCaps != null;
+        DisconnectedText.Text = _section switch
+        {
+            CsSection.Macros => "Automations are stored on the device. Connect a DSPi to view and edit them.",
+            CsSection.Aux => "Auxiliary outputs are stored on the device. Connect a DSPi to view and edit them.",
+            _ => "Control surfaces are stored on the device. Connect a DSPi to view and configure its wired controls.",
+        };
+        DisconnectedHint.Visibility = Vis(!connected);
+        SetBar(UnsupportedBar, connected && !supported);
+        SetBar(UnreadBar, connected && supported && !read);
         BodyPanel.Visibility = Vis(read);
         return read;
     }

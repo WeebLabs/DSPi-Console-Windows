@@ -255,9 +255,15 @@ public partial class DspDevice
     public byte SetCsDisplayPage(int index, CsDisplayPage page) =>
         SetCsDeferred(VC.CS.DISPLAY_PAGE, index & 0xFF, page.ToBytes(), CsLimits.LastSlotDisplayFlag | (index & 0x0F));
 
-    /// <summary>Arm IR learn. False if the device refuses (no live IR receiver).</summary>
-    public bool CsIrLearnArm() =>
-        SetAndWait(VC.CS.IR_LEARN_ARM) == LinkStatus.Ok;
+    /// <summary>Arm IR learn. Returns why the device would not, or Success.</summary>
+    public byte CsIrLearnArm() => SetAndWait(VC.CS.IR_LEARN_ARM) switch
+    {
+        LinkStatus.Ok => CsStatus.Success,
+        LinkStatus.VcState => CsStatus.NoIr,
+        LinkStatus.VcBusy => CsStatus.Busy,
+        LinkStatus.VcBlocked => CsStatus.WiredOnly,
+        _ => CsStatus.TransferFailed,
+    };
 
     /// <summary>Cancel IR learn.</summary>
     public void CsIrLearnCancel() =>

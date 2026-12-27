@@ -575,14 +575,14 @@ public sealed class CsDeviceTables
         {
             macros = new CsMacro[Math.Min((int)caps.MaxMacros, CsLimits.MaxMacros)];
             for (int m = 0; m < macros.Length; m++)
-                macros[m] = Require(device, () => device.GetCsMacro(m), "a macro");
+                macros[m] = Require(device, () => device.GetCsMacro(m), "an automation");
         }
         if (caps.HasAutomations && macros != null)
         {
             triggers = new CsAutoTrigger[macros.Length];
             for (int m = 0; m < triggers.Length; m++)
-                triggers[m] = Require(device, () => device.GetCsAutoTrigger(m), "what starts a macro");
-            armed = Require(device, device.GetCsAutoStatus, "whether macros start by themselves").Armed;
+                triggers[m] = Require(device, () => device.GetCsAutoTrigger(m), "what starts an automation");
+            armed = Require(device, device.GetCsAutoStatus, "whether automations start by themselves").Armed;
         }
 
         CsDisplayCfgRead? display = null;

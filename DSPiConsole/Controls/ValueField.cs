@@ -58,6 +58,12 @@ public sealed class ValueField : UserControl
         IsEnabledChanged += (_, _) => _box.IsEnabled = IsEnabled;
     }
 
+    /// <summary>What a screen reader calls the field.</summary>
+    public string AccessibleName
+    {
+        set => Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_box, value);
+    }
+
     public float Value
     {
         get => _value;

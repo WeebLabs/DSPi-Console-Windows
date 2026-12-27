@@ -306,4 +306,39 @@ public static class CsPageLabel
     /// <summary>False for the text pages whose own content fills the title row.</summary>
     public static bool DrawsTitle(int noun) =>
         noun is not ((int)CsNoun.BtNowPlaying or (int)CsNoun.BtTrack or (int)CsNoun.WifiStatus);
+
+    /// <summary>The title the device draws while a page has no label of its own.
+    /// <paramref name="columns"/> is the panel's row width: a list too long for it
+    /// becomes a count.</summary>
+    public static string Automatic(CsDisplayPage page, CsNounDesc? nd, CsChannelLayout layout, int columns,
+                                   Func<int, string> auxName)
+    {
+        string text = NounLabel(page.Noun);
+        var list = CsChannelLayout.List(page.Targets);
+        if (nd is not { IsTargeted: true } || list.Count == 0) return text;
+        int first = list[0];
+        if (nd.TargetKind == CsTarget.Aux)
+            return (auxName(first) is { Length: > 0 } name ? name : $"{text} {first + 1}")
+                 + (page.Noun == (int)CsNoun.AuxLevel ? " Level" : "");
+        if (nd.HasBand)
+            text = (page.Index >= CsChannelLayout.FirstCrossoverBand
+                ? $"X{page.Index - CsChannelLayout.FirstCrossoverBand + 1} " : $"B{page.Index + 1} ") + text;
+
+        // DSP channels are named as the inputs or outputs they are; a mixed set is
+        // counted.
+        bool dsp = nd.TargetKind is not (CsTarget.InputCh or CsTarget.OutputCh);
+        bool isOut = dsp ? first >= layout.InputCount : nd.TargetKind == CsTarget.OutputCh;
+        int offset = dsp && isOut ? layout.InputCount : 0;
+        int total = layout.TargetCount(nd);
+        string prefix = isOut ? "Out" : "In";
+        int sideCount = !dsp ? total : isOut ? total - layout.InputCount : Math.Min(layout.InputCount, total);
+        string channels = prefix + string.Join(",", list.Select(t => t - offset + 1));
+        if (dsp && list.Count > 1 && list.Count == total) channels = "All Ch";
+        else if (dsp && !isOut && list.Any(t => t >= layout.InputCount)) channels = $"{list.Count} ch";
+        else if (list.Count > 1 && list.Count == sideCount) channels = $"All {prefix}";
+        else if (list.Count > 2 && list[^1] - first == list.Count - 1)
+            channels = $"{prefix}{first - offset + 1}-{list[^1] - offset + 1}";
+        string label = $"{channels} {text}";
+        return list.Count > 1 && label.Length > columns ? $"{list.Count} ch {text}" : label;
+    }
 }

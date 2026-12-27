@@ -57,7 +57,9 @@ public sealed partial class ControlSurfacesPanel
     private readonly Dictionary<int, TextBlock> _displayPageMarkers = new();
     /// <summary>Column widths shared by the page table's header and rows, so
     /// the bare checkboxes sit under their titles.</summary>
-    private const double PageNumberWidth = 18, PageOptionWidth = 40, PageRemoveWidth = 30;
+    private const double PageNumberWidth = 18, PageTitleWidth = 150, PageOptionWidth = 40, PageRemoveWidth = 30;
+    /// <summary>Each page's own title, on the pages that draw one.</summary>
+    private readonly Dictionary<int, TextBox> _displayPageTitles = new();
 
     // A display write blocks on the device's deferred-apply poll, and the view
     // model serializes them anyway (the config and page 0 share a poll key). Count
@@ -104,6 +106,7 @@ public sealed partial class ControlSurfacesPanel
         foreach (int index in _displayPageRows.Keys) _targetViews.Remove(PageKey(index));
         _displayPageRows.Clear();
         _displayPageMarkers.Clear();
+        _displayPageTitles.Clear();
     }
 
     // ── Card body ────────────────────────────────────────────────────────────
@@ -319,6 +322,7 @@ public sealed partial class ControlSurfacesPanel
         var grid = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 0, 0, -4) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PageNumberWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PageTitleWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         TextBlock Title(string text, double? width = null) => new()
         {
@@ -328,12 +332,15 @@ public sealed partial class ControlSurfacesPanel
         var shows = Title("Shows");
         Grid.SetColumn(shows, 1);
         grid.Children.Add(shows);
+        var label = Title("Label");
+        Grid.SetColumn(label, 2);
+        grid.Children.Add(label);
         var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         int model = _displaySlot >= 0 ? _drafts[_displaySlot].Index : 0;
         if (CsDisplayModels.IsGraphic(model)) options.Children.Add(Title("Large", PageOptionWidth));
         options.Children.Add(Title("Bar", PageOptionWidth));
         options.Children.Add(new Border { Width = PageRemoveWidth });
-        Grid.SetColumn(options, 2);
+        Grid.SetColumn(options, 3);
         grid.Children.Add(options);
         return grid;
     }
@@ -347,11 +354,12 @@ public sealed partial class ControlSurfacesPanel
         _displayWarning.Visibility = refused ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>Restate the home-page picker's captions after a page edit: it
-    /// lists pages by what they show. Items and selection are untouched, so no
-    /// SelectionChanged fires.</summary>
+    /// <summary>Restate the automatic titles, and the home-page picker's captions, after
+    /// a page edit: it lists pages by what they show. Items and selection are untouched,
+    /// so no SelectionChanged fires.</summary>
     private void RelabelDisplayHomePages()
     {
+        foreach (var (index, title) in _displayPageTitles) title.PlaceholderText = AutomaticPageTitle(PageAt(index));
         if (_displayHomePageCombo == null) return;
         foreach (var o in _displayHomePageCombo.Items)
             if (o is ComboBoxItem item && item.Tag is int i) item.Content = DisplayPageMenuLabel(i);
@@ -706,6 +714,7 @@ public sealed partial class ControlSurfacesPanel
         var grid = new Grid { ColumnSpacing = 12, Tag = page.Noun };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PageNumberWidth) });     // number
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // pickers
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PageTitleWidth) });      // label
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                    // options + remove
 
         // The number is what the "Page" picker up in Behavior names. The page on
@@ -755,6 +764,14 @@ public sealed partial class ControlSurfacesPanel
         Grid.SetColumn(shows, 1);
         grid.Children.Add(shows);
 
+        _displayPageTitles.Remove(index);
+        if (CsPageLabel.DrawsTitle(page.Noun))
+        {
+            var title = BuildDisplayPageTitle(index, page);
+            Grid.SetColumn(title, 2);
+            grid.Children.Add(title);
+        }
+
         // The value options sit in the header's columns as bare checkboxes.
         var options = new StackPanel
         {
@@ -789,7 +806,7 @@ public sealed partial class ControlSurfacesPanel
         ToolTipService.SetToolTip(del, "Remove this page");
         del.Click += (_, _) => _ = ApplyDisplayPageAsync(index, new CsDisplayPage());
         options.Children.Add(del);
-        Grid.SetColumn(options, 2);
+        Grid.SetColumn(options, 3);
         grid.Children.Add(options);
 
         return grid;
@@ -813,6 +830,59 @@ public sealed partial class ControlSurfacesPanel
         ToolTipService.SetToolTip(button, "What this page shows.");
         return button;
     }
+
+    /// <summary>The page's title. Typing reaches the device by itself after a short
+    /// pause, since nothing else on this card needs an Apply. Only what was typed is
+    /// sent: a box that goes away with its row must not write its old text.</summary>
+    private TextBox BuildDisplayPageTitle(int index, CsDisplayPage page)
+    {
+        var box = new TextBox
+        {
+            Text = page.Label, PlaceholderText = AutomaticPageTitle(page), FontSize = 12, MinWidth = 0,
+            IsEnabled = _vm.IsDeviceConnected, VerticalAlignment = VerticalAlignment.Center,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, $"Label of page {index + 1}");
+        ToolTipService.SetToolTip(box, $"The title the display shows for this page, up to {CsLimits.PageLabelBytes} characters. "
+                                       + "Leave it empty for the automatic one.");
+        var pause = DispatcherQueue.CreateTimer();
+        pause.Interval = TimeSpan.FromMilliseconds(300);
+        pause.IsRepeating = false;
+        bool typed = false;
+        void Commit()
+        {
+            pause.Stop();
+            if (!typed) return;
+            typed = false;
+            var next = PageAt(index).Clone();
+            if (!next.IsActive || next.Label == box.Text.Trim()) return;
+            next.Label = box.Text.Trim();
+            _ = ApplyDisplayPageAsync(index, next);
+        }
+        pause.Tick += (_, _) => Commit();
+        // TextChanged comes too late for someone who types and tabs away at once.
+        box.TextChanging += (_, _) =>
+        {
+            FitWhileTyping(box, CsLimits.PageLabelBytes);
+            if (box.FocusState == FocusState.Unfocused) return;
+            typed = true;
+            pause.Start();
+        };
+        box.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) Commit(); };
+        box.LostFocus += (_, _) =>
+        {
+            Commit();
+            if (box.Text != box.Text.Trim()) box.Text = box.Text.Trim();
+        };
+        _displayPageTitles[index] = box;
+        return box;
+    }
+
+    /// <summary>What the display draws over a page without a title of its own, on the
+    /// panel this card now names.</summary>
+    private string AutomaticPageTitle(CsDisplayPage page) =>
+        CsPageLabel.Automatic(page, _vm.CsNounDescFor(page.Noun), _vm.CsLayout,
+            CsDisplayModels.Columns(_displaySlot >= 0 ? _drafts[_displaySlot].Index : 0),
+            slot => slot < _vm.CsNames.Count ? _vm.CsNames[slot].Trim() : "");
 
     private void SetDisplayPageNoun(int index, int noun)
     {
@@ -993,6 +1063,7 @@ public sealed partial class ControlSurfacesPanel
             _displayWrites--;
         }
         if (sent) SettleDisplayWrites();
+        else RelabelDisplayHomePages();
     }
 
     /// <summary>Repaint once the last write in flight lands, and only what no longer
@@ -1065,7 +1136,7 @@ public sealed partial class ControlSurfacesPanel
     }
 
     /// <summary>Whether anything can actually arm editing: a control, a remote key,
-    /// or a macro step that writes the noun. An LED bound to it only reports the
+    /// or an automation's action that writes the noun. An LED bound to it only reports the
     /// state, so the indicator actions don't count.</summary>
     private bool CanArmDisplayEditing()
     {
@@ -1083,7 +1154,7 @@ public sealed partial class ControlSurfacesPanel
             if (Writes(_irDrafts[sub].Noun, _irDrafts[sub].Action)) return true;
             if (Writes(_vm.CsIrCommands[sub].Noun, _vm.CsIrCommands[sub].Action)) return true;
         }
-        // A macro step can arm it too, and the button firing that macro is then
+        // An automation can arm it too, and the button running that one is then
         // the arm control.
         for (int m = 0; m < _vm.CsMacroMax; m++)
         {

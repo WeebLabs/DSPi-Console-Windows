@@ -2,11 +2,12 @@
 <UserControl
     x:Class="DSPiConsole.ControlSurfacesPanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
 
     <!--
         The control-surfaces editor body, hosted by three Settings pages (Control
-        Surfaces, Auxiliary Outputs, Macros). Each page builds one instance and sets
+        Surfaces, Auxiliary Outputs, Automations). Each page builds one instance and sets
         Section, which decides who is visible (Auxiliary Outputs shares the Bindings
         tree, showing only the slots that hold an aux output); the rest of the tree
         stays in this one file so the sections keep sharing the card builders and
@@ -39,6 +40,23 @@
         <InfoBar x:Name="MessageBar" IsOpen="False" IsClosable="True"
                  Visibility="Collapsed" Closed="OnMessageBarClosed"
                  Severity="Informational"/>
+
+        <!-- Everything here lives on the device. -->
+        <Border x:Name="DisconnectedHint" Visibility="Collapsed"
+                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="24,32">
+            <StackPanel Spacing="6" HorizontalAlignment="Center">
+                <FontIcon Glyph="&#xE8CD;" FontSize="28" HorizontalAlignment="Center"
+                          Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                <TextBlock Text="No device connected" FontWeight="SemiBold" FontSize="14"
+                           HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                <TextBlock x:Name="DisconnectedText"
+                           FontSize="12" TextWrapping="Wrap" TextAlignment="Center"
+                           HorizontalAlignment="Center" MaxWidth="340"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+        </Border>
 
         <StackPanel x:Name="BodyPanel" Spacing="12">
 
@@ -83,14 +101,21 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             </StackPanel>
 
-            <!-- Macros (caps v9): a button or remote key fires a sequence of steps -->
+            <!-- Automations: actions run from a button, a remote key or here, and since
+                 caps v28 by their own triggers -->
             <StackPanel x:Name="MacrosSection" Spacing="10" Visibility="Collapsed">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="A sequence of parameter changes, each with its own delay, fired by a button, a remote key or from here."
-                               FontSize="11" TextWrapping="Wrap"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock x:Name="MacrosHeading" FontSize="11"
-                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                <StackPanel Spacing="4">
+                    <controls:SettingsCard x:Name="ArmCard" Header="Automatic Runs" Visibility="Collapsed">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE945;"/>
+                        </controls:SettingsCard.HeaderIcon>
+                        <ToggleSwitch x:Name="ArmToggle" OnContent="On" OffContent="Off"
+                                      AutomationProperties.Name="Automatic Runs"
+                                      Toggled="OnArmToggled"/>
+                    </controls:SettingsCard>
+                    <TextBlock x:Name="ArmFailed" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"
+                               Foreground="{ThemeResource SystemFillColorCautionBrush}"/>
                 </StackPanel>
 
                 <Border x:Name="MacrosEmptyHint" Visibility="Collapsed"
@@ -98,27 +123,34 @@
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         CornerRadius="8" Padding="24,32">
                     <StackPanel Spacing="6" HorizontalAlignment="Center">
-                        <FontIcon Glyph="&#xE768;" FontSize="28" HorizontalAlignment="Center"
+                        <FontIcon Glyph="&#xE945;" FontSize="28" HorizontalAlignment="Center"
                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                        <TextBlock Text="No macros yet" FontWeight="SemiBold" FontSize="14"
+                        <TextBlock Text="No Automations Configured" FontWeight="SemiBold" FontSize="14"
                                    HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                        <TextBlock Text="Add a macro to get started."
+                        <TextBlock x:Name="MacrosEmptyText"
                                    FontSize="12" TextWrapping="Wrap" TextAlignment="Center"
-                                   HorizontalAlignment="Center" MaxWidth="320"
+                                   HorizontalAlignment="Center" MaxWidth="340"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                     </StackPanel>
                 </Border>
 
                 <StackPanel x:Name="MacrosPanel" Spacing="10"/>
-                <Button x:Name="AddMacroButton" HorizontalAlignment="Left" Click="OnAddMacroClick">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE710;" FontSize="13" VerticalAlignment="Center"/>
-                        <TextBlock Text="Add Macro" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="AddMacroButton" Click="OnAddMacroClick"
+                            AutomationProperties.Name="Add Automation">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE710;" FontSize="13" VerticalAlignment="Center"/>
+                            <TextBlock Text="Add Automation" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="MacrosFullText" Visibility="Collapsed" FontSize="11" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+                <TextBlock x:Name="MacrosHelp" FontSize="11" TextWrapping="Wrap"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             </StackPanel>
 
-            <TextBlock
+            <TextBlock x:Name="StoredNote"
                 Text="Changes take effect at once and the device stores them by itself."
                 FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

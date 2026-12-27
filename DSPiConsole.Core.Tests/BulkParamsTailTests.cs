@@ -321,7 +321,7 @@ public class ControlSurfaceNounTests
         Assert.Equal("Enabled", CsNounInfo.MenuLabel((int)CsNoun.Aux, CsType.Led, aux));
         Assert.Equal("Level", CsNounInfo.MenuLabel((int)CsNoun.AuxLevel, CsType.Pot, aux));
         Assert.Equal("Clear Clipping", CsNounInfo.Name((int)CsNoun.Clip, CsType.Button));
-        Assert.Equal("Clip", CsNounInfo.Name((int)CsNoun.Clip, CsType.Led));
+        Assert.Equal("Clipping", CsNounInfo.Name((int)CsNoun.Clip, CsType.Led));
     }
 
     [Fact]

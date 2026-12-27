@@ -499,19 +499,18 @@ public sealed partial class LiveCommandSweepTests
         // --- Control Surfaces: IR learn, macro fire ---
         Log("");
         Log("== Control Surfaces actions");
-        // The facade answers false both when the board has no IR receiver (the
-        // documented refusal) and on a fault; the board's status tells them apart.
-        if (d.CsIrLearnArm())
+        byte learn = d.CsIrLearnArm();
+        if (learn == CsStatus.Success)
         {
             _flashOK.Add(VC.CS.IR_LEARN_ARM.Id);
             if (d.SetAndWait(VC.CS.IR_LEARN_CANCEL) != LinkStatus.Ok) Fail("IR learn cancel");
         }
-        else if (d.GetCsStatus()?.LastStatus == CsStatus.NoIr || d.SetAndWait(VC.CS.IR_LEARN_ARM) == LinkStatus.VcState)
+        else if (learn == CsStatus.NoIr)
         {
             _flashOK.Add(VC.CS.IR_LEARN_ARM.Id);
             Log("  CS.IR_LEARN_ARM: no IR receiver configured, refused as documented");
         }
-        else Fail("CsIrLearnArm: refused for a reason other than no receiver");
+        else Fail($"CsIrLearnArm: status {learn}, which is not \"no receiver\"");
         ushort? emptyMacro = Range(CsLimits.MaxMacros).Cast<ushort?>().FirstOrDefault(i =>
             ReadData(VC.CS.MACRO, i!.Value) is { } r && CsMacro.FromBytes(r) is { IsConfigured: false });
         if (emptyMacro is { } em)

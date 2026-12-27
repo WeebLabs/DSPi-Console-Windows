@@ -92,7 +92,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private readonly MainViewModel _vm;
     private readonly CsSection _section;
 
-    /// <summary>Raised after an edit that another section's cards render — a macro
+    /// <summary>Raised after an edit that another section's cards render — an automation
     /// renamed, an aux output added or removed, a binding's slot health changed.
     /// The panel that made the change passes itself so it doesn't handle its own
     /// event; the others refresh in place.</summary>
@@ -173,6 +173,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private readonly Dictionary<int, TextBlock> _slotTitles = new();
     private readonly Dictionary<int, (Border Badge, FontIcon Icon)> _slotBadges = new();
     private readonly Dictionary<int, TextBlock> _slotSummaries = new();
+    /// <summary>Why an applied control is not running, under its summary.</summary>
+    private readonly Dictionary<int, TextBlock> _slotFaults = new();
     private readonly Dictionary<int, Button> _slotApply = new();
     /// <summary>Each card's remove button: removing a device-stored binding is a
     /// CS.BINDING SET, wired-only over Wi-Fi.</summary>
@@ -243,6 +245,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         // Unloaded dropped the watches; cards kept since still need them.
         foreach (var slot in _pinRefreshers.Keys) WatchCsSlot(slot);
 
+        if (_section == CsSection.Macros)
+        {
+            RefreshArmSwitch();
+            // Nothing followed them while the page was away.
+            if (_vm.IsDeviceConnected) ReadAutomations();
+        }
+
         // Catch up on anything that happened while we were detached.
         if (_seenGeneration != s_reloadGeneration)
         {
@@ -250,6 +259,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         }
         else
         {
+            // A disconnect alone publishes no reload.
+            ShowAvailability();
             // Short of a whole reload, an edit made elsewhere still has to reach
             // this page's pickers before it is shown again.
             if (_seenStateGeneration != s_stateGeneration) RefreshForSiblingState();
@@ -264,6 +275,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _vm.PinMapChanged -= OnPinMapChanged;
         UnwatchAllCsSlots();
         StopMacroPoll();
+        _automationPoll?.Stop();
         StopDisplayPoll();
         _vm.PropertyChanged -= OnVmPropertyChanged;
         _vm.ControlSurfacesReloaded -= OnReloaded;
@@ -297,6 +309,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             // Add would pick that slot again.
             ReseedForeignSlots();
             RefreshAuxDrivenBy();
+            // An aux output's name titles the pages that show it.
+            RelabelDisplayHomePages();
         }
         // Their auxiliary outputs come from the other binding page.
         RefreshTargetViews();
@@ -314,7 +328,31 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (e.PropertyName == nameof(MainViewModel.CsStatus)
             || e.PropertyName == nameof(MainViewModel.CsExtStatus))
         {
-            DispatcherQueue.TryEnqueue(RefreshStatusIndicators);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                RefreshStatusIndicators();
+                // One that started by itself, or from a button.
+                if (_section == CsSection.Macros && _vm.CsRunningMacro != null) StartMacroPoll();
+            });
+        }
+        else if (e.PropertyName == nameof(MainViewModel.CsAutoStatus))
+        {
+            if (_section != CsSection.Macros) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                RefreshArmSwitch();
+                RefreshMacroIndicators();
+            });
+        }
+        else if (e.PropertyName == nameof(MainViewModel.IsDeviceConnected))
+        {
+            // The body comes back with the tables, which are read on every connect.
+            if (!_vm.IsDeviceConnected) DispatcherQueue.TryEnqueue(() =>
+            {
+                ShowAvailability();
+                RefreshArmSwitch();
+                RefreshStatusIndicators();
+            });
         }
         else if (e.PropertyName == nameof(MainViewModel.CsDisplayStatus))
         {
@@ -351,7 +389,14 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             RebuildCards();
         }
         MacrosSection.Visibility = Vis(_section == CsSection.Macros && _vm.CsMacrosSupported);
-        if (_section == CsSection.Macros) RebuildMacroCards();
+        if (_section == CsSection.Macros)
+        {
+            ApplyAutomationsText();
+            RebuildMacroCards();
+            // The help says it.
+            StoredNote.Visibility = Visibility.Collapsed;
+            RefreshArmSwitch();
+        }
         RefreshStatusIndicators();
     }
 
@@ -412,6 +457,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             _slotTitles.Clear();
             _slotBadges.Clear();
             _slotSummaries.Clear();
+            _slotFaults.Clear();
             _slotApply.Clear();
             _slotDelete.Clear();
             _slotBodies.Clear();
@@ -522,6 +568,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         };
         titleStack.Children.Add(title);
         titleStack.Children.Add(summary);
+        titleStack.Children.Add(_slotFaults[slot] = WarningLine(""));
         _slotTitles[slot] = title;
         _slotSummaries[slot] = summary;
         Grid.SetColumn(titleStack, 1);
@@ -682,11 +729,28 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     /// Console's order, or a flat list when only one family has anything for
     /// this kind of control. The button reads the chosen function's full name.</summary>
     /// <param name="label">The button's caption for a noun; its full name by default.</param>
-    private DropDownButton NounMenuButton(IEnumerable<int> nouns, CsType type, int current, Action<int> pick,
-                                          double minWidth = 220, Func<int, string>? label = null)
+    private static DropDownButton NounMenuButton(IEnumerable<int> nouns, CsType type, int current, Action<int> pick,
+                                                 double minWidth = 220, Func<int, string>? label = null,
+                                                 IReadOnlyList<CsNounInfo.Category>? categories = null)
     {
         var available = nouns.ToHashSet();
-        var families = CsNounInfo.Categories
+        return new DropDownButton
+        {
+            Content = available.Contains(current) ? (label?.Invoke(current) ?? CsNounInfo.Name(current, type)) : "Choose a function",
+            MinWidth = minWidth,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Flyout = NounFlyout(available, type, current, pick, categories),
+        };
+    }
+
+    /// <summary>The menu by itself, for a button that adds something.</summary>
+    /// <param name="current">The noun to tick, if one is chosen.</param>
+    /// <param name="categories">The families in another order than the controls'.</param>
+    private static MenuFlyout NounFlyout(IEnumerable<int> nouns, CsType type, int? current, Action<int> pick,
+                                         IReadOnlyList<CsNounInfo.Category>? categories = null)
+    {
+        var available = nouns.ToHashSet();
+        var families = (categories ?? CsNounInfo.Categories)
             .Select(c => (Category: (CsNounInfo.Category?)c, Nouns: c.Nouns.Select(n => (int)n).Where(available.Contains).ToList()))
             .Where(f => f.Nouns.Count > 0)
             .ToList();
@@ -702,7 +766,11 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 Text = family == null ? CsNounInfo.Name(noun, type) : CsNounInfo.MenuLabel(noun, type, family),
                 IsChecked = noun == current,
             };
-            item.Click += (_, _) => { if (noun != current) pick(noun); else item.IsChecked = true; };
+            item.Click += (_, _) =>
+            {
+                item.IsChecked = noun == current;
+                if (noun != current) pick(noun);
+            };
             return item;
         }
         if (families.Count <= 1)
@@ -718,13 +786,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 flyout.Items.Add(sub);
             }
         }
-        return new DropDownButton
-        {
-            Content = available.Contains(current) ? (label?.Invoke(current) ?? CsNounInfo.Name(current, type)) : "Choose a function",
-            MinWidth = minWidth,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Flyout = flyout,
-        };
+        return flyout;
     }
 
     private FrameworkElement BuildActionRow(int slot, List<CsAction> actions)
@@ -945,8 +1007,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (nd.Kind == CsKind.Bool)
         {
             var combo = new ComboBox { MinWidth = 120 };
-            combo.Items.Add(new ComboBoxItem { Content = "Off", Tag = (short)0 });
-            combo.Items.Add(new ComboBoxItem { Content = "On", Tag = (short)1 });
+            combo.Items.Add(new ComboBoxItem { Content = CsNounInfo.BoolLabel(draft.Noun, false), Tag = (short)0 });
+            combo.Items.Add(new ComboBoxItem { Content = CsNounInfo.BoolLabel(draft.Noun, true), Tag = (short)1 });
             combo.SelectedIndex = draft.Value != 0 ? 1 : 0;
             combo.SelectionChanged += (_, _) =>
             {
@@ -968,7 +1030,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                 { _drafts[slot].Value = v; RefreshStatusIndicators(); }
             };
-            return Row(draft.Noun == (byte)CsNoun.Macro ? "Macro" : "Value", combo);
+            return Row(draft.Noun == (byte)CsNoun.Macro ? "Automation" : "Value", combo);
         }
         var box = NumberField(CsWire.DecodeValue(draft.Value, nd.Unit), nd.Unit, v =>
         { _drafts[slot].Value = CsWire.EncodeValue(v, nd.Unit); RefreshStatusIndicators(); });
@@ -1170,17 +1232,22 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     /// the noun itself says "show".</summary>
     private string? DisplayPageNote(CsBinding b)
     {
-        string press = PressWord(b);
+        string press = PressWord(b), page = DisplayPageName(b.Value);
         return (CsAction)b.Action switch
         {
             CsAction.Step => "Turn to move through the pages on screen.",
             CsAction.Inc => $"{press} to show the next page.",
             CsAction.Dec => $"{press} to show the previous page.",
-            CsAction.Set => $"{press} to show a set page.",
-            CsAction.IndEquals => "Lights while a set page is on screen.",
+            CsAction.Set => $"{press} to show {page}.",
+            CsAction.IndEquals => $"Lights while {page} is on screen.",
             _ => null,
         };
     }
+
+    /// <summary>"page 2 (Sub Trim)" inside a sentence.</summary>
+    private string DisplayPageName(int index) =>
+        index >= 0 && index < _vm.CsDisplayPages.Count && _vm.CsDisplayPages[index] is { IsActive: true } shown
+            ? $"page {index + 1} ({_vm.CsDisplayPageSummary(shown)})" : $"page {index + 1}";
 
     /// <summary>"Press" / "Long-press" / "Double-press" for a button binding's
     /// gesture; anything else is simply pressed.</summary>
@@ -1560,8 +1627,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             if (nd.Kind == CsKind.Bool)
             {
                 var combo = new ComboBox { MinWidth = 120 };
-                combo.Items.Add(new ComboBoxItem { Content = "Off", Tag = (short)0 });
-                combo.Items.Add(new ComboBoxItem { Content = "On", Tag = (short)1 });
+                combo.Items.Add(new ComboBoxItem { Content = CsNounInfo.BoolLabel(draft.Noun, false), Tag = (short)0 });
+                combo.Items.Add(new ComboBoxItem { Content = CsNounInfo.BoolLabel(draft.Noun, true), Tag = (short)1 });
                 combo.SelectedIndex = draft.Value != 0 ? 1 : 0;
                 combo.SelectionChanged += (_, _) =>
                 {
@@ -1582,7 +1649,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                     if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                     { _irDrafts[sub].Value = v; UpdateIrTitle(sub); }
                 };
-                return Row(draft.Noun == (byte)CsNoun.Macro ? "Macro" : "Value", combo);
+                return Row(draft.Noun == (byte)CsNoun.Macro ? "Automation" : "Value", combo);
             }
             var box = NumberField(CsWire.DecodeValue(draft.Value, nd.Unit), nd.Unit, v =>
                 _irDrafts[sub].Value = CsWire.EncodeValue(v, nd.Unit));
@@ -1750,6 +1817,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _slotTitles.Remove(slot);
         _slotBadges.Remove(slot);
         _slotSummaries.Remove(slot);
+        _slotFaults.Remove(slot);
         _slotApply.Remove(slot);
         _slotDelete.Remove(slot);
         _pinRefreshers.Remove(slot);
@@ -1911,7 +1979,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             byte status = await Task.Run(() => _vm.SetCsIrCommand(sub, new IrCommand()));
             SeedIrDraftFrom(sub);
             if (IrSubShown(sub) && !_irCommandCards.ContainsKey(sub)) InsertIrCommandCard(sub);
-            if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
+            if (status != CsStatus.Success) ShowToast(IrRefusal(sub, status));
             UpdateIrCount();
             UpdateAddRemoteButtonState();
             // The aux page counts the remote keys pointed at each output.
@@ -1929,8 +1997,12 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         RefreshIrCommandCard(sub);
         UpdateIrCount();
         RaiseStateChanged();
-        if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
+        if (status != CsStatus.Success) ShowToast(IrRefusal(sub, status));
     }
+
+    /// <summary>The message shows over the page, so it says which of up to sixteen
+    /// remote buttons it is about.</summary>
+    private static string IrRefusal(int sub, byte status) => $"Remote button {sub + 1}: {CsStatus.Lower(CsStatus.Message(status))}.";
 
     private void StartLearn(int sub)
     {
@@ -1952,10 +2024,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             }
             try
             {
-                bool armed = _vm.CsIrLearnArm();
-                if (!armed)
+                byte armed = _vm.CsIrLearnArm();
+                if (armed != CsStatus.Success)
                 {
-                    DispatcherQueue.TryEnqueue(() => FinishLearn(sub, null, "No IR receiver is active."));
+                    DispatcherQueue.TryEnqueue(() => FinishLearn(sub, null, CsStatus.Message(armed) + "."));
                     return;
                 }
                 CsIrLearnResult? result = null;
@@ -2029,6 +2101,9 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         }
         foreach (var (slot, title) in _slotTitles) title.Text = SlotTitle(slot);
         foreach (var (slot, summary) in _slotSummaries) summary.Text = SlotSummary(slot);
+        foreach (var (slot, line) in _slotFaults)
+            SetNotice(line, status != null && !SlotDirty(slot) && _vm.CsBindings[slot].IsConfigured && !status.IsSlotActive(slot)
+                            && status.SlotHealth(slot) is not CsStatus.Success and var health ? CsStatus.InactiveReason(health) : "");
         bool writable = BindingWritable;
         foreach (var (slot, apply) in _slotApply)
         {
@@ -2154,11 +2229,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         return subset.Where(nd.SupportsAction).ToList();
     }
 
-    /// <summary>Enum value label. The macro noun's positions are the user's macro
-    /// names, which live in the VM rather than the static noun table.</summary>
+    /// <summary>Enum value label. The macro noun's positions are the names of the
+    /// user's automations, which live in the VM rather than the static noun table.</summary>
     private string EnumLabel(int noun, int value) => (CsNoun)noun switch
     {
         CsNoun.Macro => _vm.CsMacroLabel(value),
+        CsNoun.DisplayPage => DisplayPageMenuLabel(value),
+        CsNoun.Preset when _vm.StoredPresetName(value) is { Length: > 0 } name => $"{CsNounInfo.EnumLabel(noun, value)} - {name}",
         // The user's source names, shared with the sidebar picker.
         CsNoun.InputSource => _vm.InputSourceTitle(value),
         // Nominal targets from the device's own table: value = option ID - 1.
@@ -2241,6 +2318,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         control.HorizontalAlignment = HorizontalAlignment.Left;
         Grid.SetColumn(control, 1);
         g.Children.Add(control);
+        // A button's caption is its name already.
+        if (control is Controls.ValueField field) field.AccessibleName = label;
+        else if (control is Control and not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase)
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(control, lbl);
         return g;
     }
 
@@ -2264,8 +2345,12 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private static TextBox NumberField(double value, CsUnit unit, Action<double> onChanged)
     {
         var box = new TextBox { MinWidth = 100, Text = FormatNumber(value) };
+        // The text is rounded, so leaving it untouched must not store it.
+        string before = box.Text;
+        box.GotFocus += (_, _) => before = box.Text;
         void Commit()
         {
+            if (box.Text == before) return;
             if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
                 || double.TryParse(box.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out v))
             {
@@ -2274,6 +2359,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 box.Text = FormatNumber(v);
                 onChanged(v);
             }
+            else box.Text = before;
+            before = box.Text;
         }
         box.LostFocus += (_, _) => Commit();
         box.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) Commit(); };
@@ -2300,7 +2387,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var d = _irDrafts[sub];
         var nd = _vm.CsNounDescFor(d.Noun);
         if (nd == null) return "Remote button";
-        string s = CsNounInfo.Name(d.Noun);
+        string s = CsNounInfo.Name(d.Noun, CsType.Button);
         if (nd.IsTargeted)
             s += $" ({_vm.CsTargetsLabel(d.Noun, d.Targets, d.Index)})";
         else if (d.Noun == (byte)CsNoun.Macro) s += $" ({_vm.CsMacroLabel(d.Value)})";
@@ -2348,7 +2435,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             case CsType.AuxOut or CsType.AuxPwm:
             {
                 var x = (CsAuxExtras)d.Extras;
-                string boot = x.HasFlag(CsAuxExtras.BootSaved) ? "comes back as last saved"
+                string boot = x.HasFlag(CsAuxExtras.BootSaved) ? "comes back as you left it"
                     : x.HasFlag(CsAuxExtras.BootOn) ? "starts on" : "starts off";
                 return $"{(d.Type == CsType.AuxOut ? "On/off" : "Dimmable")} output on GPIO {d.Gpio0}, {boot}.";
             }
@@ -2379,9 +2466,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             CsAction.Set => $"{press} to set {noun}.",
             CsAction.Momentary => $"Hold to engage {noun}; releases when let go.",
             CsAction.Follow => $"{noun} follows the switch position.",
-            CsAction.Trigger => CsNounInfo.BtTransportCommand(d.Noun) is { } cmd
-                ? $"{press} to send {cmd} to the Bluetooth device."
-                : $"{press} to {noun.ToLowerInvariant()}.",
+            CsAction.Trigger => $"{press} to {CsNounInfo.TriggerPhrase(d.Noun)}.",
             CsAction.IndEquals => $"Lights to indicate {noun}.",
             CsAction.IndAbove => $"Lights when {noun} is above a level.",
             CsAction.IndLevel => $"Brightness follows {noun}.",
