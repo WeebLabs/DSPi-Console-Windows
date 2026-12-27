@@ -26,7 +26,8 @@ public partial class MainViewModel
     /// <summary>The PWM slot type, its right pins and levels (wire V38).</summary>
     public bool PwmSupported => Has(VC.OUTPUT.PWM_LEVEL);
 
-    public bool AnySlotIsPwm => _outputSlotTypes.Take(NumOutputSlots).Any(t => t == OutputSlotType.Pwm);
+    /// <summary>Slots in use only: a slot past the output count just stores its type.</summary>
+    public bool AnySlotIsPwm => AnySlotInUseIs(OutputSlotType.Pwm);
 
     public byte GetOutputPinR(int slot) => slot >= 0 && slot < _outputPinsR.Length ? _outputPinsR[slot] : (byte)0;
     public byte GetPwmLevel(int slot) => slot >= 0 && slot < _pwmLevels.Length ? _pwmLevels[slot] : PwmLevelHigh;

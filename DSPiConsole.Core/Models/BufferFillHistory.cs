@@ -25,12 +25,14 @@ public sealed class BufferFillHistory
     /// <summary>Raised with the number of each new sample.</summary>
     public event Action<int>? Appended;
 
-    public void Append(BufferStatsPacket packet)
+    /// <param name="stopped">Slots that are not running: they report 0 %, which is
+    /// a gap in the history rather than an empty ring.</param>
+    public void Append(BufferStatsPacket packet, Func<int, bool>? stopped = null)
     {
         int slot = Total % Capacity;
         int spdif = Math.Min((int)packet.NumSpdif, 4);
         for (int i = 0; i < 4; i++)
-            _rings[i][slot] = i < spdif ? (float)Math.Min(100, packet.Spdif[i].PreciseFillPct) : Absent;
+            _rings[i][slot] = i < spdif && stopped?.Invoke(i) != true ? (float)Math.Min(100, packet.Spdif[i].PreciseFillPct) : Absent;
         _rings[PdmDmaSeries][slot] = packet.IsPdmActive ? packet.Pdm.DmaFillPct : Absent;
         _rings[PdmRingSeries][slot] = packet.IsPdmActive ? packet.Pdm.RingFillPct : Absent;
         Total++;

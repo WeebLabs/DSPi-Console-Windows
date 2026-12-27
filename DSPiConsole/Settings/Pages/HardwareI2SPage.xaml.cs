@@ -304,7 +304,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
             string? bckLocked = clockUnavailable
                 ?? (Vm.I2sSlaveActive ? "An external master drives BCK in I2S slave mode" : null)
                 ?? (Vm.AnySlotIsI2S || bck?.Status == PinAvailability.StatusState
-                    ? "All outputs must be S/PDIF before changing the BCK pin" : null);
+                    ? "The I2S outputs run on these pins. Switch them to S/PDIF or take them out of use to move the pair." : null);
             PinPicker.Bind(BckPinCombo, Vm.PinChoices(PinAvailKey.Bck(0), Vm.I2SBckPin), Vm.I2SBckPin, bckLocked);
 
             if (Vm.I2sClockPinModeSupported)
@@ -368,7 +368,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         {
             ShowStatus(status switch
             {
-                PinConfigResult.OutputActive => "All outputs must be S/PDIF before changing BCK pin",
+                PinConfigResult.OutputActive => "Switch the I2S outputs to S/PDIF or take them out of use before changing clock pins",
                 _ => $"Failed to set BCK pin (0x{status:X2})"
             }, true);
         }

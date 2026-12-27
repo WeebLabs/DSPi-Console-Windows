@@ -113,6 +113,9 @@ public partial class MainViewModel
             case >= BulkParamsParser.Wiring.OutputPinsR and < BulkParamsParser.Wiring.OutputBlock:
                 RefetchOutputSlots();
                 break;
+            case BulkParamsParser.Wiring.OutputBlock:
+                if (payload is [var block, ..]) ApplyNotifiedOutputBlock(block);
+                break;
             case >= BulkParamsParser.Wiring.BckPin and < BulkParamsParser.Wiring.SpdifRxPin:
             case >= BulkParamsParser.Wiring.I2sClockMode and <= BulkParamsParser.Wiring.BckPinSlave:
                 Task.Run(() =>

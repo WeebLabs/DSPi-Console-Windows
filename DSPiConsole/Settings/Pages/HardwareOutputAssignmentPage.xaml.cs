@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Saving;
 using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 using DSPiConsole.ViewModels;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -37,6 +39,11 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     // Per-row tracking. The page rebuilds these from scratch on each
     // Attach so reconnecting to a different platform doesn't leak rows.
     private readonly List<(HardwarePins.PinOutput output, ComboBox typePicker, ComboBox gpioPicker, Border badge)> _rows = new();
+    private readonly Dictionary<int, (FrameworkElement Card, TextBlock Detail)> _cards = new();
+    private int _laidOutCount = -1;
+    /// <summary>The switch and count last asked for, while a change is on its way.</summary>
+    private OutputBlock? _wantedBlock;
+    private bool _applyingBlock;
     private bool _suppress;
 
     /// <summary>A type-picker row: the slot type, and for PWM its quality
@@ -141,6 +148,13 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // event from the same connect flow will populate values.
         if (e.PropertyName == nameof(MainViewModel.Platform))
             DispatcherQueue.TryEnqueue(Refresh);
+        else if (e.PropertyName is MainViewModel.OutputBlockProperty)
+            DispatcherQueue.TryEnqueue(PopulateAfterFetch);
+        // What the notices under the switch and count depend on.
+        else if (e.PropertyName is nameof(MainViewModel.AdatEnabled) or nameof(MainViewModel.SampleRateHz)
+                 or nameof(MainViewModel.OutputLatencyStatus) or nameof(MainViewModel.OutputLatencyOptions)
+                 or nameof(MainViewModel.I2sInputEnabled))
+            DispatcherQueue.TryEnqueue(RefreshBlock);
         // The device moved a slot itself (a left-pin SET moved the PWM partner,
         // a PWM type it reverted, another host).
         else if (e.PropertyName is MainViewModel.OutputSlotsProperty or nameof(MainViewModel.AnySlotIsPwm)
@@ -157,6 +171,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         foreach (var (output, _, gpioPicker, _) in _rows)
         {
             if (Vm.GetOutputPinValue(output.Id) != pin) continue;
+            if (output.SlotIndex >= Vm.EventualOutputBlock.Count) UnusedGroup.IsExpanded = true;
             PinFlash.Play(gpioPicker);
             return true;
         }
@@ -171,7 +186,10 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // updates and the page rarely refreshes (only on Attach or a
         // VM-driven bulk refetch).
         OutputRowsHost.Children.Clear();
+        UnusedRowsHost.Children.Clear();
         _rows.Clear();
+        _cards.Clear();
+        _laidOutCount = -1;
 
         var outputs = HardwarePins.AllPinOutputs(Vm.Platform);
 
@@ -193,6 +211,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
                     fetchVm.FetchPwmLevel(s);
                 }
             }
+            fetchVm.FetchOutputBlock();
         }).ContinueWith(_ =>
         {
             DispatcherQueue.TryEnqueue(() =>
@@ -206,21 +225,9 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         // is interactive even before the fetch completes — the user
         // just sees default pin values briefly.
         //
-        // Layout: 2-column grid, one card per output. Cards land at
-        // (i/2, i%2). Row definitions are added on demand so a 3-output
-        // RP2040 gets 2 rows, a 5-output RP2350 gets 3.
-        OutputRowsHost.RowDefinitions.Clear();
-        int rowCount = (outputs.Count + 1) / 2;
-        for (int r = 0; r < rowCount; r++)
-            OutputRowsHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        for (int i = 0; i < outputs.Count; i++)
-        {
-            var card = BuildPinCard(outputs[i]);
-            Grid.SetRow(card, i / 2);
-            Grid.SetColumn(card, i % 2);
-            OutputRowsHost.Children.Add(card);
-        }
+        // LayoutCards places them: those in use above, the rest in the fold.
+        foreach (var output in outputs) BuildPinCard(output);
+        LayoutCards();
 
         // Populate the GPIO combos with usable pins for the initial
         // render — without this they'd start empty (BuildPinCard no
@@ -228,9 +235,177 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         RefreshAllConflicts();
     }
 
+    /// <summary>Two columns of cards: the outputs in use, then the unused ones in
+    /// the fold. Cards move between the two only when the count changes.</summary>
+    private void LayoutCards()
+    {
+        int count = Vm!.EventualOutputBlock.Count;
+        if (count == _laidOutCount) return;
+        _laidOutCount = count;
+        OutputRowsHost.Children.Clear();
+        UnusedRowsHost.Children.Clear();
+        Place(OutputRowsHost, _rows.Where(r => r.output.SlotIndex < count));
+        Place(UnusedRowsHost, _rows.Where(r => r.output.SlotIndex >= count));
+        UnusedGroup.Visibility = UnusedRowsHost.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        void Place(Grid host, IEnumerable<(HardwarePins.PinOutput output, ComboBox, ComboBox, Border)> rows)
+        {
+            host.RowDefinitions.Clear();
+            int i = 0;
+            foreach (var (output, _, _, _) in rows)
+            {
+                if (i % 2 == 0) host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var card = _cards[output.Id].Card;
+                Grid.SetRow(card, i / 2);
+                Grid.SetColumn(card, i % 2);
+                host.Children.Add(card);
+                i++;
+            }
+        }
+    }
+
+    /// <summary>The switch, the count and what each stopped output is waiting for.</summary>
+    private void RefreshBlock()
+    {
+        if (Vm == null) return;
+        var live = Vm.CurrentOutputBlock;
+        var pending = Vm.PendingOutputBlock;
+        var block = Vm.EventualOutputBlock;
+        int slots = Vm.NumOutputSlots;
+        // What would stop the counted slots from starting while the switch is off.
+        var problems = block.On ? Array.Empty<OutputStartProblem>() : Vm.OutputStartProblems(block with { On = true });
+
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            BlockCard.Visibility = Vm.OutputSwitchSupported ? Visibility.Visible : Visibility.Collapsed;
+            // Never disabled while a change is on its way: that would throw the
+            // keyboard focus onto the next control.
+            var shown = _wantedBlock ?? block;
+            BlockToggle.IsOn = shown.On;
+            BlockToggle.IsEnabled = Vm.CanWrite(VC.OUTPUT.ENABLE);
+            ToolTipService.SetToolTip(BlockCard, Vm.WiredOnlyReason(VC.OUTPUT.ENABLE));
+            BlockRing.IsActive = pending is { } p && p.On != live.On;
+
+            if (CountCombo.Items.Count != slots)
+            {
+                CountCombo.Items.Clear();
+                for (int n = 1; n <= slots; n++) CountCombo.Items.Add(new ComboBoxItem { Content = n.ToString(), Tag = n });
+            }
+            CountCombo.SelectedIndex = Math.Clamp(shown.Count, 1, slots) - 1;
+            CountCombo.IsEnabled = Vm.CanWrite(VC.OUTPUT.SLOT_COUNT);
+            ToolTipService.SetToolTip(CountCard, Vm.WiredOnlyReason(VC.OUTPUT.SLOT_COUNT));
+            CountRing.IsActive = pending is { } q && q.Count != live.Count;
+        }
+        finally { _suppress = was; }
+
+        CountText.Text = $"{Math.Min(block.Count, slots)} of {slots} stereo outputs {(block.On ? "in use, sample-aligned" : "in use once enabled")}";
+        CountLimit.Text = RaiseLimit(block, slots) ?? "";
+        CountLimit.Visibility = CountLimit.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var lines = problems.Where(x => x.Slot == null).Select(x => $"Can't start: {x.Text}").ToList();
+        bool warn = lines.Count > 0;
+        if (OutputBlock.NothingPlays(block, Vm.AdatSupported, Vm.AdatEnabled, Vm.SampleRateHz) is { } notice)
+        {
+            lines.Insert(0, notice.Text);
+            warn |= notice.Silent;
+        }
+        BlockNotice.Text = string.Join(Environment.NewLine, lines);
+        BlockNotice.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BlockNotice.Foreground = warn ? SaveUi.Warning : SaveUi.Secondary;
+
+        foreach (var (output, _, _, _) in _rows)
+        {
+            var detail = _cards[output.Id].Detail;
+            string? problem = problems.FirstOrDefault(x => x.Slot == output.SlotIndex).Text;
+            detail.Text = problem != null ? $"Can't start: {problem}" : SlotDetail(output.SlotIndex) ?? "";
+            detail.Visibility = detail.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            detail.Foreground = problem != null ? SaveUi.Warning : SaveUi.Secondary;
+        }
+    }
+
+    /// <summary>What an output that is not running does with its pins; null while it runs.</summary>
+    private string? SlotDetail(int slot)
+    {
+        bool runs = Vm!.CurrentOutputBlock.Uses(slot);
+        if (Vm.EventualOutputBlock.Uses(slot) != runs) return runs ? "Stopping" : "Starting";
+        if (runs) return null;
+        bool pwm = Vm.GetOutputSlotType(slot) == OutputSlotType.Pwm;
+        byte[] pins = pwm ? [Vm.GetOutputPinValue(slot), Vm.GetOutputPinR(slot)] : [Vm.GetOutputPinValue(slot)];
+        var held = pins.Select(p => Vm.PinOwner(p, PinFunction.Output, slot) is { } who ? $"GPIO {p} is held by {who}" : null)
+            .OfType<string>().ToList();
+        return held.Count > 0 ? "Not running. " + string.Join("; ", held) : $"Not running, {(pwm ? "pins" : "pin")} free";
+    }
+
+    /// <summary>Why the count cannot go up from here, for the first count that would be refused.</summary>
+    private string? RaiseLimit(OutputBlock block, int slots)
+    {
+        if (!block.On) return null;
+        for (int n = block.Count + 1; n <= slots; n++)
+            if (Vm!.OutputStartProblems(block with { Count = n }) is { Count: > 0 } problems)
+                return $"Can't raise to {n}: {problems[0].Text}.";
+        return null;
+    }
+
+    private void OnBlockToggled(object sender, RoutedEventArgs e)
+    {
+        bool on = BlockToggle.IsOn;
+        if (!_suppress && Vm != null) _ = ApplyBlock(b => b with { On = on });
+    }
+
+    private void OnCountChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppress && Vm != null && CountCombo.SelectedItem is ComboBoxItem { Tag: int n }) _ = ApplyBlock(b => b with { Count = n });
+    }
+
+    /// <summary>The device answers at once and makes the change a moment later, so
+    /// the page waits for it to land. A change made meanwhile goes next.</summary>
+    private async Task ApplyBlock(Func<OutputBlock, OutputBlock> change)
+    {
+        var vm = Vm!;
+        _wantedBlock = change(_wantedBlock ?? vm.EventualOutputBlock);
+        if (_applyingBlock) return;
+        _applyingBlock = true;
+        (string Text, bool IsError)? result = null;
+        ClearStatus();
+        try
+        {
+            while (Vm == vm && _wantedBlock is { } wanted && vm.EventualOutputBlock is var before && wanted != before)
+            {
+                // Off comes first, so a count is not refused for pins that are about to be free.
+                bool sendSwitch = wanted.On != before.On && (!wanted.On || wanted.Count == before.Count);
+                bool? on = sendSwitch ? wanted.On : null;
+                int? count = sendSwitch ? null : wanted.Count;
+                var target = new OutputBlock(on ?? before.On, count ?? before.Count);
+                result = await Task.Run(() =>
+                {
+                    byte status = on is { } o ? vm.SetOutputsEnabled(o) : vm.SetOutputSlotCount(target.Count);
+                    if (status != PinConfigResult.Success)
+                    {
+                        vm.FetchOutputBlock();
+                        return (OutputBlock.RefusalMessage(status, target, on == true, vm.DescribeOutputRefusal(target)), true);
+                    }
+                    if (!vm.AwaitOutputBlock(on, count)) return ("The device accepted the change but has not made it yet", true);
+                    return (on is { } now ? $"Main outputs {(now ? "enabled" : "disabled")}" : $"Main outputs set to {target.Count}", false);
+                });
+                if (result.Value.IsError) break;
+            }
+        }
+        finally
+        {
+            _applyingBlock = false;
+            _wantedBlock = null;
+        }
+        if (Vm != vm) return;
+        PopulateAfterFetch();
+        if (result is { } r) ShowStatus(r.Text, r.IsError);
+    }
+
     private void PopulateAfterFetch()
     {
         if (Vm == null) return;
+        LayoutCards();
         _suppress = true;
         try
         {
@@ -246,9 +421,14 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             }
         }
         finally { _suppress = false; }
-        PwmNote.Visibility = Vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
+        RefreshPwmNote();
         RefreshAllConflicts();
     }
+
+    /// <summary>The note covers unused outputs too: their pins are set here as well.</summary>
+    private void RefreshPwmNote() =>
+        PwmNote.Visibility = Enumerable.Range(0, Vm!.NumOutputSlots).Any(s => Vm.GetOutputSlotType(s) == OutputSlotType.Pwm)
+            ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
     /// Build one output card: a bordered block with a header row
@@ -257,7 +437,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     /// card width). Cards are placed by the caller into the 2-column
     /// grid container.
     /// </summary>
-    private FrameworkElement BuildPinCard(HardwarePins.PinOutput output)
+    private void BuildPinCard(HardwarePins.PinOutput output)
     {
         var card = new Border
         {
@@ -352,13 +532,18 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         Grid.SetColumn(gpioPicker, 1);
         controls.Children.Add(gpioPicker);
 
-        Grid.SetRow(controls, 1);
-        content.Children.Add(controls);
+        // The detail line shows only while the output is not running.
+        var detail = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(controls);
+        body.Children.Add(detail);
+        Grid.SetRow(body, 1);
+        content.Children.Add(body);
 
         card.Child = content;
 
         _rows.Add((output, typePicker, gpioPicker, badge));
-        return card;
+        _cards[output.Id] = (card, detail);
     }
 
     // ── Live-apply handlers ──────────────────────────────────────────
@@ -401,7 +586,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         _suppress = true;
         SelectType(combo, slot);
         _suppress = false;
-        PwmNote.Visibility = vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
+        RefreshPwmNote();
 
         if (status == PinConfigResult.Success)
         {
@@ -579,6 +764,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         if (Vm == null) return;
         foreach (var (output, _, picker, _) in _rows)
             RefreshGpioCombo(output, picker);
+        RefreshBlock();
     }
 
     /// <summary>
@@ -651,7 +837,7 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
             UpdateBadgeVisibility(badge, vm.GetOutputPinValue(output.Id), output.DefaultPin);
         }
         _suppress = false;
-        PwmNote.Visibility = vm.AnySlotIsPwm ? Visibility.Visible : Visibility.Collapsed;
+        RefreshPwmNote();
 
         HardwarePins.RaisePinAssignmentsChanged();
         RefreshAllConflicts();

@@ -15,6 +15,7 @@ namespace DSPiConsole.ViewModels;
 public sealed class StatsViewModel : IDisposable
 {
     private readonly DspDevice _device;
+    private readonly Func<int, bool> _slotStopped;
     private readonly DispatcherQueue _dispatcher;
     private readonly System.Timers.Timer _pollTimer = new(2000) { AutoReset = true };
     private readonly System.Timers.Timer _bufferTimer = new(60) { AutoReset = true };
@@ -84,9 +85,10 @@ public sealed class StatsViewModel : IDisposable
     /// <summary>A buffer sample landed.</summary>
     public event Action? BufferChanged;
 
-    public StatsViewModel(DspDevice device)
+    public StatsViewModel(DspDevice device, Func<int, bool> slotStopped)
     {
         _device = device;
+        _slotStopped = slotStopped;
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         IsConnected = _wasConnected = _everConnected = device.IsConnected;
         _device.PropertyChanged += OnDevicePropertyChanged;
@@ -255,7 +257,7 @@ public sealed class StatsViewModel : IDisposable
             {
                 if (_disposed) return;
                 Buffers = packet;
-                BufferHistory.Append(packet);
+                BufferHistory.Append(packet, _slotStopped);
                 BufferChanged?.Invoke();
             });
         }

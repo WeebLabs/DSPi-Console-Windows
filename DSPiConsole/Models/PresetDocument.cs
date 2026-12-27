@@ -461,6 +461,11 @@ public sealed class PresetIoBlock
     public byte[]? OutputPinsR { get; set; }
     public byte[]? PwmLevels { get; set; }
 
+    /// <summary>Additive: how many stereo outputs run, and the main output switch
+    /// (RP2350). Absent: the import leaves the board's alone.</summary>
+    public int? OutputSlotCount { get; set; }
+    public bool? OutputsEnabled { get; set; }
+
     public byte I2sBckPin { get; set; }
     public bool MckEnabled { get; set; }
     public byte MckPin { get; set; }

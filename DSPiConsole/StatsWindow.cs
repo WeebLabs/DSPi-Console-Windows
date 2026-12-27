@@ -45,7 +45,7 @@ public sealed class StatsWindow : Window
     public StatsWindow(MainViewModel main)
     {
         _main = main;
-        _vm = new StatsViewModel(main.Device);
+        _vm = new StatsViewModel(main.Device, main.OutputSlotStopped);
         ToolWindowChrome.Apply(this, "System Statistics", 980, 620);
         _footerText.Foreground = _secondary;
 
@@ -461,7 +461,7 @@ public sealed class StatsWindow : Window
         var b = _vm.Buffers;
         _streamingDot.Fill = Brush(b.IsAudioStreaming ? Green : Gray);
 
-        string layout = $"{b.NumSpdif}|{string.Join(",", Enumerable.Range(0, 4).Select(i => _main.GetOutputSlotType(i)))}";
+        string layout = $"{b.NumSpdif}|{string.Join(",", Enumerable.Range(0, 4).Select(i => _main.GetOutputSlotType(i)))}|{_main.CurrentOutputBlock}";
         if (layout != _bufferLayout)
         {
             _bufferLayout = layout;
@@ -473,7 +473,13 @@ public sealed class StatsWindow : Window
             for (int i = 0; i < Math.Min((int)b.NumSpdif, 4); i++)
             {
                 int slot = i;
-                string kind = _main.GetOutputSlotType(i) switch { OutputSlotType.I2S => "I2S", OutputSlotType.Pwm => "PWM", _ => "SPDIF" };
+                // The first slot keeps running with no pin while the main outputs are off.
+                string kind = i == 0 && !_main.CurrentOutputBlock.On ? "no pin" : _main.GetOutputSlotType(i) switch { OutputSlotType.I2S => "I2S", OutputSlotType.Pwm => "PWM", _ => "SPDIF" };
+                if (_main.OutputSlotStopped(i))
+                {
+                    AddStoppedRow($"Out {i * 2 + 1}/{i * 2 + 2} ({kind})", OutputColor(i * 2));
+                    continue;
+                }
                 AddRow($"Out {i * 2 + 1}/{i * 2 + 2} ({kind})", OutputColor(i * 2), false, slot,
                     p => (p.Spdif[slot].PreciseFillPct, p.Spdif[slot].ConsumerMinFillPct, p.Spdif[slot].ConsumerMaxFillPct), SpdifThreshold);
             }
@@ -486,6 +492,24 @@ public sealed class StatsWindow : Window
             row.Fill.Foreground = Brush(row.Threshold(Math.Clamp(fill, 0, 100)));
             row.Trace.Update(min, max);
         }
+    }
+
+    /// <summary>An output that is not in use: it has no fill to show.</summary>
+    private void AddStoppedRow(string title, Color color)
+    {
+        var root = new Grid { Height = 20, Padding = new Thickness(6, 0, 6, 0), ColumnSpacing = 6, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Color.FromArgb(18, 128, 128, 128)) };
+        ToolTipService.SetToolTip(root, $"{title} is not running, so it has no fill level");
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        root.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = new SolidColorBrush(color), VerticalAlignment = VerticalAlignment.Center });
+        var name = new TextBlock { Text = title, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(name, 1);
+        root.Children.Add(name);
+        var note = new TextBlock { Text = "Not in use", FontSize = 10, Foreground = _secondary, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(note, 2);
+        root.Children.Add(note);
+        _bufferRows.Children.Add(root);
     }
 
     private void AddRow(string title, Color color, bool hollow, int series,

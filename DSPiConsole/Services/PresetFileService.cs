@@ -300,6 +300,9 @@ public static class PresetFileService
             io.PwmLevels = Enumerable.Range(0, vm.NumOutputSlots).Select(vm.GetPwmLevel).ToArray();
         }
 
+        io.OutputSlotCount = vm.EventualOutputBlock.Count;
+        io.OutputsEnabled = vm.OutputSwitchSupported ? vm.EventualOutputBlock.On : null;
+
         io.I2sBckPin = vm.I2SBckPin;
         io.MckEnabled = vm.MckEnabled;
         io.MckPin = vm.MckPin;
@@ -1012,6 +1015,10 @@ public static class PresetFileService
                 .Select(s => s < levels.Length ? Math.Min(levels[s], MainViewModel.PwmLevelHigh) : curLevels[s]).ToArray();
         if (current.OutputPinsR == null && io.OutputSlotTypes.Take(slots).Any(t => t == (byte)OutputSlotType.Pwm))
             rejections.Add("PWM outputs (not supported by this firmware)");
+
+        if (io.OutputSlotCount is int count) target.OutputCount = Math.Clamp(count, 1, slots);
+        if (current.OutputsOn != null) target.OutputsOn = io.OutputsEnabled;
+        else if (io.OutputsEnabled == false) rejections.Add("Main outputs off (this device can't switch them off)");
 
         target.BckPins = vm.I2sClockPinModeSupported
             ? new[] { io.I2sBckPin, io.I2sBckPinSlave }

@@ -548,7 +548,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         2 => 96000u,
         _ => 48000u
     };
-    public bool AnySlotIsI2S => _outputSlotTypes.Take(NumOutputSlots).Any(t => t == OutputSlotType.I2S);
+    /// <summary>Slots in use only: a slot past the output count just stores its type.</summary>
+    public bool AnySlotIsI2S => AnySlotInUseIs(OutputSlotType.I2S);
 
     public MainViewModel()
     {
@@ -1868,6 +1869,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             SeedAdatInputFromBulk(bp);
             SeedI2sClockFromBulk(bp);
             SeedPwmFromBulk(bp);
+            SeedOutputBlockFromBulk(bp);
             SeedDecodeFromBulk(bp);
             SeedSpatialFromBulk(bp);
             // The pin map: claims now, availability while a pin view watches.
@@ -1977,6 +1979,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }));
     }
 
+    private long _sampleRatePolled;
+
+    /// <summary>The device reports no change of its sample rate, and what the
+    /// delay limits, the master clock and ADAT allow depends on it.</summary>
+    private void PollSampleRate()
+    {
+        long now = Environment.TickCount64;
+        if (now - _sampleRatePolled < 2000) return;
+        _sampleRatePolled = now;
+        if (_device.GetSystemStatus()?.SampleRateHz is not { } rate || rate == _sampleRateHz) return;
+        _sampleRateHz = rate;
+        _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(SampleRateHz)));
+    }
+
     private void FetchStatus()
     {
         try
@@ -2007,6 +2023,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 _dispatcher.TryEnqueue(() => Status = status);
                 CheckDecodeAgainstMeters(status);
             }
+            PollSampleRate();
         }
         catch { }
     }

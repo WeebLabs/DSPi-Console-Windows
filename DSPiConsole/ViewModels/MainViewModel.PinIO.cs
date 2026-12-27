@@ -31,6 +31,8 @@ public partial class MainViewModel
             OutputPins = Enumerable.Range(0, slots).Select(GetOutputPinValue).ToArray(),
             OutputPinsR = PwmSupported ? Enumerable.Range(0, slots).Select(GetOutputPinR).ToArray() : null,
             PwmLevels = PwmSupported ? Enumerable.Range(0, slots).Select(GetPwmLevel).ToArray() : null,
+            OutputsOn = OutputSwitchSupported ? EventualOutputBlock.On : null,
+            OutputCount = EventualOutputBlock.Count,
             BckPins = I2sClockPinModeSupported ? new[] { I2SBckPin, I2sBckPinSlave } : new[] { I2SBckPin, I2SBckPin },
             ClockPinMode = I2sClockPinModeSupported ? I2sClockPinMode : null,
             ClockMode = I2sClockModeSupported ? I2sClockMode : null,
@@ -123,6 +125,8 @@ public partial class MainViewModel
             PinIOOp.AdatInEnable o => vm.SetAdatInputEnable(o.On),
             PinIOOp.OutputPinR o => vm.SetOutputPinR(o.Index, o.Pin),
             PinIOOp.PwmLevel o => vm.SetPwmLevel(o.Index, o.Level),
+            PinIOOp.OutputsEnable o => vm.SetOutputsEnabled(o.On),
+            PinIOOp.OutputCount o => vm.SetOutputSlotCount(o.Count),
             _ => PinIO.PinConfigInvalidOutput,
         };
 
@@ -135,6 +139,9 @@ public partial class MainViewModel
 
         public bool WaitForApply(PinIOOp op)
         {
+            // These follow the state the page shows as well.
+            if (op is PinIOOp.OutputsEnable on) return vm.AwaitOutputBlock(on: on.On);
+            if (op is PinIOOp.OutputCount n) return vm.AwaitOutputBlock(count: n.Count);
             Func<bool> landed = op switch
             {
                 PinIOOp.SlotType o => () => vm._device.GetOutputType(o.Slot) is { } t && (byte)t == o.Type,
@@ -172,24 +179,8 @@ public partial class MainViewModel
 
         public string? ConflictText(PinIOOp op, IReadOnlyList<byte> pins)
         {
-            var (function, index) = op switch
-            {
-                PinIOOp.OutputPin o when vm.GetOutputSlotType(o.Index) == OutputSlotType.Pwm => ((PinFunction?)PinFunction.PwmOut, o.Index),
-                PinIOOp.OutputPin o => ((PinFunction?)PinFunction.Output, o.Index),
-                PinIOOp.OutputPinR o => (PinFunction.PwmOut, o.Index),
-                PinIOOp.SlotType { Type: PinIO.OutputTypePwm } o => (PinFunction.PwmOut, o.Slot),
-                PinIOOp.SlotType o => (PinFunction.Output, o.Slot),
-                PinIOOp.BckPin o => (PinFunction.I2sClock, o.Role),
-                PinIOOp.MckEnable or PinIOOp.MckPin => (PinFunction.Mck, 0),
-                PinIOOp.SpdifPin o => (PinFunction.SpdifRx, o.Index),
-                PinIOOp.SpdifEnable or PinIOOp.SpdifCount => (PinFunction.SpdifRx, -1),
-                PinIOOp.I2sRxPin o => (PinFunction.I2sRx, o.Pair),
-                PinIOOp.I2sEnable or PinIOOp.I2sChannels => (PinFunction.I2sRx, -1),
-                PinIOOp.AdatPin or PinIOOp.AdatEnable => (PinFunction.AdatTx, 0),
-                PinIOOp.AdatInPin or PinIOOp.AdatInEnable => (PinFunction.AdatRx, 0),
-                _ => ((PinFunction?)null, 0),
-            };
-            return vm.DescribePinConflict(pins.Select(p => (int)p), function, index);
+            var owner = op.PinOwner;
+            return vm.DescribePinConflict(pins.Select(p => (int)p), owner?.Function, owner?.Index ?? 0);
         }
     }
 }

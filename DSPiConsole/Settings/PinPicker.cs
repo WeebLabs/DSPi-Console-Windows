@@ -119,7 +119,7 @@ internal static class PinPicker
 
     private static UIElement RowContent(PinChoice row, Func<byte, string>? rowTitle)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         panel.Children.Add(new TextBlock { Text = rowTitle?.Invoke(row.Pin) ?? $"GPIO {row.Pin}", MinWidth = 64 });
         if (row.Note is { } note)
         {

@@ -91,6 +91,11 @@ public sealed class PinIOConfig : IEquatable<PinIOConfig>
     /// <summary>By slot: the PWM right pin, stored for every slot type.</summary>
     public byte[]? OutputPinsR { get; set; }
     public byte[]? PwmLevels { get; set; }
+    /// <summary>The main output switch; null on a board without one.</summary>
+    public bool? OutputsOn { get; set; }
+    /// <summary>How many slots run while the switch is on. The rest hold no pin
+    /// and only store what they are sent.</summary>
+    public int? OutputCount { get; set; }
     /// <summary>Index 0 the master or unified pair, 1 the slave pair.</summary>
     public byte[]? BckPins { get; set; }
     public byte? ClockPinMode { get; set; }
@@ -137,6 +142,7 @@ public sealed class PinIOConfig : IEquatable<PinIOConfig>
         o is not null
         && Seq(SlotTypes, o.SlotTypes) && Seq(OutputPins, o.OutputPins) && Seq(OutputPinsR, o.OutputPinsR)
         && Seq(PwmLevels, o.PwmLevels) && Seq(BckPins, o.BckPins)
+        && OutputsOn == o.OutputsOn && OutputCount == o.OutputCount
         && ClockPinMode == o.ClockPinMode && ClockMode == o.ClockMode
         && MckEnabled == o.MckEnabled && MckPin == o.MckPin && MckMultiplier == o.MckMultiplier
         && Seq(SpdifPins, o.SpdifPins) && SpdifEnabled == o.SpdifEnabled && SpdifCount == o.SpdifCount
@@ -158,7 +164,7 @@ public sealed class PinIOConfig : IEquatable<PinIOConfig>
         h.Add(ClockPinMode); h.Add(ClockMode); h.Add(MckEnabled); h.Add(MckPin); h.Add(MckMultiplier);
         h.Add(SpdifEnabled); h.Add(SpdifCount); h.Add(I2sEnabled); h.Add(I2sChannels); h.Add(I2sRate);
         h.Add(InputSource); h.Add(AdatPin); h.Add(AdatEnabled); h.Add(AdatInPin); h.Add(AdatInClockMode);
-        h.Add(AdatInEnabled);
+        h.Add(AdatInEnabled); h.Add(OutputsOn); h.Add(OutputCount);
         return h.ToHashCode();
     }
 }
@@ -172,6 +178,8 @@ public abstract record PinIOOp
     public sealed record OutputPin(int Index, byte Pin) : PinIOOp;
     public sealed record OutputPinR(int Index, byte Pin) : PinIOOp;
     public sealed record PwmLevel(int Index, byte Level) : PinIOOp;
+    public sealed record OutputsEnable(bool On) : PinIOOp;
+    public sealed record OutputCount(int Count) : PinIOOp;
     public sealed record BckPin(int Role, byte Pin) : PinIOOp;
     public sealed record ClockPinMode(byte Mode) : PinIOOp;
     public sealed record ClockMode(byte Mode) : PinIOOp;
@@ -191,6 +199,22 @@ public abstract record PinIOOp
     public sealed record AdatInPin(byte Pin) : PinIOOp;
     public sealed record AdatInClockMode(byte Mode) : PinIOOp;
     public sealed record AdatInEnable(bool On) : PinIOOp;
+
+    /// <summary>The function whose own pins never stand in the way of this op:
+    /// one pin of it, so a block switch (which starts several) has none.</summary>
+    public (PinFunction Function, int Index)? PinOwner => this switch
+    {
+        SlotType o => (PinFunction.Output, o.Slot),
+        OutputPin o => (PinFunction.Output, o.Index),
+        OutputPinR o => (PinFunction.Output, o.Index),
+        BckPin o => (PinFunction.I2sClock, o.Role),
+        MckEnable or MckPin => (PinFunction.Mck, 0),
+        SpdifPin o => (PinFunction.SpdifRx, o.Index),
+        I2sRxPin o => (PinFunction.I2sRx, o.Pair),
+        AdatPin or AdatEnable => (PinFunction.AdatTx, 0),
+        AdatInPin or AdatInEnable => (PinFunction.AdatRx, 0),
+        _ => null,
+    };
 }
 
 /// <summary>What the routine needs from a device. Statuses are PIN_CONFIG_* bytes
@@ -200,7 +224,7 @@ public interface IPinIODevice
     byte Perform(PinIOOp op);
 
     /// <summary>After an accepted SET the device applies on its main loop (an output
-    /// type, the input source, the I2S clock mode): wait (bounded) until it
+    /// type, switch or count, the input source, the I2S clock mode): wait (bounded) until it
     /// reads back. The firmware compares later SETs with the live value, so
     /// the routine must not go on while the switch is still queued.</summary>
     bool WaitForApply(PinIOOp op);
@@ -271,6 +295,8 @@ public sealed class PinIOApply
         PinIOOp.OutputPin(var i, _) => $"Output {i + 1} GPIO",
         PinIOOp.OutputPinR(var i, _) => $"Output {i + 1} PWM right GPIO",
         PinIOOp.PwmLevel(var i, _) => $"Output {i + 1} PWM level",
+        PinIOOp.OutputsEnable => "Main outputs",
+        PinIOOp.OutputCount => "Main output count",
         PinIOOp.BckPin(var r, _) => r == 0 ? "I2S BCK pin" : "I2S slave BCK pin",
         PinIOOp.ClockPinMode => "I2S clock pin mode",
         PinIOOp.ClockMode => "I2S clock mode",
@@ -301,6 +327,14 @@ public sealed class PinIOApply
             {
                 case PinIO.PinConfigOutputActive: return "needs an output latency of 3 ms or more at a rate PWM supports";
                 case PinIO.PinConfigInvalidPin: return "its two pins are not one PWM slice";
+            }
+        }
+        if (op is PinIOOp.OutputsEnable or PinIOOp.OutputCount)
+        {
+            switch (status)
+            {
+                case PinIO.PinConfigOutputActive: return "a PWM output needs an output latency of 3 ms or more at a rate PWM supports";
+                case PinIO.PinConfigInvalidPin: return "an output that would start has invalid pins";
             }
         }
         if (op is PinIOOp.OutputPinR && status == PinIO.PinConfigInvalidPin) return "not the PWM partner of the left pin";
@@ -350,7 +384,7 @@ public sealed class PinIOApply
 
     /// <summary>SETs the device only queues; see <see cref="IPinIODevice.WaitForApply"/>.</summary>
     public static bool IsDeferred(PinIOOp op) =>
-        op is PinIOOp.SlotType or PinIOOp.InputSource or PinIOOp.ClockMode;
+        op is PinIOOp.SlotType or PinIOOp.OutputsEnable or PinIOOp.OutputCount or PinIOOp.InputSource or PinIOOp.ClockMode;
 
     private static byte Next(byte p) => unchecked((byte)(p + 1));
 
@@ -378,6 +412,12 @@ public sealed class PinIOApply
                 if (At(_cur.OutputPinsR, s) is byte r) list.Add(r);
                 return list;
             }
+            case PinIOOp.OutputsEnable(var on): return on ? StartPins(0, _cur.OutputCount ?? SlotCount, clock) : [];
+            case PinIOOp.OutputCount(var n0):
+            {
+                int have = _cur.OutputCount ?? SlotCount;
+                return _cur.OutputsOn != false && n0 > have ? StartPins(have, n0, clock) : [];
+            }
             case PinIOOp.MckEnable: return _cur.MckPin is byte m ? [m] : [];
             case PinIOOp.SpdifEnable: return SpdifPins(0, _cur.SpdifCount ?? 1);
             case PinIOOp.SpdifCount(var n):
@@ -393,10 +433,27 @@ public sealed class PinIOApply
             case PinIOOp.AdatEnable: return _cur.AdatPin is byte a ? [a] : [];
             case PinIOOp.AdatInEnable: return _cur.AdatInPin is byte ai ? [ai] : [];
             case PinIOOp.SlotType or PinIOOp.ClockMode or PinIOOp.ClockPinMode: return clock;
-            case PinIOOp.I2sChannels(var n2):
-                return _cur.I2sRxPins?.Take(Math.Max(0, n2 / 2)).ToList() ?? [];
+            case PinIOOp.I2sChannels(var n2):   // the pairs already running hold their own pins
+                return _cur.I2sRxPins?.Take(Math.Max(0, n2 / 2)).Skip((_cur.I2sChannels ?? 2) / 2).ToList() ?? [];
             default: return [];
         }
+    }
+
+    /// <summary>The pins slots <paramref name="from"/> up to <paramref name="to"/> take when they
+    /// start, with the clock pair if they bring it up.</summary>
+    private List<byte> StartPins(int from, int to, List<byte> clock)
+    {
+        if (_cur.SlotTypes is not { } types || _cur.OutputPins is not { } left) return [];
+        var pins = new List<byte>();
+        bool i2s = false;
+        for (int s = from; s < to && s < types.Length && s < left.Length; s++)
+        {
+            pins.Add(left[s]);
+            if (types[s] == PinIO.OutputTypePwm && At(_cur.OutputPinsR, s) is byte r) pins.Add(r);
+            i2s |= types[s] == PinIO.OutputTypeI2s;
+        }
+        if (i2s && !AnyI2sSlot && !I2sBlockOn) pins.AddRange(clock);
+        return pins;
     }
 
     private List<byte> SpdifPins(int from, int to)
@@ -422,6 +479,8 @@ public sealed class PinIOApply
                 break;
             case PinIOOp.OutputPinR(var i, var p): if (c.OutputPinsR is not null) c.OutputPinsR[i] = p; break;
             case PinIOOp.PwmLevel(var i, var l): if (c.PwmLevels is not null) c.PwmLevels[i] = l; break;
+            case PinIOOp.OutputsEnable(var e): c.OutputsOn = e; break;
+            case PinIOOp.OutputCount(var n): c.OutputCount = n; break;
             case PinIOOp.BckPin(var r, var p): if (c.BckPins is not null) c.BckPins[r] = p; break;
             case PinIOOp.ClockPinMode(var m): c.ClockPinMode = m; break;
             case PinIOOp.ClockMode(var m): c.ClockMode = m; break;
@@ -451,7 +510,19 @@ public sealed class PinIOApply
     private static T? Element<T>(T[]? t, T[]? c, int i) where T : struct, IEquatable<T> =>
         t is not null && c is not null && i < t.Length && i < c.Length && !t[i].Equals(c[i]) ? t[i] : null;
 
-    private bool AnyI2sSlot => _cur.SlotTypes?.Contains(PinIO.OutputTypeI2s) ?? false;
+    private int SlotCount => _cur.SlotTypes?.Length ?? _cur.OutputPins?.Length ?? 0;
+    /// <summary>A slot not in use holds no pin and only stores what it is sent.</summary>
+    private bool SlotInUse(int s) => _cur.OutputsOn != false && s < (_cur.OutputCount ?? SlotCount);
+    private bool AnyI2sSlot
+    {
+        get
+        {
+            if (_cur.SlotTypes is not { } types) return false;
+            for (int s = 0; s < types.Length; s++)
+                if (types[s] == PinIO.OutputTypeI2s && SlotInUse(s)) return true;
+            return false;
+        }
+    }
     private bool I2sBlockOn => _cur.I2sEnabled == true;
 
     /// <summary>The clock pair the running clocks use (firmware outputs_clock_pair).</summary>
@@ -527,12 +598,16 @@ public sealed class PinIOApply
         if (_cur.I2sEnabled == true && _tgt.I2sEnabled == false) Send(new PinIOOp.I2sEnable(false));
         if (Change(_tgt.I2sChannels, _cur.I2sChannels) is int n2 && n2 < _cur.I2sChannels!.Value)
             Send(new PinIOOp.I2sChannels(n2));
+        // Outputs that end switched off or past a smaller count stop first, so
+        // their pins are free for the rest and their own changes are stores.
+        if (_cur.OutputsOn == true && _tgt.OutputsOn == false) Send(new PinIOOp.OutputsEnable(false));
+        if (Change(_tgt.OutputCount, _cur.OutputCount) is int n3 && n3 < _cur.OutputCount!.Value) Send(new PinIOOp.OutputCount(n3));
         // Slots that end as another type go through S/PDIF.
         if (_cur.SlotTypes is { } t1)
         {
             var types = (byte[])t1.Clone();
             for (int s = 0; s < types.Length; s++)
-                if (types[s] != PinIO.OutputTypeSpdif && Element(_tgt.SlotTypes, _cur.SlotTypes, s) is not null)
+                if (SlotInUse(s) && types[s] != PinIO.OutputTypeSpdif && Element(_tgt.SlotTypes, _cur.SlotTypes, s) is not null)
                     Send(new PinIOOp.SlotType(s, PinIO.OutputTypeSpdif));
         }
         // A PWM pair moves as S/PDIF and switches back at start, so no
@@ -542,7 +617,7 @@ public sealed class PinIOApply
             int count = t2.Length;
             for (int s = 0; s < count; s++)
             {
-                if (!(_cur.SlotTypes![s] == PinIO.OutputTypePwm && SlotPinsMove(s))) continue;
+                if (!(SlotInUse(s) && _cur.SlotTypes![s] == PinIO.OutputTypePwm && SlotPinsMove(s))) continue;
                 if (Send(new PinIOOp.SlotType(s, PinIO.OutputTypeSpdif), quiet: true)) _parkedSlots[s] = PinIO.OutputTypePwm;
                 else _problems.Add($"Output {s + 1} could not be switched to S/PDIF to move its PWM pins");
             }
@@ -555,7 +630,7 @@ public sealed class PinIOApply
             var types = (byte[])t3.Clone();
             for (int s = 0; s < types.Length; s++)
             {
-                if (types[s] != PinIO.OutputTypeI2s) continue;
+                if (!SlotInUse(s) || types[s] != PinIO.OutputTypeI2s) continue;
                 if (Send(new PinIOOp.SlotType(s, PinIO.OutputTypeSpdif), quiet: true)) _parkedSlots[s] = PinIO.OutputTypeI2s;
                 else _problems.Add($"Output {s + 1} type could not be switched to S/PDIF to move the clock pins");
             }
@@ -570,6 +645,16 @@ public sealed class PinIOApply
 
     private void Store()
     {
+        // The type first: a slot stored as PWM has its pin checked as a pair.
+        if (_cur.SlotTypes is { } slots)
+        {
+            for (int s = 0; s < slots.Length; s++)
+            {
+                if (SlotInUse(s)) continue;
+                if (Element(_tgt.SlotTypes, _cur.SlotTypes, s) is byte type) Send(new PinIOOp.SlotType(s, type));
+                if (Element(_tgt.OutputPins, _cur.OutputPins, s) is byte p) Send(new PinIOOp.OutputPin(s, p));
+            }
+        }
         for (int role = 0; role < 2; role++)
         {
             if (BckInUse(role)) continue;
@@ -629,7 +714,7 @@ public sealed class PinIOApply
     private List<Mover> PendingMoves()
     {
         var all = new List<Mover>();
-        for (int i = 0; i < (_cur.OutputPins?.Length ?? 0); i++) all.Add(new(MoverKind.Output, i));
+        for (int i = 0; i < (_cur.OutputPins?.Length ?? 0); i++) if (SlotInUse(i)) all.Add(new(MoverKind.Output, i));
         if (_cur.SpdifPins is { } sp)
             for (int i = 0; i < sp.Length; i++) if (SpdifInUse(i)) all.Add(new(MoverKind.Spdif, i));
         if (_cur.I2sRxPins is { } rx)
@@ -813,6 +898,10 @@ public sealed class PinIOApply
                 if (s < haveLevels.Length && levels[s] != haveLevels[s])
                     Send(new PinIOOp.PwmLevel(s, levels[s]));
         }
+        // The slots that start do so as one unit, with their settings stored above.
+        // While the switch is off the count is a plain store, so it goes first.
+        if (Change(_tgt.OutputCount, _cur.OutputCount) is int slotsUp) Send(new PinIOOp.OutputCount(slotsUp));
+        if (_tgt.OutputsOn == true && _cur.OutputsOn == false) Send(new PinIOOp.OutputsEnable(true));
         if (Change(_tgt.I2sChannels, _cur.I2sChannels) is int ch && ch > _cur.I2sChannels!.Value) Send(new PinIOOp.I2sChannels(ch));
         if (Change(_tgt.I2sRate, _cur.I2sRate) is uint rate) Send(new PinIOOp.I2sRate(rate));
         if (Change(_tgt.MckMultiplier, _cur.MckMultiplier) is int mult) Send(new PinIOOp.MckMultiplier(mult));

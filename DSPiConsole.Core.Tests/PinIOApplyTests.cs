@@ -30,7 +30,8 @@ internal sealed class FakePinDevice : IPinIODevice
 
     public FakePinDevice(PinIOConfig c) { C = c.Clone(); }
 
-    private bool AnyI2s => C.SlotTypes!.Contains((byte)1);
+    private bool Used(int s) => C.OutputsOn != false && s < C.OutputCount!.Value;
+    private bool AnyI2s => Enumerable.Range(0, 4).Any(s => Used(s) && C.SlotTypes![s] == 1);
     private int Pair => C.ClockPinMode == ClockPinModeSplit && C.ClockMode == ClockModeSlave ? 1 : 0;
     private bool ClocksRun => AnyI2s || C.I2sEnabled == true;
     private bool SpdifHeld(int i) => C.SpdifEnabled == true && i < C.SpdifCount!.Value;
@@ -49,6 +50,7 @@ internal sealed class FakePinDevice : IPinIODevice
         var o = new List<(string, byte)>();
         for (int i = 0; i < C.OutputPins!.Length; i++)
         {
+            if (!Used(i)) continue;
             o.Add(($"out{i}", C.OutputPins[i]));
             if (C.SlotTypes![i] == OutputTypePwm) o.Add(($"out{i}", C.OutputPinsR![i]));
         }
@@ -85,6 +87,8 @@ internal sealed class FakePinDevice : IPinIODevice
         switch (op)
         {
             case PinIOOp.SlotType(var slot, var t) when t == C.SlotTypes![slot]: return 0;
+            case PinIOOp.OutputsEnable(var on) when on == C.OutputsOn: return 0;
+            case PinIOOp.OutputCount(var n) when n == C.OutputCount: return 0;
             case PinIOOp.InputSource(var src) when src == C.InputSource: return 0;
         }
         byte s = Verdict(op);
@@ -106,12 +110,16 @@ internal sealed class FakePinDevice : IPinIODevice
         switch (op)
         {
             case PinIOOp.OutputPin(var i, var p):
+                if (!Used(i)) return Store([p]);
                 if (C.SlotTypes![i] != OutputTypePwm) return Claim([p], $"out{i}");
                 return Claim([p, Partner(p, C.OutputPinsR![i])], $"out{i}");
             case PinIOOp.OutputPinR(var i, var p):
                 if (p == C.OutputPinsR![i]) return 0;
                 if (!PwmPinsPair(C.OutputPins![i], p)) return PinConfigInvalidPin;
-                return C.SlotTypes![i] == OutputTypePwm ? Claim([p], $"out{i}") : Store([p]);
+                return Used(i) && C.SlotTypes![i] == OutputTypePwm ? Claim([p], $"out{i}") : Store([p]);
+            case PinIOOp.OutputsEnable(var on): return on ? StartSlots(true, C.OutputCount!.Value) : (byte)0;
+            case PinIOOp.OutputCount(var n): return n is < 1 or > 4 ? PinConfigInvalidParam : StartSlots(C.OutputsOn!.Value, n);
+            case PinIOOp.SlotType(var s, _) when !Used(s): return 0;
             case PinIOOp.PwmLevel(_, var l): return l <= PwmLevelHigh ? (byte)0 : PinConfigInvalidParam;
             case PinIOOp.SlotType(var s, OutputTypePwm):
             {
@@ -175,6 +183,23 @@ internal sealed class FakePinDevice : IPinIODevice
         }
     }
 
+    /// <summary>Every slot that would start, claimed as one unit with the clock pair it brings up.</summary>
+    private byte StartSlots(bool on, int count)
+    {
+        var starting = Enumerable.Range(0, 4).Where(s => on && s < count && !Used(s)).ToList();
+        var pins = new List<byte>();
+        foreach (var s in starting)
+        {
+            pins.Add(C.OutputPins![s]);
+            if (C.SlotTypes![s] != OutputTypePwm) continue;
+            if (PwmBarred) return PinConfigOutputActive;
+            if (!PwmPinsPair(C.OutputPins[s], C.OutputPinsR![s])) return PinConfigInvalidPin;
+            pins.Add(C.OutputPinsR[s]);
+        }
+        if (!ClocksRun && starting.Any(s => C.SlotTypes![s] == 1)) pins.AddRange([C.BckPins![Pair], Plus1(C.BckPins[Pair])]);
+        return pins.Distinct().Count() == pins.Count ? Claim(pins, "starting") : PinConfigPinInUse;
+    }
+
     /// <summary>Inputs in [from, to) claimed as one unit: all or nothing.</summary>
     private byte ClaimSpdif(int from, int to)
     {
@@ -197,6 +222,8 @@ internal sealed class FakePinDevice : IPinIODevice
                 break;
             case PinIOOp.OutputPinR(var i, var p): C.OutputPinsR![i] = p; break;
             case PinIOOp.PwmLevel(var i, var l): C.PwmLevels![i] = l; break;
+            case PinIOOp.OutputsEnable(var e): C.OutputsOn = e; break;
+            case PinIOOp.OutputCount(var n): C.OutputCount = n; break;
             case PinIOOp.BckPin(var r, var p): C.BckPins![r] = p; break;
             case PinIOOp.ClockPinMode(var m): C.ClockPinMode = m; break;
             case PinIOOp.ClockMode(var m): C.ClockMode = m; break;
@@ -256,7 +283,7 @@ public class PinIOApplyTests
     private static PinIOConfig Base() => new()
     {
         SlotTypes = [0, 0, 0, 0], OutputPins = [6, 7, 8, 9], OutputPinsR = [7, 6, 9, 8],
-        PwmLevels = [2, 2, 2, 2],
+        PwmLevels = [2, 2, 2, 2], OutputsOn = true, OutputCount = 4,
         BckPins = [14, 26], ClockPinMode = ClockPinModeUnified, ClockMode = ClockModeMaster,
         MckEnabled = false, MckPin = 13, MckMultiplier = 0,
         SpdifPins = [5, 20, 21, 22], SpdifEnabled = true, SpdifCount = 1, I2sEnabled = false,
@@ -725,6 +752,161 @@ public class PinIOApplyTests
         b.OutputPins![0] = 30;
         Assert.Equal((byte)6, a.OutputPins![0]);
         Assert.NotEqual(a, b);
+    }
+
+    // ── Main output switch and count ──
+
+    /// <summary>Lowering the count frees pins before anything wants them, here for ADAT
+    /// and for a PWM pair on slot 1's factory pins.</summary>
+    [Fact]
+    public void LowerCountFreesPinsFirst()
+    {
+        var cur = Base();
+        cur.AdatEnabled = true;
+        var dev = new FakePinDevice(cur);
+        var tgt = cur.Clone();
+        tgt.OutputCount = 1;
+        tgt.SlotTypes = [OutputTypePwm, 0, 0, 0];
+        tgt.AdatPin = 8;
+        Assert.Empty(Apply(dev, tgt).Problems);
+        Assert.Equal(new PinIOOp.OutputCount(1), dev.Log[0]);
+        Assert.Equal(OutputTypePwm, dev.C.SlotTypes![0]);
+        Assert.Equal((byte)8, dev.C.AdatPin);
+    }
+
+    /// <summary>ADAT takes output 1's pin: the outputs go off first, and nothing visits a spare pin.</summary>
+    [Fact]
+    public void AdatTakesAMainOutputPin()
+    {
+        var dev = new FakePinDevice(Base());
+        var tgt = Base();
+        tgt.OutputsOn = false;
+        tgt.AdatPin = 6;
+        tgt.AdatEnabled = true;
+        var r = Apply(dev, tgt);
+        Assert.Empty(r.Problems);
+        Assert.Empty(r.Notes);
+        Assert.Equal([new PinIOOp.OutputsEnable(false), new PinIOOp.AdatPin(6), new PinIOOp.AdatEnable(true)], dev.Log);
+    }
+
+    /// <summary>And back: ADAT leaves the pin before the outputs start on it.</summary>
+    [Fact]
+    public void OutputsStartAfterAdatLeavesTheirPin()
+    {
+        var cur = Base();
+        cur.OutputsOn = false;
+        cur.AdatPin = 6;
+        cur.AdatEnabled = true;
+        var dev = new FakePinDevice(cur);
+        var tgt = Base();
+        tgt.AdatEnabled = true;
+        Assert.Empty(Apply(dev, tgt).Problems);
+        Assert.True(dev.C.OutputsOn);
+        Assert.Equal((byte)12, dev.C.AdatPin);
+        AssertBefore(First(dev, new PinIOOp.AdatPin(12)), First(dev, new PinIOOp.OutputsEnable(true)));
+    }
+
+    /// <summary>A raise is refused until the new slots' pins have moved, so types and pins are stored first.</summary>
+    [Fact]
+    public void RaiseStoresTheNewSlotsFirst()
+    {
+        var cur = Base();
+        cur.OutputCount = 2;
+        cur.OutputPins = [6, 7, 5, 5];              // 3 and 4 stored on S/PDIF 1's pin
+        var dev = new FakePinDevice(cur);
+        var tgt = Base();
+        tgt.SlotTypes = [0, 0, OutputTypePwm, 1];
+        tgt.OutputPins = [6, 7, 18, 9];
+        tgt.OutputPinsR = [7, 6, 19, 8];
+        Assert.Empty(Apply(dev, tgt).Problems);
+        Assert.Equal(tgt, dev.C);
+        Assert.DoesNotContain(new PinIOOp.SlotType(2, OutputTypeSpdif), dev.Log);   // a stopped slot is not parked
+        Assert.Equal(new PinIOOp.OutputCount(4), dev.Log[^1]);
+    }
+
+    /// <summary>While off the count is a plain store, and the switch then claims every slot at once.</summary>
+    [Fact]
+    public void CountBeforeSwitchingOn()
+    {
+        var cur = Base();
+        cur.OutputsOn = false;
+        cur.OutputCount = 1;
+        var dev = new FakePinDevice(cur);
+        Assert.Empty(Apply(dev, Base()).Problems);
+        Assert.Equal([new PinIOOp.OutputCount(4), new PinIOOp.OutputsEnable(true)], dev.Log);
+    }
+
+    /// <summary>A target without the two settings (an older file) leaves them alone and
+    /// stores the pins of the slots that are not in use, held or not.</summary>
+    [Fact]
+    public void TargetWithoutTheSettingsKeepsThem()
+    {
+        var cur = Base();
+        cur.OutputsOn = false;
+        cur.OutputCount = 2;
+        cur.AdatPin = 8;
+        cur.AdatEnabled = true;
+        var dev = new FakePinDevice(cur);
+        var tgt = cur.Clone();
+        tgt.OutputsOn = null;
+        tgt.OutputCount = null;
+        tgt.OutputPins = [8, 7, 6, 9];
+        Assert.Empty(Apply(dev, tgt).Problems);
+        Assert.Equal([8, 7, 6, 9], dev.C.OutputPins);
+        Assert.False(dev.C.OutputsOn);
+        Assert.Equal(2, dev.C.OutputCount);
+    }
+
+    /// <summary>The I2S clock pins are locked only while an I2S output runs.</summary>
+    [Fact]
+    public void ClockPinsMoveUnderAStoppedI2SOutput()
+    {
+        var cur = Base();
+        cur.OutputCount = 2;
+        cur.SlotTypes = [0, 0, 1, 0];
+        var dev = new FakePinDevice(cur);
+        var tgt = cur.Clone();
+        tgt.BckPins = [16, 26];
+        Assert.Empty(Apply(dev, tgt).Problems);
+        Assert.Equal([new PinIOOp.BckPin(0, 16)], dev.Log);
+    }
+
+    /// <summary>Refusals: a held pin changes nothing, a barred PWM output names the latency.</summary>
+    [Fact]
+    public void RefusedStartIsReported()
+    {
+        var cur = Base();
+        cur.OutputsOn = false;
+        var dev = new FakePinDevice(cur) { ForeignClaims = [9] };
+        var r = Apply(dev, Base());
+        Assert.False(dev.C.OutputsOn);
+        Assert.Equal(["Main outputs rejected by the device (pin already in use): held"], r.Problems);
+
+        cur.OutputsOn = true;
+        cur.OutputCount = 1;
+        cur.SlotTypes = [0, OutputTypePwm, 0, 0];
+        cur.OutputPins = [6, 18, 8, 9];
+        cur.OutputPinsR = [7, 19, 9, 8];
+        var barred = new FakePinDevice(cur) { PwmBarred = true };
+        var tgt = cur.Clone();
+        tgt.OutputCount = 2;
+        var p = Apply(barred, tgt).Problems;
+        Assert.Equal(1, barred.C.OutputCount);
+        Assert.Contains("output latency of 3 ms", p[0]);
+    }
+
+    /// <summary>A refusal names who holds the pins, never the function being changed itself.</summary>
+    [Fact]
+    public void ARefusedOpKnowsItsOwnPins()
+    {
+        Assert.Equal((PinFunction.Output, 1), new PinIOOp.SlotType(1, OutputTypePwm).PinOwner);
+        Assert.Equal((PinFunction.I2sClock, 1), new PinIOOp.BckPin(1, 26).PinOwner);
+        Assert.Equal((PinFunction.AdatRx, 0), new PinIOOp.AdatInEnable(true).PinOwner);
+        Assert.Null(new PinIOOp.OutputsEnable(true).PinOwner);
+        // A slot's data pin and its PWM pair are one owner.
+        var pair = new PinClaim(6, (byte)PinFunction.PwmOut, 1, true, 0, 0);
+        Assert.True(pair.IsOwnedBy(PinFunction.Output, 1));
+        Assert.False(pair.IsOwnedBy(PinFunction.Output, 0));
     }
 
     [Fact]
