@@ -24,6 +24,11 @@ public class PresetSnapshot
     public float LoudnessIntensity;
     public bool LoudnessTreble;
 
+    public bool ToneEnabled;
+    public ToneMode ToneMode;
+    public int ToneOutputMask;
+    public float ToneBassDb, ToneTrebleDb, ToneTiltDb;
+
     public bool CrossfeedEnabled;
     public int CrossfeedPreset;
     public float CrossfeedFreq;
@@ -135,6 +140,12 @@ public class PresetSnapshot
             LoudnessRefSpl = vm.LoudnessRefSPL,
             LoudnessIntensity = vm.LoudnessIntensity,
             LoudnessTreble = vm.LoudnessTreble,
+            ToneEnabled = vm.ToneEnabled,
+            ToneMode = vm.ToneMode,
+            ToneOutputMask = vm.ToneOutputMask,
+            ToneBassDb = vm.ToneBassDb,
+            ToneTrebleDb = vm.ToneTrebleDb,
+            ToneTiltDb = vm.ToneTiltDb,
             CrossfeedEnabled = vm.CrossfeedEnabled,
             CrossfeedPreset = vm.CrossfeedPreset,
             CrossfeedFreq = vm.CrossfeedFreq,
@@ -356,6 +367,25 @@ public static class PresetDiff
             changes.Add($"Loudness treble: {(old.LoudnessTreble ? "On" : "Off")} \u2192 {(cur.LoudnessTreble ? "On" : "Off")}");
         if (old.LoudnessOutputMask != cur.LoudnessOutputMask)
             changes.Add($"Loudness outputs: {MaskList(old.LoudnessOutputMask)} \u2192 {MaskList(cur.LoudnessOutputMask)}");
+
+        // Tone
+        if (old.ToneEnabled != cur.ToneEnabled)
+            changes.Add($"Tone: {(cur.ToneEnabled ? "enabled" : "disabled")}");
+        if (old.ToneMode != cur.ToneMode)
+            changes.Add($"Tone mode: {ToneModes.Name(old.ToneMode)} → {ToneModes.Name(cur.ToneMode)}");
+        if (old.ToneOutputMask != cur.ToneOutputMask)
+            changes.Add($"Tone outputs: {MaskList(old.ToneOutputMask)} → {MaskList(cur.ToneOutputMask)}");
+        if (Differs(old.ToneBassDb, cur.ToneBassDb))
+        {
+            // In Quad 34 the value is a switch position, not a level.
+            bool positions = old.ToneMode == ToneMode.Quad34 && cur.ToneMode == ToneMode.Quad34;
+            string Bass(float v) => positions ? ToneModes.BassName(v) : FormatDb(v);
+            changes.Add($"Tone bass: {Bass(old.ToneBassDb)} → {Bass(cur.ToneBassDb)}");
+        }
+        if (Differs(old.ToneTrebleDb, cur.ToneTrebleDb))
+            changes.Add($"Tone treble: {FormatDb(old.ToneTrebleDb)} → {FormatDb(cur.ToneTrebleDb)}");
+        if (Differs(old.ToneTiltDb, cur.ToneTiltDb))
+            changes.Add($"Tone tilt: {FormatDb(old.ToneTiltDb)} → {FormatDb(cur.ToneTiltDb)}");
 
         // Crossfeed
         if (old.CrossfeedEnabled != cur.CrossfeedEnabled)

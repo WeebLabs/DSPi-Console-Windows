@@ -86,6 +86,7 @@ public static class OnboardingCatalogue
     private static readonly FirmwareVersion V3 = new(1, 1, 6, 3);
     private static readonly FirmwareVersion V4 = new(1, 1, 6, 4);
     private static readonly FirmwareVersion V7 = new(1, 1, 7, 1);
+    private static readonly FirmwareVersion Final = new(1, 1, 7);
 
     private static bool Always(IOnboardingDevice _) => true;
 
@@ -121,12 +122,12 @@ public static class OnboardingCatalogue
             "Two volume controls share this spot and clicking the label above the slider enables you to switch between them. User Volume is the everyday control and chooses the amount by which your input source will be attenuated. Master Volume is stored on DSPi and has the final word on the highest volume that will actually come out of your speakers or headphones.",
             Anchor: "basics.volume"),
         new OnboardingStep("basics.saving", V3, new OnboardingPhase.Basics(), "Saving to the device", Always,
-            "This is the one thing worth reading twice. Changes take effect on the device immediately, but they live in memory until you commit them, and a power cycle loses anything uncommitted. Commit Parameters and Revert to Saved are both in the Tools menu. An asterisk beside the preset name means there is uncommitted work."),
+            "This is the one thing worth reading twice. Every change works at once. Device settings, such as pins, controls and limiters, are then stored by the device itself. The sound is not: filters, the mixer and effects last until the power goes off, unless you save them to a preset. Save Preset and Revert to Saved are both in the Tools menu. An asterisk beside the preset name means its changes are not saved."),
         new OnboardingStep("basics.presets", V3, new OnboardingPhase.Basics(), "Presets", Always,
-            "The device holds ten named presets, each a complete configuration you can name and switch between. Switching discards anything uncommitted, so commit first if you want to keep what you have been working on.",
+            "The device holds ten named presets, each a complete sound you can name and switch between. Switching discards changes you have not saved, so save first if you want to keep what you have been working on.",
             Anchor: "basics.presets"),
         new OnboardingStep("basics.where-things-live", V3, new OnboardingPhase.Basics(), "Where everything else lives", Always,
-            "That is the whole of the everyday interface. Everything else lives in these icons and in the Tools menu, including crossfeed, loudness compensation, upmixing and test signals. Each one explains itself the first time you open it, so there is nothing to learn in advance.",
+            "That is the whole of the everyday interface. Everything else lives in these icons and in the Tools menu, including crossfeed, loudness compensation, tone controls, upmixing and test signals. Each one explains itself the first time you open it, so there is nothing to learn in advance.",
             Anchor: "basics.tools"),
     };
 
@@ -163,6 +164,9 @@ public static class OnboardingCatalogue
             "On headphones each ear hears only its own channel, which is not how speakers in a room work and is why some recordings feel oddly wide. Crossfeed blends a little of each channel into the other, with a short delay, to relax that effect."),
         Jit("loudness", "Loudness Compensation",
             "Ears lose sensitivity to bass and treble as things get quieter, so music thins out at low volume. This adds back what quiet listening takes away, tracking your volume setting so the balance stays even as you turn it down."),
+        Jit("tone", "Tone Controls",
+            "Bass, treble and one tilt across the whole range, for adjusting the balance by ear. Turning a control up cuts everything else instead of boosting, so the sound gets quieter and can never clip. Raise the volume afterwards if you want the loudness back.",
+            introducedIn: Final),
         Jit("leveller", "Volume Leveller",
             "Evens out material that swings between quiet and loud - late-night listening, mixed playlists, films with whispered dialogue and loud effects. It watches the level and applies gentle gain, rather than squashing the peaks."),
         Jit("psybass", "Psychoacoustic Bass",

@@ -86,7 +86,7 @@ public sealed partial class MainWindow
     {
         Window?[] all =
         {
-            _statsWindow, _interruptMonitorWindow, _graphWindow, _loudnessWindow, _crossfeedWindow, _psybassWindow,
+            _statsWindow, _interruptMonitorWindow, _graphWindow, _loudnessWindow, _toneWindow, _crossfeedWindow, _psybassWindow,
             _subharmWindow, _tubeWindow, _spectrumWindow, _upmixerWindow, _spatializerWindow, _levellerWindow,
             _matrixMixerWindow, _testSignalsWindow, _settingsWindow, _firmwareUpdateWindow, _whatsNewWindow,
         };

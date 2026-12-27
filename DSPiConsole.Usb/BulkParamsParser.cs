@@ -236,8 +236,11 @@ public class BulkParams
     // ── Channel links (12 × 24 bytes): the LINK.ENTRY records, raw ──
     public byte[] Links = Array.Empty<byte>();
 
-    // ── Tone controls (16 bytes): the ToneConfigPacket layout, raw ──
-    public byte[] Tone = Array.Empty<byte>();
+    // ── Tone controls (16 bytes) ──
+    public bool ToneEnabled;
+    public byte ToneMode;
+    public ushort ToneOutputMask;      // bit k = output k
+    public float ToneBassDb, ToneTrebleDb, ToneTiltDb;
 
     // ── The active preset's options: STORE.PRESET_RECALL bits ──
     public byte PresetRecall;
@@ -623,7 +626,12 @@ public static class BulkParamsParser
 
         // ── Channel links, tone, preset options ──
         p.Links = buffer.AsSpan(OffsetLinks, LinksSize).ToArray();
-        p.Tone = buffer.AsSpan(OffsetTone, ToneSize).ToArray();
+        p.ToneEnabled = buffer[OffsetTone + 0] != 0;
+        p.ToneMode = buffer[OffsetTone + 1];
+        p.ToneOutputMask = BitConverter.ToUInt16(buffer, OffsetTone + 2);
+        p.ToneBassDb = BitConverter.ToSingle(buffer, OffsetTone + 4);
+        p.ToneTrebleDb = BitConverter.ToSingle(buffer, OffsetTone + 8);
+        p.ToneTiltDb = BitConverter.ToSingle(buffer, OffsetTone + 12);
         p.PresetRecall = buffer[OffsetPreset];
 
         return p;

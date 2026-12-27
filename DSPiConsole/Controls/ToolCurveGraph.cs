@@ -12,8 +12,8 @@ namespace DSPiConsole.Controls;
 /// <summary>
 /// A tool window's response graph, as the macOS Console's loudness and
 /// crossfeed windows draw it: one or more curves on a log axis from 20 Hz to
-/// 20 kHz, the dB axis fitted to the curves (at least 10 dB, with 20 % spare
-/// above and below), a grid at 100 Hz, 1 kHz and 10 kHz, and either a badge,
+/// 20 kHz, the dB axis given or fitted to the curves (at least 10 dB, with 20 %
+/// spare above and below), a grid at 100 Hz, 1 kHz and 10 kHz, and either a badge,
 /// a legend, or "Disabled" when the effect is off.
 /// </summary>
 public sealed class ToolCurveGraph : UserControl
@@ -29,6 +29,7 @@ public sealed class ToolCurveGraph : UserControl
     private bool _enabled, _legend;
     private string? _badge;
     private Color _badgeColor;
+    private (float Min, float Max)? _range;
 
     public ToolCurveGraph()
     {
@@ -43,12 +44,15 @@ public sealed class ToolCurveGraph : UserControl
 
     /// <param name="badge">A note in the top right, in the first curve's colour.</param>
     /// <param name="legend">Names the curves in the top right instead.</param>
-    public void SetCurves(IReadOnlyList<Series> series, bool enabled, string? badge = null, bool legend = false)
+    /// <param name="range">The ends of the dB axis; null fits the curves.</param>
+    public void SetCurves(IReadOnlyList<Series> series, bool enabled, string? badge = null, bool legend = false,
+        (float Min, float Max)? range = null)
     {
         _series = series;
         _enabled = enabled;
         _badge = badge;
         _legend = legend;
+        _range = range;
         _badgeColor = series.Count > 0 ? series[0].Color : default;
         _canvas.Invalidate();
     }
@@ -70,7 +74,7 @@ public sealed class ToolCurveGraph : UserControl
         var all = _series.SelectMany(s => s.Points).ToArray();
         if (all.Length > 0) { lo = all.Min(p => p.Db); hi = all.Max(p => p.Db); }
         float span = Math.Max(hi - lo, 10), pad = span * 0.2f;
-        float domainMin = lo - pad, domainMax = hi + pad;
+        var (domainMin, domainMax) = _range ?? (lo - pad, hi + pad);
         float Y(float db) => h - (db - domainMin) / (domainMax - domainMin) * h;
 
         float step = domainMax - domainMin > 40 ? 10 : 5;

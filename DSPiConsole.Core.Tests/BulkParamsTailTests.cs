@@ -224,7 +224,7 @@ public class BulkParamsTailTests
         Assert.Equal(0xCD, p.Spatial[31]);
         Assert.Equal((1, 2, 1), (p.DecodeEnabled, p.DecodeDrcMode, p.DecodeDialnormMode));
         Assert.Equal(0x3C, p.Links[^1]);
-        Assert.Equal(2, p.Tone[1]);
+        Assert.Equal(2, p.ToneMode);
         Assert.Equal(0x05, p.PresetRecall);
     }
 }

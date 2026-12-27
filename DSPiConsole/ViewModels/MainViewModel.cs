@@ -1885,6 +1885,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             LoudnessTreble = bp.LoudnessTreble;
             LoudnessRefSPL = bp.LoudnessRefSpl;
             LoudnessIntensity = bp.LoudnessIntensityPct;
+            SeedToneFromBulk(bp);
             CrossfeedEnabled = bp.CrossfeedEnabled;
             CrossfeedPreset = bp.CrossfeedPreset;
             CrossfeedItd = bp.CrossfeedItd;

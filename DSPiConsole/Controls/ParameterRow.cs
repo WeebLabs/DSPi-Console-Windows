@@ -131,6 +131,10 @@ public sealed class ParameterRow : UserControl
     /// <summary>The Ctrl+wheel step on the field.</summary>
     public float ScrollStep { get; set; } = 1;
 
+    /// <summary>The value a double click on the slider returns to; null for
+    /// none.</summary>
+    public float? ResetValue { set => _drag.ResetValue = value; }
+
     public double FieldWidth { set => _field.Width = value; }
 
     /// <summary>Text shown for a value instead of the number, or null for the

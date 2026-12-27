@@ -25,6 +25,8 @@ public sealed class PresetDocument
     public PresetDocumentMeta Meta { get; set; } = new();
     public PresetGlobalBlock Global { get; set; } = new();
     public PresetLoudnessBlock Loudness { get; set; } = new();
+    /// <summary>Null in a file from before firmware 1.1.7.</summary>
+    public PresetToneBlock? Tone { get; set; }
     public PresetCrossfeedBlock Crossfeed { get; set; } = new();
     public PresetLevellerBlock Leveller { get; set; } = new();
 
@@ -108,6 +110,17 @@ public sealed class PresetLoudnessBlock
     public int OutputMask { get; set; }
     /// <summary>On in files from before firmware 1.1.7, which always compensated the treble.</summary>
     public bool TrebleEnabled { get; set; } = true;
+}
+
+/// <summary>Tone controls. Defaults are the firmware's.</summary>
+public sealed class PresetToneBlock
+{
+    public bool Enabled { get; set; } = true;
+    public int Mode { get; set; }
+    public float BassDb { get; set; }
+    public float TrebleDb { get; set; }
+    public float TiltDb { get; set; }
+    public int OutputMask { get; set; } = 0xFFFF;
 }
 
 public sealed class PresetCrossfeedBlock

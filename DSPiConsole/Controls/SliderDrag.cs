@@ -1,8 +1,10 @@
+using System.Runtime.InteropServices;
 using DSPiConsole.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
 
 namespace DSPiConsole.Controls;
 
@@ -57,10 +59,26 @@ public sealed class SliderDrag
         finally { _showing = false; }
     }
 
+    /// <summary>The value a double click returns to; null for none.</summary>
+    public float? ResetValue { get; set; }
+
+    // The slider takes the pointer, so it never raises DoubleTapped.
+    private ulong _lastPress;
+    private Point _lastPressAt;
+    private bool _doublePress;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
+
     private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (!_slider.IsEnabled || !e.GetCurrentPoint(_slider).Properties.IsLeftButtonPressed) return;
+        var point = e.GetCurrentPoint(_slider);
+        if (!_slider.IsEnabled || !point.Properties.IsLeftButtonPressed) return;
         _dragging = true;
+        // Timestamps are in microseconds.
+        _doublePress = ResetValue != null && point.Timestamp - _lastPress <= GetDoubleClickTime() * 1000UL
+            && Math.Abs(point.Position.X - _lastPressAt.X) < 8;
+        (_lastPress, _lastPressAt) = (_doublePress ? 0 : point.Timestamp, point.Position);
         _delivery.Synchronize(Snap((float)_slider.Value));
     }
 
@@ -68,6 +86,8 @@ public sealed class SliderDrag
     {
         if (_showing) return;
         float v = Snap((float)e.NewValue);
+        // A press that turns into a drag is no double click.
+        if (_dragging && Math.Abs(e.NewValue - e.OldValue) > 0) _doublePress = false;
         Moved?.Invoke(v);
         if (_dragging)
         {
@@ -87,6 +107,8 @@ public sealed class SliderDrag
         // still waiting. The commit may send nothing: a model setter skips a
         // value equal to the one it holds, which is what a drag that ends
         // where it began commits, and the device would keep the last live one.
+        if (_doublePress) Show(ResetValue!.Value);
+        _doublePress = false;
         float final = Snap((float)_slider.Value);
         if (_hasLive) _delivery.Finish(final); else _delivery.Cancel();
         _commit(final);

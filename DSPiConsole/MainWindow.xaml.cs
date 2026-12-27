@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
     private InterruptMonitorWindow? _interruptMonitorWindow;
     private GraphWindow? _graphWindow;
     private LoudnessWindow? _loudnessWindow;
+    private ToneWindow? _toneWindow;
     private CrossfeedWindow? _crossfeedWindow;
     private PsychoacousticBassWindow? _psybassWindow;
     private SubharmonicSynthWindow? _subharmWindow;
@@ -3221,6 +3222,7 @@ public sealed partial class MainWindow : Window
                     UpdateBypassButton();
                     break;
                 case nameof(MainViewModel.LoudnessEnabled):
+                case nameof(MainViewModel.ToneEnabled):
                     UpdateShortcutIconStates();
                     break;
                 case nameof(MainViewModel.CrossfeedEnabled):
@@ -4844,6 +4846,16 @@ public sealed partial class MainWindow : Window
         _loudnessWindow.Activate();
     }
 
+    private void OnToneClick(object sender, RoutedEventArgs e)
+    {
+        if (_toneWindow == null)
+        {
+            _toneWindow = new ToneWindow(ViewModel);
+            _toneWindow.Closed += (s, e) => _toneWindow = null;
+        }
+        _toneWindow.Activate();
+    }
+
     private void OnCrossfeedClick(object sender, RoutedEventArgs e)
     {
         if (_crossfeedWindow == null)
@@ -5095,6 +5107,17 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void OnSidebarToneTapped(object sender, TappedRoutedEventArgs e)
+    {
+        ViewModel.ToneEnabled = !ViewModel.ToneEnabled;
+    }
+
+    private void OnSidebarToneRightClick(object sender, RightTappedRoutedEventArgs e)
+    {
+        OnToneClick(sender, new RoutedEventArgs());
+        e.Handled = true;
+    }
+
     private void OnSidebarCrossfeedTapped(object sender, TappedRoutedEventArgs e)
     {
         ViewModel.CrossfeedEnabled = !ViewModel.CrossfeedEnabled;
@@ -5165,6 +5188,7 @@ public sealed partial class MainWindow : Window
             SetIconColor(MatrixMixerIcon, _matrixMixerWindow != null ? _iconActiveColor : _iconDimColor);
             SetIconColor(SettingsIcon, _settingsWindow != null ? _iconActiveColor : _iconDimColor);
             SetIconColor(LoudnessIcon, ViewModel.LoudnessEnabled ? _iconActiveColor : _iconDimColor);
+            SetIconColor(ToneIcon, ViewModel.ToneEnabled ? _iconActiveColor : _iconDimColor);
             SetIconColor(CrossfeedIcon, ViewModel.CrossfeedEnabled ? _iconActiveColor : _iconDimColor);
             SetIconColor(PsybassIcon, ViewModel.PsybassEnabled ? _iconActiveColor : _iconDimColor);
             SetIconColor(LevellerIcon, ViewModel.LevellerEnabled ? _iconActiveColor : _iconDimColor);
@@ -5182,6 +5206,7 @@ public sealed partial class MainWindow : Window
     {
         if (icon == MatrixMixerIcon) return _matrixMixerWindow != null;
         if (icon == LoudnessIcon) return ViewModel.LoudnessEnabled;
+        if (icon == ToneIcon) return ViewModel.ToneEnabled;
         if (icon == CrossfeedIcon) return ViewModel.CrossfeedEnabled;
         if (icon == PsybassIcon) return ViewModel.PsybassEnabled;
         if (icon == LevellerIcon) return ViewModel.LevellerEnabled;

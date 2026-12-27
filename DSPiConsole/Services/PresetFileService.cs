@@ -116,6 +116,16 @@ public static class PresetFileService
             TrebleEnabled = vm.LoudnessTreble,
         };
 
+        doc.Tone = new PresetToneBlock
+        {
+            Enabled = vm.ToneEnabled,
+            Mode = (int)vm.ToneMode,
+            BassDb = vm.ToneBassDb,
+            TrebleDb = vm.ToneTrebleDb,
+            TiltDb = vm.ToneTiltDb,
+            OutputMask = vm.ToneOutputMask,
+        };
+
         doc.Crossfeed = new PresetCrossfeedBlock
         {
             Enabled = vm.CrossfeedEnabled,
@@ -770,6 +780,17 @@ public static class PresetFileService
             vm.LoudnessOutputMask = MapOutputMask(vm, doc, doc.Loudness.OutputMask);
         vm.LoudnessTreble = doc.Loudness.TrebleEnabled;
         vm.LoudnessEnabled = doc.Loudness.Enabled;
+
+        // Tone
+        if (doc.Tone is { } tone)
+        {
+            vm.ToneMode = tone.Mode is >= 0 and <= (int)ToneMode.Quad34 ? (ToneMode)tone.Mode : ToneMode.Standard;
+            vm.SetTone(MainViewModel.ToneKnob.Bass, tone.BassDb);
+            vm.SetTone(MainViewModel.ToneKnob.Treble, tone.TrebleDb);
+            vm.SetTone(MainViewModel.ToneKnob.Tilt, tone.TiltDb);
+            vm.ToneOutputMask = MapOutputMask(vm, doc, tone.OutputMask & 0xFFFF);
+            vm.ToneEnabled = tone.Enabled;
+        }
 
         // Crossfeed
         vm.CrossfeedPreset = doc.Crossfeed.Preset;

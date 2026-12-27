@@ -102,6 +102,6 @@ public class BulkParamsGoldenTests
         Assert.Equal(1000f, bp.Eq[15, 11].Frequency);
         Assert.Equal(1000f, bp.Xover[15, 3].Frequency);
         Assert.Equal(0f, bp.Xover[0, 0].Gain);
-        Assert.Equal(1, bp.Tone[0]);
+        Assert.True(bp.ToneEnabled);
     }
 }

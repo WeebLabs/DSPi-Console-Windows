@@ -64,6 +64,7 @@ public partial class MainViewModel
 
         // ── Feature blocks: reuse the tested Fetch* readers (off the notify thread).
         if (In(BulkParamsParser.OffsetLoudness, 12)) Task.Run(FetchLoudness);
+        else if (In(BulkParamsParser.OffsetTone, BulkParamsParser.ToneSize)) Task.Run(FetchTone);
         else if (In(BulkParamsParser.OffsetCrossfeed, 16)) Task.Run(FetchCrossfeed);
         else if (In(BulkParamsParser.OffsetPsybass, 24)) Task.Run(FetchPsybass);
         else if (In(BulkParamsParser.OffsetSubharm, BulkParamsParser.SubharmSize)) Task.Run(FetchSubharm);
