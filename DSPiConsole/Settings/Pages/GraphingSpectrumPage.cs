@@ -77,7 +77,7 @@ internal sealed class SpectrumSettingsPanel : UserControl
         _root.Children.Add(Section("Display"));
         var strength = new Slider { Minimum = 30, Maximum = 100, StepFrequency = 5, Width = 220, Value = Math.Round(S.RtaGraphOpacity * 100) };
         var strengthCard = Card($"Spectrum strength: {strength.Value:0}%",
-            "How far the fill comes forward behind the curves when the spectrum is drawn on the response graph.", strength);
+            "How strongly the spectrum shows behind the curves on the main graph.", strength);
         strength.ValueChanged += (_, e) =>
         {
             strengthCard.Header = $"Spectrum strength: {e.NewValue:0}%";
@@ -87,7 +87,7 @@ internal sealed class SpectrumSettingsPanel : UserControl
         ComboBox? decay = null;
         // Peak decay means nothing without the peak hold.
         var peak = Toggle(S.RtaShowPeakHold, b => { S.RtaShowPeakHold = b; if (decay != null) decay.IsEnabled = b; });
-        _root.Children.Add(Card("Peak hold", "A cap above each band marking its recent maximum.", peak));
+        _root.Children.Add(Card("Peak hold", "A small line marks the highest recent level of each band.", peak));
         _root.Children.Add(Card("Smoothing",
             "Moves the spectrum smoothly from one reading to the next instead of in steps.",
             Toggle(S.RtaSmoothingOn, b => S.RtaSmoothingOn = b)));
@@ -95,14 +95,14 @@ internal sealed class SpectrumSettingsPanel : UserControl
 
         // ── Vertical scale ──
         _root.Children.Add(Section("Vertical scale"));
-        _root.Children.Add(Card("Floor", "The level at the bottom of every spectrum display.",
+        _root.Children.Add(Card("Lowest level shown", "The level at the bottom of the spectrum.",
             Picker(new[] { -60.0, -90.0, -120.0 }, v => $"{v:0} dB", S.RtaFloorDb, v => S.RtaFloorDb = v)));
-        _root.Children.Add(Card("Ceiling",
-            "The top of the scale. 6 dB is usual, because EQ and the upmixer can take the level above 0 dB.",
+        _root.Children.Add(Card("Highest level shown",
+            "The level at the top of the spectrum. +6 dB leaves room for filters that raise the level above 0 dB.",
             Picker(new[] { 0.0, 6.0, 12.0 }, v => v > 0 ? $"+{v:0} dBFS" : $"{v:0} dBFS", S.RtaCeilingDb, v => S.RtaCeilingDb = v)));
 
         // ── Engine ──
-        _root.Children.Add(Section("Engine"));
+        _root.Children.Add(Section("Measurement"));
         // Sizes this device offers, from its caps where read and from the
         // protocol's range before that, so no size is offered that it would refuse.
         int lo = RtaWire.OrderMin, hi = RtaWire.OrderMax;
@@ -110,15 +110,15 @@ internal sealed class SpectrumSettingsPanel : UserControl
             (lo, hi) = (engine.Caps.FftOrderMin, engine.Caps.FftOrderMax);
         var orders = Enumerable.Range(lo, hi - lo + 1).Select(o => (double)o).ToArray();
         _root.Children.Add(Card("Transform size",
-            "More points resolve lower frequencies, but a frame takes longer to fill, so each channel refreshes less often.",
+            "More points show low frequencies in finer detail, but the spectrum updates less often.",
             Picker(orders, o => $"{1 << (int)o} points", Math.Clamp(S.RtaFftOrder, lo, hi), o => S.RtaFftOrder = (int)o, pushesOptions: true)));
-        _root.Children.Add(Card("Averaging", "How long the bands and the FFT bins are averaged over, in power.",
+        _root.Children.Add(Card("Averaging", "Longer averaging gives a steadier spectrum that reacts more slowly.",
             Picker(new[] { 0.0, 50, 125, 300, 1000, 3000 }, v => v == 0 ? "Off" : v >= 1000 ? $"{v / 1000:0} s" : $"{v:0} ms",
                 S.RtaAvgMs, v => S.RtaAvgMs = (int)v, pushesOptions: true)));
         decay = Picker(new[] { 0.0, 4, 12, 30 }, v => v == 0 ? "Off" : $"{v:0} dB/s",
             S.RtaPeakDecayDbS, v => S.RtaPeakDecayDbS = (int)v, pushesOptions: true);
         decay.IsEnabled = S.RtaShowPeakHold;
-        _root.Children.Add(Card("Peak decay", "How fast the peak-hold caps fall back.", decay));
+        _root.Children.Add(Card("Peak hold fall speed", "How fast the peak hold lines drop again.", decay));
         if (_vm.IsDeviceConnected && !engine.Supported)
             _root.Children.Add(Note("The connected firmware has no spectrum analyser, so these settings have nothing to apply to until it is updated.",
                 new SolidColorBrush(Color.FromArgb(255, 255, 159, 10))));

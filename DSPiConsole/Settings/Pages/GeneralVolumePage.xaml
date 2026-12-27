@@ -67,7 +67,7 @@
                 </ComboBox>
             </controls:SettingsCard>
             <controls:SettingsCard x:Name="SaveDelayCard" Header="Wait after the last change"/>
-            <TextBlock Text="Changes work at once, and the device then stores them by itself. Storing mutes the audio for a moment, so volume and limiter changes always wait until the audio stops. The sound itself is stored with Save Preset."
+            <TextBlock Text="The device stores its settings by itself. Storing mutes the audio for a moment, so volume and limiter changes always wait until the audio stops."
                        FontSize="12" Margin="1,4,0,0" TextWrapping="Wrap"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         </StackPanel>

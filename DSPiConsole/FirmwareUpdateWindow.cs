@@ -236,7 +236,7 @@ public sealed class FirmwareUpdateWindow : Window
                 $"Click {PrimaryTitle} to begin. The device will restart into bootloader mode, and audio will stop until the update finishes. Nothing is written without this click."),
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard when _vm.HasUnsupportedBoard => StateCard("", new SolidColorBrush(Orange), false,
                 "This board needs a newer Console",
-                $"It runs firmware newer than this Console can use, so it can't be restarted from here. A newer Console is the better fix. To downgrade it anyway, click {PrimaryTitle}, then unplug the board, hold BOOTSEL and plug it back in."),
+                $"It runs firmware newer than this Console can use. Update the Console, or click {PrimaryTitle} to downgrade the board, then unplug it and plug it back in while holding BOOTSEL."),
             FirmwareInstallState.Idle or FirmwareInstallState.WaitingForBoard => StateCard("", _secondary, false,
                 "Connect a board",
                 "No device is connected. Hold the BOOTSEL button while plugging a board in, and it will appear here."),

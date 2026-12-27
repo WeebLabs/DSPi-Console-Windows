@@ -52,7 +52,7 @@ public sealed class PsychoacousticBassWindow : Window
             "The lowest note your speaker can play. Bass below this is replaced by overtones it can play.");
         _harmonics = Row("Harmonics", "dB", PsybassLimits.HarmonicsMinDb, PsybassLimits.HarmonicsMaxDb, MainViewModel.PsybassField.Harmonics,
             v => _vm.PsybassHarmonicsDb = v, 0.5f, 1,
-            "Level of the synthesized harmonics. The primary amount-of-effect control. Higher = more perceived bass.");
+            "How strong the effect is. Higher values sound like more bass.");
         _drive = Row("Drive", "dB", PsybassLimits.DriveMinDb, PsybassLimits.DriveMaxDb, MainViewModel.PsybassField.Drive,
             v => _vm.PsybassDriveDb = v, 0.5f, 1,
             "How hard the bass is pushed into the effect. Higher makes it audible in quiet passages too.");
@@ -174,7 +174,7 @@ public sealed class PsychoacousticBassWindow : Window
         });
         var titles = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "Psychoacoustic Bass", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        titles.Children.Add(new TextBlock { Text = "Phantom fundamental bass enhancement", FontSize = 10, Foreground = _secondary });
+        titles.Children.Add(new TextBlock { Text = "Makes small speakers sound as if they play deeper bass", FontSize = 10, Foreground = _secondary });
         Grid.SetColumn(titles, 1);
         header.Children.Add(titles);
         Grid.SetColumn(_enable, 2);

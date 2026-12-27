@@ -69,7 +69,7 @@ internal sealed partial class NetworkingPanel : UserControl
         root.Children.Add(add);
         root.Children.Add(new TextBlock
         {
-            Text = "Devices on other hubs appear in the device list at the bottom of the main window. A hub that asks for a PIN is paired the first time you choose one of its devices, or with its Pair button here.",
+            Text = "Devices on other hubs appear in the device list at the bottom of the main window. If a hub needs a PIN, the app asks for it when you choose one of its devices.",
             Foreground = secondary,
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,

@@ -252,8 +252,7 @@ public sealed partial class MainWindow
             // is anything else, after which nothing is known about the device.
             await ShowDeviceBackupMessageAsync("Error",
                 $"The restore stopped partway through: {ex.Message}\n\n" +
-                "The device may now hold a mix of its previous settings and the restored ones. " +
-                "Reconnect and restore again, or load a stored preset to get back to a known state.");
+                "Only part of the backup was restored. Restore again to finish.");
             return;
         }
 

@@ -159,7 +159,7 @@ public sealed class SubharmonicSynthWindow : Window
         };
         var titles = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "Subharmonic Synthesizer", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        titles.Children.Add(new TextBlock { Text = "Generates a subharmonic at half the frequency of the source's bass", FontSize = 10, Foreground = _secondary });
+        titles.Children.Add(new TextBlock { Text = "Adds deep bass one octave below the bass in the music", FontSize = 10, Foreground = _secondary });
         header.Children.Add(icon);
         Grid.SetColumn(titles, 1);
         header.Children.Add(titles);
@@ -292,7 +292,7 @@ public sealed class SubharmonicSynthWindow : Window
     private ParameterRow BandRow(string title, string source, SubharmField field, Action<float> set, string help) =>
         new(title, "dB", SubharmLimits.LevelMinDb, SubharmLimits.LevelMaxDb, set: set, live: v => Live(field, v))
         {
-            Subtitle = $"Derived from {source}",
+            Subtitle = $"Made from the bass at {source}",
             ScrollStep = 0.5f,
             MaxDecimals = 1,
             Ends = ("Off", $"+{SubharmLimits.LevelMaxDb:0} dB"),
@@ -386,7 +386,7 @@ public sealed class SubharmonicSynthWindow : Window
         {
             var titles = new StackPanel { Spacing = 2 };
             titles.Children.Add(new TextBlock { Text = "Link output pairs", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Medium });
-            titles.Children.Add(new TextBlock { Text = "One sub per pair, from its mono sum.", FontSize = 9, Foreground = _secondary });
+            titles.Children.Add(new TextBlock { Text = "Both outputs of a pair play the same added bass.", FontSize = 9, Foreground = _secondary });
             _linkPairs = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
             _linkPairs.Toggled += (_, _) => { if (!_updating) _vm.SubharmLinkPairs = _linkPairs.IsOn; };
             var row = new Grid { Margin = new Thickness(0, 4, 0, 0) };

@@ -67,11 +67,16 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         }
     }
 
+    /// <summary>What the device had when the message about a refused pin was put up.</summary>
+    private DacHwMuteConfig? _refusedAt;
+
     protected override void Refresh()
     {
         if (Vm == null) return;
 
         var cfg = Vm.DacHwMute;
+        // Undo, or a change made elsewhere, answers what was refused.
+        if (_refusedAt != null && !cfg.Equals(_refusedAt)) TestFeedback.Visibility = Visibility.Collapsed;
         _suppress = true;
         try
         {
@@ -198,6 +203,7 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         if (wanted.Pin == DacHwMuteConfig.PinNone) wanted = wanted.With(enabled: false);
         if (wanted.Equals(old)) return;
         TestFeedback.Visibility = Visibility.Collapsed;
+        _refusedAt = null;
         var now = await Vm.ApplyDacHwMuteAsync(wanted);
         // A refused config leaves the old one in place.
         if (now != null && wanted.Enabled && (!now.Enabled || now.Pin != wanted.Pin)) ShowRefusedPin(wanted.Pin, now.Enabled);
@@ -212,6 +218,7 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
         if (Vm == null) return;
         _testing = true;
         TestButton.IsEnabled = false;
+        _refusedAt = null;
         TestFeedback.Text = "Pulsing mute for ~1 second…";
         TestFeedback.Visibility = Visibility.Visible;
         try
@@ -241,6 +248,7 @@ public sealed partial class HardwareDacMutePage : SettingsModule, ISettingsPage
     /// <summary>Another function holds the pin.</summary>
     private void ShowRefusedPin(byte pin, bool stillOn)
     {
+        _refusedAt = Vm?.DacHwMute;
         if (Vm == null) return;
         var owner = HardwarePins.BuildAssignmentMap(Vm, PinFunction.DacMute).TryGetValue(pin, out var o) ? o.Label : null;
         TestFeedback.Text = (stillOn ? "The mute kept its old pin: " : "The mute was not enabled: ")

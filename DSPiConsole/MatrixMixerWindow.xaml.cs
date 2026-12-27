@@ -980,7 +980,7 @@ public sealed partial class MatrixMixerWindow : Window
         var gens = _viewModel.UpmixClaims(input, output);
         badge.Visibility = gens.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ToolTipService.SetToolTip(badge, gens.Count == 0 ? null
-            : $"Taken by the Upmixer: while it runs, this output carries {string.Join(" + ", gens.Select(g => Upmix.GenNames[g]))} in place of this input. The crosspoint stays as the mix used when the upmixer is idle.");
+            : $"While the upmixer runs, this output carries{string.Join(" + ", gens.Select(g => Upmix.GenNames[g]))} instead of this input.");
     }
 
     private void SyncUpmixBadges()

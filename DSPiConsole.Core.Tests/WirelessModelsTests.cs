@@ -199,8 +199,8 @@ public class WirelessModelsTests
             Assert.DoesNotContain("Mac ", s);
             Assert.DoesNotContain("Mac.", s);
         }
-        Assert.Contains("This PC can no longer reach this DSPi over Wi-Fi until control over Wi-Fi is", Wireless.ResetAlertMessage(false));
-        Assert.Contains("over Wi-Fi or Bluetooth until control over them is turned on again", Wireless.ResetAlertMessage(true));
+        Assert.Contains("only over USB until you set up Wi-Fi again.", Wireless.ResetAlertMessage(false));
+        Assert.Contains("only over USB until you set up Wi-Fi or Bluetooth again.", Wireless.ResetAlertMessage(true));
     }
 
     // ── Join dialog ──

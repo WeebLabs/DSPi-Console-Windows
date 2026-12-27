@@ -55,7 +55,7 @@ public sealed partial class ControlSurfacesPanel
     private const string AutomationsHelp =
         "An automation changes several settings for you, one after another. It can start by itself when something "
         + "happens, or when you press a button or remote key set to \"Run Automation\".\n\n"
-        + "Only one runs at a time. Starting one by hand stops the one that is running.";
+        + "Only one runs at a time.";
 
     private const string ManualAutomationsHelp =
         "An automation changes several settings for you, one after another, when you press a button or remote key set "
@@ -371,7 +371,7 @@ public sealed partial class ControlSurfacesPanel
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var why = WarningLine("Stopped after running too often. Something may be starting it over and over.");
+        var why = WarningLine("No longer starts by itself, because it ran too often. Something may be starting it over and over.");
         why.VerticalAlignment = VerticalAlignment.Center;
         card.Resume = new Button { Content = "Resume", Padding = new Thickness(12, 3, 12, 4) };
         ToolTipService.SetToolTip(card.Resume, "Let stopped automations start by themselves again");

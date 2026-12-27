@@ -33,13 +33,13 @@
         </controls:SettingsCard>
 
         <controls:SettingsCard Header="Dotted inactive channels"
-                                Description="Render non-selected channels with a dotted stroke for visual clarity.">
+                                Description="Draws the channels you have not selected as dotted lines.">
                         <ToggleSwitch x:Name="DottedInactiveToggle" OnContent="On" OffContent="Off"
                           Toggled="OnDottedInactiveToggled"/>
         </controls:SettingsCard>
 
         <controls:SettingsCard Header="Gain affects displayed level"
-                                Description="Offset each channel's curve by its output gain or input preamp. Off shows the pure filter response.">
+                                Description="Moves each curve up or down with the channel's gain. When off, the graph shows only the filters.">
                         <ToggleSwitch x:Name="GainLevelToggle" OnContent="On" OffContent="Off"
                           Toggled="OnGainLevelToggled"/>
         </controls:SettingsCard>
@@ -57,7 +57,7 @@
         </controls:SettingsCard>
 
         <controls:SettingsCard x:Name="PhaseUnwrapCard" Header="Unwrap phase"
-                                Description="Show continuous phase instead of wrapping at ±180°.">
+                                Description="Draws the phase as one continuous line instead of jumping at ±180°.">
                         <ToggleSwitch x:Name="PhaseUnwrapToggle" OnContent="On" OffContent="Off"
                           Toggled="OnPhaseUnwrapToggled"/>
         </controls:SettingsCard>

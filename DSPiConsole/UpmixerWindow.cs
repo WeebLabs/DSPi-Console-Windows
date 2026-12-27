@@ -50,13 +50,13 @@ public sealed class UpmixerWindow : Window
 
     private static string GenHelp(int g) => g switch
     {
-        Upmix.GenA => "Source A with the centre taken out (or left in, by Centre Width).",
-        Upmix.GenB => "Source B with the centre taken out (or left in, by Centre Width).",
-        Upmix.GenC => "What A and B have in common: voices and anything panned to the middle. It can reach +3 dBFS, so -3 dB is a safe trim.",
-        Upmix.GenSA => "Ambience for the A side: the difference signal, delayed, band-limited and decorrelated.",
-        Upmix.GenSB => "Ambience for the B side.",
-        Upmix.GenBA => "A later tap of the ambience for a rear speaker on the A side. Runs only while routed.",
-        _ => "A later tap of the ambience for a rear speaker on the B side. Runs only while routed.",
+        Upmix.GenA => "The left side of the source, without what goes to the centre speaker.",
+        Upmix.GenB => "The right side of the source, without what goes to the centre speaker.",
+        Upmix.GenC => "Voices and anything else in the middle. Lower its level by 3 dB if loud passages distort.",
+        Upmix.GenSA => "Surround sound for the left side.",
+        Upmix.GenSB => "Surround sound for the right side.",
+        Upmix.GenBA => "Surround sound for a speaker behind you on the left. It plays a little later than the side speaker.",
+        _ => "Surround sound for a speaker behind you on the right. It plays a little later than the side speaker.",
     };
 
     private const int CentreOffMode = (int)UpmixCenterMode.Off;
@@ -248,27 +248,27 @@ public sealed class UpmixerWindow : Window
         _strength = Row("Strength", "%", UpmixLimits.StrengthMinPct, UpmixLimits.StrengthMaxPct, 0, 1, UpmixParam.Strength, _vm.SetUpmixStrength,
             "How much of the centre is taken out of the left and right and sent to the centre speaker.");
         _width = Row("Centre Width", "%", UpmixLimits.WidthMinPct, UpmixLimits.WidthMaxPct, 0, 1, UpmixParam.CenterWidth, _vm.SetUpmixCenterWidth,
-            "How much extracted centre stays in Front A and B. 0 = full removal (a discrete centre); 100 = A and B untouched.");
+            "How much of the centre also stays in Front A and Front B. At 0 % only the centre speaker plays it.");
         _presence = Row("Presence", "dB", UpmixLimits.PresenceMinDb, UpmixLimits.PresenceMaxDb, 1, 0.5f, UpmixParam.Presence, _vm.SetUpmixPresence,
-            "Voice presence bell at 3 kHz (Q 0.6) on C. Positive brings voices forward. Stored in 0.5 dB steps.");
+            "Raise it to bring voices forward in the centre speaker.");
         _threshold = Row("Threshold", "%", UpmixLimits.ThresholdMinPct, UpmixLimits.ThresholdMaxPct, 0, 1, UpmixParam.Threshold, _vm.SetUpmixThreshold,
-            "Correlation gate. Below it nothing is extracted; above it extraction scales up to full.");
+            "How alike the two sides must sound before anything goes to the centre speaker.");
         _attack = Row("Attack", "ms", UpmixLimits.AttackMinMs, UpmixLimits.AttackMaxMs, 0, 1, UpmixParam.Attack, _vm.SetUpmixAttack,
-            "Centre gain rise time.");
+            "How quickly the centre speaker comes in.");
         _detHpf = Row("Detector HPF", "Hz", UpmixLimits.DetHpfMinHz, UpmixLimits.DetHpfMaxHz, 0, 5, UpmixParam.DetectorHpf, _vm.SetUpmixDetectorHpf,
-            "Bass below this is ignored by the steering detector (the audio is not filtered), so bass does not pump the centre.");
+            "Bass below this does not affect how much goes to the centre speaker. The sound itself is not filtered.");
         _release = Row("Release", "ms", UpmixLimits.ReleaseMinMs, UpmixLimits.ReleaseMaxMs, 0, 5, UpmixParam.Release, _vm.SetUpmixRelease,
-            "Centre gain fall time.");
+            "How quickly the centre speaker fades out again.");
         _delay = Row("Delay", "ms", UpmixLimits.SurDelayMinMs, UpmixLimits.SurDelayMaxMs, 1, 0.5f, UpmixParam.SurroundDelay, _vm.SetUpmixSurroundDelay,
-            "Haas delay on the side pair, so the ambience never pulls the image backwards. Roughly 1 ms per foot of extra distance.");
+            "Plays the side speakers a little later, so the sound still seems to come from the front.");
         _decorr = Row("Decorrelation", "%", UpmixLimits.DecorrMinPct, UpmixLimits.DecorrMaxPct, 0, 1, UpmixParam.Decorr, _vm.SetUpmixDecorr,
-            "Allpass decorrelator amount: higher makes the ambience more diffuse. 0 disables it.");
+            "Higher values make the surround sound more spread out. 0 % turns it off.");
         _backOffset = Row("Back Offset", "ms", UpmixLimits.BackOffsetMinMs, UpmixLimits.BackOffsetMaxMs, 1, 0.5f, UpmixParam.BackOffset, _vm.SetUpmixBackOffset,
             "How much later the back speakers play than the side speakers. The most the device can add is about 21 ms.");
         _hpf = Row("High-pass", "Hz", UpmixLimits.SurHpfMinHz, UpmixLimits.SurHpfMaxHz, 0, 5, UpmixParam.SurroundHpf, _vm.SetUpmixSurroundHpf,
-            "Ambience high-pass, shared by sides and backs. Not an LFE crossover.");
+            "Keeps bass below this frequency out of the side and back speakers.");
         _lpf = Row("Low-pass", "Hz", UpmixLimits.SurLpfMinHz, UpmixLimits.SurLpfMaxHz, 0, 100, UpmixParam.SurroundLpf, _vm.SetUpmixSurroundLpf,
-            "Ambience low-pass. 7 kHz is the classic surround voicing; raise it for full-band ambience.");
+            "Keeps treble above this frequency out of the side and back speakers. 7 kHz is the classic surround setting.");
 
         _centreMode.Picked += i => _vm.SetUpmixCenterMode(_selected, CentreWire[i]);
         _surroundMode.Picked += i => _vm.SetUpmixSurroundMode(_selected, i);
@@ -1020,7 +1020,7 @@ public sealed class UpmixerWindow : Window
         }
         _editInvert.IsChecked = r.Invert;
         var (a, bName) = SourceNames(p);
-        _editNote.Text = $"On these outputs this speaker replaces {a} and {bName} from the matrix; the matrix's other feeds still mix in. Leave those crosspoints in place: the output falls back to them whenever the upmixer is idle.{(silent ? " Its engine is off, so it is silent for now." : "")}";
+        _editNote.Text = $"On these outputs this speaker replaces {a} and {bName} from the matrix mixer. Keep those connections: the outputs use them when the upmixer is off.{(silent ? " This speaker is silent for now because its processing is off." : "")}";
         _updating = false;
     }
 
@@ -1196,16 +1196,16 @@ public sealed class UpmixerWindow : Window
 
     private static string CentreBlurb(int mode) => mode switch
     {
-        CentreOffMode => "No centre channel; Front A and B are the sources unchanged.",
-        CentrePassive => "Fixed passive matrix, C = 0.71 (A + B), like a Hafler box or the Schiit Syn.",
-        _ => "Steers on correlation: extracts the centre only while A and B agree, so wide material stays wide.",
+        CentreOffMode => "No centre channel. Front A and Front B play the source unchanged.",
+        CentrePassive => "The centre speaker always plays a mix of both sides.",
+        _ => "The centre speaker plays only what both sides share, so wide sounds stay wide.",
     };
 
     private static string AmbienceBlurb(int mode) => mode switch
     {
-        SurroundOffMode => "No ambience; the side and back speakers are silent.",
-        SurroundPassive => "Fixed difference signal (A - B), delayed and band-limited: the classic passive surround.",
-        _ => "A Pro Logic II-style decoder steers the ambience between the sides as the mix moves.",
+        SurroundOffMode => "No surround sound. The side and back speakers are silent.",
+        SurroundPassive => "The side and back speakers always play what differs between the two sides.",
+        _ => "The surround sound follows the music from side to side, like Pro Logic II.",
     };
 
     // ── Warnings ──

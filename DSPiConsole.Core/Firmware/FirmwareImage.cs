@@ -66,7 +66,7 @@ public sealed record FirmwareInstallError(FirmwareInstallErrorKind Kind, string 
         $"{count} boards are in bootloader mode. Disconnect all but the one you want to update.");
 
     public static FirmwareInstallError VolumeNotMounted(string name) => new(FirmwareInstallErrorKind.VolumeNotMounted,
-        $"The board is connected but its {name} drive has not appeared. If Windows is still setting the drive up, wait a moment; otherwise unplug the board and plug it back in while holding BOOTSEL.");
+        $"The board is connected but its {name} drive has not appeared. Wait a moment, or unplug the board and plug it back in while holding BOOTSEL.");
 
     public static FirmwareInstallError ImageMissing(string chip) => new(FirmwareInstallErrorKind.ImageMissing,
         $"This build of DSPi Console does not include firmware for the {chip}.");

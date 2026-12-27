@@ -34,7 +34,7 @@
         </controls:SettingsCard>
 
         <controls:SettingsCard Header="dB units on axis"
-                                Description="Show the literal &quot;dB&quot; unit string next to dB labels.">
+                                Description="Write &quot;dB&quot; after each number on the dB axis.">
                         <ToggleSwitch x:Name="DbUnitsToggle" OnContent="On" OffContent="Off"
                           Toggled="OnDbUnitsToggled"/>
         </controls:SettingsCard>

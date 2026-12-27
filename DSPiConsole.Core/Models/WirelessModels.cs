@@ -311,7 +311,7 @@ public static class Wireless
     public const string RadioAbsentText =
         "The device's Wi-Fi and Bluetooth radio did not start. Restart the device. If that does not help, reinstall the firmware.";
     public const string Footer =
-        "These settings can only be changed over USB. While the device is connected over Wi-Fi or Bluetooth you can only view them, so a change can never cut off the connection.";
+        "These settings can only be changed over USB.";
     public const string WiredOnlyHelp = "This is only possible while the device is connected over USB.";
     /// <summary>Heads a section whose every write the device refuses over Wi-Fi.</summary>
     public const string WiredOnlySectionCaption = "Connect the device over USB to change these settings.";
@@ -356,9 +356,9 @@ public static class Wireless
     public const string OpenModeAlertAction = "Allow without a key";
     public const string ResetAlertTitle = "Reset all wireless settings?";
     public static string ResetAlertMessage(bool bluetoothControl) =>
-        "This removes the saved Wi-Fi network, the access key and every Bluetooth pairing. It also turns off control over Wi-Fi and Bluetooth, and the Bluetooth input.\n\nThis PC can no longer reach this DSPi over "
-        + (bluetoothControl ? "Wi-Fi or Bluetooth until control over them" : "Wi-Fi until control over Wi-Fi")
-        + " is turned on again over USB. Once it is, any computer or app can control this DSPi until you require the access key again. Each phone or other device that was paired must also forget this DSPi in its own Bluetooth settings before it can pair again.";
+        "This removes the saved Wi-Fi network, the access key and every Bluetooth pairing. You can then reach this DSPi only over USB until you set up "
+        + (bluetoothControl ? "Wi-Fi or Bluetooth" : "Wi-Fi")
+        + " again.\n\nBefore a phone can pair again, forget this DSPi in the phone's Bluetooth settings.";
     public const string ResetAlertAction = "Reset wireless settings";
 
     // ── Join dialog ──
@@ -394,7 +394,7 @@ public static class Wireless
         return new OpenModeCopy("Let any computer or app control this device",
             $"When on, no access key is needed: any computer or app {where} can control this DSPi.",
             $"Let any computer or app {where} control this DSPi?",
-            $"Any computer or app {where} can then control this DSPi without an access key. Only one can control it at a time, and any of them can take control from another.\n\nTurn this off to require the access key again.");
+            $"Any computer or app {where} can then control this DSPi without an access key.");
     }
 
     /// <summary>How the page reads the device again on its own: soon while a

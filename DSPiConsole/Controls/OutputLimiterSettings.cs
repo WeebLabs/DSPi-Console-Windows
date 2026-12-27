@@ -62,8 +62,7 @@ public sealed class OutputLimiterSettings : UserControl
             ScrollStep = 0.5f,
             MaxDecimals = 1,
             Ends = ("-30 dBFS", "0 dBFS"),
-            Help = "The limiter runs after every gain stage, so this is the absolute level leaving the device. "
-                 + "The -1 dBFS default leaves room for the small overshoot a DAC can produce between samples.",
+            Help = "The usual -1 dBFS leaves a little room for peaks between samples.",
         };
         _release = new ParameterRow("Release", "ms", LimiterLimits.ReleaseMinMs, LimiterLimits.ReleaseMaxMs,
             set: v => _vm.SetLimiterRelease(_output, v),

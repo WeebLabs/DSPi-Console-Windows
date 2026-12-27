@@ -394,7 +394,7 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     private static string StatusMessage(string iface, byte status, bool isUart) => status switch
     {
         PinConfigResult.Success => $"{iface} configuration applied.",
-        PinConfigResult.InvalidPin => $"A pin is out of range or lacks the required {iface} mux function.",
+        PinConfigResult.InvalidPin => $"These two pins cannot be used together for {iface}. Choose another pair.",
         PinConfigResult.PinInUse => "A pin is already claimed by another output or interface.",
         PinConfigResult.InvalidParam => isUart
             ? "Baud rate is out of range (9600–1000000)."

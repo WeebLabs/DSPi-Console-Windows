@@ -2851,6 +2851,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // would stay on show.
         if (!sent) DacHwMute = before;
         if (stored == null) await Task.Run(FetchDacHwMute);
+        // Refused: nothing of it stays, not even the hold time put in above,
+        // which would leave a step of undo that changes nothing.
+        else if (config.Enabled && !stored.Enabled) DacHwMute = before.With(enabled: false);
         else DacHwMute = DacHwMute.UpdatedFrom(stored);
         return stored;
     }

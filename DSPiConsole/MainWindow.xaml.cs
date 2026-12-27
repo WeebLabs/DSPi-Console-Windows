@@ -5602,8 +5602,7 @@ public sealed partial class MainWindow : Window
         {
             await ShowErrorDialog(
                 $"The import stopped partway through: {ex.Message}\n\n" +
-                "The device now holds a mix of its previous settings and the imported ones. " +
-                "Reconnect and import again, or load a stored preset to get back to a known state.");
+                "Only part of the sound was imported. Import again, or load a stored preset.");
             return;
         }
 

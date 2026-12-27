@@ -192,7 +192,7 @@ public sealed class SpatializerWindow : Window
         header.Children.Add(new FontIcon { Glyph = "", FontSize = 22, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Accent) });
         var titles = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "Stereo Spatializer", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        titles.Children.Add(new TextBlock { Text = "Widen the stereo image, or cancel speaker crosstalk", FontSize = 10, Foreground = _secondary, TextTrimming = TextTrimming.CharacterEllipsis });
+        titles.Children.Add(new TextBlock { Text = "Makes stereo sound wider, on speakers or headphones", FontSize = 10, Foreground = _secondary, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(titles, 1);
         header.Children.Add(titles);
         Grid.SetColumn(_enable, 2);
@@ -334,13 +334,13 @@ public sealed class SpatializerWindow : Window
         _widthRows = new StackPanel { Spacing = 14 };
         _widthRows.Children.Add(SectionLabel("WIDTH"));
         _width = Param("Width", "%", SpatialLimits.WidthMin, SpatialLimits.WidthMax, 1, 0,
-            "Side gain above the shelf corner. 100 % leaves the image as it is; 0 % is mono.",
+            "100 % leaves the sound as it is. 0 % is mono.",
             _vm.SetSpatialWidth, ("Mono", "Double"));
         _bassWidth = Param("Bass Width", "%", SpatialLimits.WidthMin, SpatialLimits.WidthMax, 1, 0,
-            "Side gain below the shelf corner. Gerzon's shuffler widens the bass most, where the ears hear width least.",
+            "The width of the bass. Ears notice width least there, so it can take more.",
             _vm.SetSpatialBassWidth);
-        _shelf = Param("Shelf Corner", "Hz", SpatialLimits.ShelfMin, SpatialLimits.ShelfMax, 10, 0,
-            "Where the side gain changes from Bass Width to Width. Gerzon's shuffler corner is near 700 Hz.",
+        _shelf = Param("Bass Width Applies Below", "Hz", SpatialLimits.ShelfMin, SpatialLimits.ShelfMax, 10, 0,
+            "Sounds above this frequency use Width instead.",
             _vm.SetSpatialShelf);
         _widthRows.Children.Add(_width);
         _widthRows.Children.Add(Rule());
@@ -372,7 +372,7 @@ public sealed class SpatializerWindow : Window
         section.Children.Add(Rule());
 
         _trim = Param("Trim", "dB", SpatialLimits.TrimMin, SpatialLimits.TrimMax, 0.5f, 1,
-            "Output level of the stage, in both modes. Lower it to keep headroom for the boost below.",
+            "Lowers the level, to make room for the boost shown below.",
             _vm.SetSpatialTrim);
         section.Children.Add(_trim);
 
@@ -402,7 +402,7 @@ public sealed class SpatializerWindow : Window
         _chips = new Grid { ColumnSpacing = 6 };
         section.Children.Add(_chips);
         BuildChips();
-        section.Children.Add(Caption("Runs on the stereo pairs selected, after the matrix and before crossfeed.", 9));
+        section.Children.Add(Caption("The effect runs only on the output pairs chosen here.", 9));
         return section;
     }
 
@@ -598,7 +598,7 @@ public sealed class SpatializerWindow : Window
         {
             _xtc = xtc;
             _secondary = secondary;
-            _title = new TextBlock { Text = title, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            _title = new TextBlock { Text = title, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
             _detail = new TextBlock { FontSize = 9, TextTrimming = TextTrimming.CharacterEllipsis };
             var titles = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
             titles.Children.Add(_title);
@@ -613,6 +613,7 @@ public sealed class SpatializerWindow : Window
             {
                 Content = content,
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 MinHeight = 46, Padding = new Thickness(10, 4, 10, 4), CornerRadius = new CornerRadius(8),
             };
             _icon.Draw += (s, e) =>

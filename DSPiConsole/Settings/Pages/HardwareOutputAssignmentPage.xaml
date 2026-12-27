@@ -102,7 +102,7 @@
                    FontSize="12"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                    TextWrapping="Wrap"
-                   Text="A PWM output uses two GPIO pins next to each other: left first, then right. It needs a delay between input and output of 3 ms or more, which is set on the Device page. Low quality is enough for a subwoofer. Medium and High sound cleaner but use more of the processor."/>
+                   Text="A PWM output uses two neighbouring GPIO pins: left, then right. It needs a delay between input and output of 3 ms or more, set on the Device page. Low quality is enough for a subwoofer."/>
 
         <!-- Inline status text. Visible only while a status is current. -->
         <StackPanel Orientation="Horizontal" Spacing="6">

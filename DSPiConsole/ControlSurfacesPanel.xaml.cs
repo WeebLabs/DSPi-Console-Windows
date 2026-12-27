@@ -244,6 +244,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _vm.PinMapChanged += OnPinMapChanged;
         // Unloaded dropped the watches; cards kept since still need them.
         foreach (var slot in _pinRefreshers.Keys) WatchCsSlot(slot);
+        WatchNextSlot();
 
         if (_section == CsSection.Macros)
         {
@@ -445,6 +446,14 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         ToolTipService.SetToolTip(AddButton, _vm.WiredOnlyReason(VC.CS.BINDING));
         SlotsFullText.Text = $"All {_vm.CsSlotCount} controls are in use. Remove one to add another.";
         SlotsFullText.Visibility = Vis(full);
+        WatchNextSlot();
+    }
+
+    /// <summary>The slot a new control takes, asked about ahead so that the
+    /// control starts on pins that are free.</summary>
+    private void WatchNextSlot()
+    {
+        if (_section != CsSection.Macros && FirstFreeSlot() is >= 0 and var next) WatchCsSlot(next);
     }
 
     private void RebuildCards()
@@ -992,13 +1001,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var draft = _drafts[slot];
         if (nd.Kind == CsKind.Enum || nd.Unit == CsUnit.None)
         {
-            var box = NumberField(draft.Step == 0 ? CsWire.DefaultStep(nd.Unit) : CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
+            var box = NumberField(ShownStep(draft.Step, nd.Unit), CsUnit.None, v =>
             { _drafts[slot].Step = CsWire.EncodeStep(v, nd.Unit); RefreshStatusIndicators(); });
             return Row("Size of each step (positions)", box);
         }
         // Hz/Q step is in octaves; dB/%/ms linear.
         string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Size of each step (octaves)" : StepLabel(nd.Unit);
-        var stepBox = NumberField(CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
+        var stepBox = NumberField(ShownStep(draft.Step, nd.Unit), CsUnit.None, v =>
         { _drafts[slot].Step = CsWire.EncodeStep(v, nd.Unit); RefreshStatusIndicators(); });
         return Row(label, stepBox);
     }
@@ -1623,7 +1632,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         {
             string label = CsWire.UnitStepsInOctaves(nd.Unit) ? "Size of each step (octaves)"
                 : nd.Unit == CsUnit.None ? "Size of each step (positions)" : StepLabel(nd.Unit);
-            var box = NumberField(CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
+            var box = NumberField(ShownStep(draft.Step, nd.Unit), CsUnit.None, v =>
                 _irDrafts[sub].Step = CsWire.EncodeStep(v, nd.Unit));
             return Row(label, box);
         }
@@ -2350,6 +2359,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     }
 
     /// <summary>"Step (dB)" / "Step (ms)" …, bare "Step" for an unknown unit.</summary>
+    /// <summary>A stored step of 0 means the unit's usual one.</summary>
+    private static double ShownStep(short step, CsUnit unit) =>
+        step == 0 ? CsWire.DefaultStep(unit) : CsWire.DecodeStep(step, unit);
+
     private static string StepLabel(CsUnit unit)
     {
         string sym = CsWire.UnitSymbol(unit);

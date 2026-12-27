@@ -272,7 +272,7 @@ public sealed class GettingStartedView : UserControl
         not FirmwareMatch.Match when _vm.Device.IsRemote => FirmwareInstallUi.StateCard(((char)0xE946).ToString(),
             new SolidColorBrush(FirmwareInstallUi.Accent), false,
             "Update this DSPi where it is plugged in",
-            $"This DSPi is shared by {_vm.Device.SelectedDeviceInfo?.HubName ?? "another computer"} and is running firmware {DeviceVersion}; this Console pairs with {Bundled}. Firmware installs over USB, so update it from the computer it is plugged into. You can continue setup meanwhile.", 36),
+            $"This DSPi is shared by {_vm.Device.SelectedDeviceInfo?.HubName ?? "another computer"} and runs firmware {DeviceVersion}. Update it to {Bundled} from the computer it is plugged into. You can continue setup meanwhile.", 36),
         // Reached over this PC's Wi-Fi or Bluetooth: the bootloader request could only
         // travel the radio, so the install waits for USB.
         not FirmwareMatch.Match when !_vm.FirmwareInstallAvailable => FirmwareInstallUi.StateCard(((char)0xE701).ToString(),
@@ -284,15 +284,15 @@ public sealed class GettingStartedView : UserControl
             "Your DSPi is running the firmware this Console ships, so there is nothing to install. Continue to finish setup.", 36),
         FirmwareMatch.DeviceOlder => FirmwareInstallUi.StateCard("", new SolidColorBrush(FirmwareInstallUi.Accent), false,
             "Firmware update available",
-            $"Your DSPi is running firmware {DeviceVersion}; this Console pairs with {Bundled}. The device will restart into bootloader mode and come back updated. Audio stops until it finishes.",
+            $"Your DSPi is running firmware {DeviceVersion}, and {Bundled} is ready to install. The device restarts, and audio stops until it finishes.",
             accessory: ActionButton("Update DSPi Firmware", BeginConnectedDeviceInstall, accentStyle: true)),
         _ when _vm.HasUnsupportedBoard => FirmwareInstallUi.StateCard("", new SolidColorBrush(FirmwareInstallUi.Orange), false,
             "This DSPi needs a newer Console",
-            $"Your DSPi runs firmware newer than this Console can use. A newer Console is the better fix. To downgrade the device to {Bundled} anyway, click Downgrade Firmware, then unplug it, hold BOOTSEL and plug it back in. Older firmware may reset settings stored on the board, such as its name.",
+            $"Your DSPi runs firmware newer than this Console can use. Update the Console, or click Downgrade Firmware, then unplug the board and plug it back in while holding BOOTSEL. A downgrade may reset settings stored on the board.",
             accessory: ActionButton("Downgrade Firmware", BeginConnectedDeviceInstall, accentStyle: false)),
         _ => FirmwareInstallUi.StateCard("", new SolidColorBrush(FirmwareInstallUi.Orange), false,
             "This would be a downgrade",
-            $"Your DSPi is running firmware {DeviceVersion}, which is newer than this Console expects ({Bundled}). A newer Console is the better fix, but you can downgrade the device to match this one. Older firmware may reset settings stored on the board, such as its name.",
+            $"Your DSPi runs firmware {DeviceVersion}, and this Console comes with {Bundled}. It is better to update the Console. A downgrade may reset settings stored on the board.",
             accessory: ActionButton("Downgrade Firmware", BeginConnectedDeviceInstall, accentStyle: false)),
     };
 

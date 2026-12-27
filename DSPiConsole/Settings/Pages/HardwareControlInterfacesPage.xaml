@@ -32,16 +32,16 @@
         </Grid>
 
         <controls:SettingsCard Header="Control over a serial port (UART)"
-                               Description="Asynchronous 3.3 V serial link, fixed 8N1 framing.">
+                               Description="Lets another board control the DSPi over a 3.3 V serial connection (8N1).">
             <ToggleSwitch x:Name="UartEnableToggle" OnContent="On" OffContent="Off"
                           Toggled="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="UartTxCard" Header="Pin the device sends on (TX)" Description="GPIO with UART TX mux (pin mod 4 = 0).">
+        <controls:SettingsCard x:Name="UartTxCard" Header="Pin the device sends on (TX)" Description="Connects to the receive (RX) pin of the other board.">
             <ComboBox x:Name="UartTxCombo" MinWidth="140" SelectionChanged="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="UartRxCard" Header="Pin the device receives on (RX)" Description="GPIO with UART RX mux (pin mod 4 = 1), same instance.">
+        <controls:SettingsCard x:Name="UartRxCard" Header="Pin the device receives on (RX)" Description="Connects to the transmit (TX) pin of the other board.">
             <ComboBox x:Name="UartRxCombo" MinWidth="140" SelectionChanged="OnUartFieldChanged"/>
         </controls:SettingsCard>
 
@@ -94,16 +94,16 @@
         </Grid>
 
         <controls:SettingsCard Header="Control over I2C"
-                               Description="Device acts as an I2C slave; the controller is bus master. Poll-only (no async notifications).">
+                               Description="Lets another board control the DSPi over I2C. The other board is the master and has to ask for changes.">
             <ToggleSwitch x:Name="I2cEnableToggle" OnContent="On" OffContent="Off"
                           Toggled="OnI2cFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="I2cSdaCard" Header="Pin for I2C data (SDA)" Description="GPIO with I2C SDA mux (even pin).">
+        <controls:SettingsCard x:Name="I2cSdaCard" Header="Pin for I2C data (SDA)" Description="Connects to the SDA pin of the other board.">
             <ComboBox x:Name="I2cSdaCombo" MinWidth="140" SelectionChanged="OnI2cFieldChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="I2cSclCard" Header="Pin for the I2C clock (SCL)" Description="GPIO with I2C SCL mux (next odd pin), same instance.">
+        <controls:SettingsCard x:Name="I2cSclCard" Header="Pin for the I2C clock (SCL)" Description="Connects to the SCL pin of the other board.">
             <ComboBox x:Name="I2cSclCombo" MinWidth="140" SelectionChanged="OnI2cFieldChanged"/>
         </controls:SettingsCard>
 
