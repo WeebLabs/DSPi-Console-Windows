@@ -91,11 +91,8 @@ public sealed partial class MainWindow
         await CommitSourceNameAsync(source, box.Text);
     }
 
-    /// <summary>Writes at once, and replaces any unsaved Settings draft for the
-    /// same source so a later Save does not undo it.</summary>
     private async Task CommitSourceNameAsync(int source, string name)
     {
-        _settingsWindow?.Tracker.Discard($"general.globals.source-name.{source}");
         if (!await ViewModel.SetInputSourceNameAsync(source, name))
             await ShowErrorDialog("The device did not accept the new name.");
     }

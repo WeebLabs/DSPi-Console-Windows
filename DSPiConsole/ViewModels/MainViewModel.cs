@@ -375,6 +375,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<Channel> ActiveOutputs => OutputsForPlatform(Platform);
 
+    public string OutputName(int output) => output < ActiveOutputs.Count ? GetChannelName(ActiveOutputs[output]) : $"Out {output + 1}";
+
     public static IReadOnlyList<Channel> OutputsForPlatform(string? platform) => platform switch
     {
         "RP2040" => Channel.Rp2040Outputs,
@@ -777,6 +779,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // A refused write leaves the optimistic UI state wrong; re-read the
         // device so every control shows what it really holds.
         DeviceRefusal.Refused += _ => ScheduleRefusalResync();
+        LinkLockNotice.Posted += (_, _) => ScheduleRefusalResync();
 
         // Active input source switch — fires when firmware's main loop applies
         // a deferred source change. Catches the race where BULK_INVALIDATED is
@@ -1993,8 +1996,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (bp.HasDacHwMute && bp.DacHwMute != null)
             {
                 DacHwMuteSupported = true;
-                if (!bp.DacHwMute.Equals(DacHwMute))
-                    DacHwMute = bp.DacHwMute;
+                DacHwMute = DacHwMute.UpdatedFrom(bp.DacHwMute);
             }
             else
             {
@@ -3027,7 +3029,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 if (cfg != null)
                 {
                     DacHwMuteSupported = true;
-                    if (!cfg.Equals(DacHwMute)) DacHwMute = cfg;
+                    DacHwMute = DacHwMute.UpdatedFrom(cfg);
                 }
                 else
                 {
@@ -3072,27 +3074,44 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private int _dacHwMuteWrites;
+
     /// <summary>
-    /// Push a new <see cref="DacHwMuteConfig"/> to the device and optimistically
-    /// update the local property. The firmware SET is fire-and-forget (see
-    /// <see cref="DspDevice.SetDacHwMute"/>'s remarks), so a validation
-    /// rejection won't immediately surface as a failure — it surfaces on the
-    /// next bulk re-fetch when our cached value diverges from firmware reality.
-    /// Returns the config we attempted to write (echoed for chaining), or null
-    /// if the USB transfer failed outright.
+    /// Write the external mute and read back what the device made of it. It
+    /// acts on the main loop, where a mute whose pin is held is refused, and
+    /// while audio plays only after fading out and waiting the old hold time.
+    /// Returns what the device has, or null when the write failed or a newer one
+    /// followed it.
     /// </summary>
     public async Task<DacHwMuteConfig?> ApplyDacHwMuteAsync(DacHwMuteConfig config)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        // Firmware 1.1.7 refuses a hold of 0 ms on an enabled mute: the Mac
-        // turns it into its 5 ms default rather than send a refused config.
+        // The device refuses a hold of 0 ms on an enabled mute.
         if (config.Enabled && config.HoldMs == 0) config = config.With(holdMs: 5);
-        // Local update first so the UI doesn't snap back during the USB
-        // round-trip. If the transfer fails the next FetchDacHwMute will reset
-        // it; if the firmware silently rejects, the next bulk refresh wins.
-        if (!config.Equals(DacHwMute)) DacHwMute = config;
-        var ok = await Task.Run(() => _device.SetDacHwMute(config));
-        return ok ? config : null;
+        var before = DacHwMute;
+        DacHwMute = config;
+        ulong generation = _device.Generation;
+        int write = ++_dacHwMuteWrites;
+        bool sent = false;
+        var stored = await Task.Run(() =>
+        {
+            sent = _device.SetDacHwMute(config);
+            if (!sent) return null;
+            DacHwMuteConfig? now = null;
+            _device.Poll(TimeSpan.FromMilliseconds(600 + before.HoldMs), () =>
+            {
+                now = _device.GetDacHwMute() ?? now;
+                return write != Volatile.Read(ref _dacHwMuteWrites)
+                    || (now != null && (config.Enabled ? now.Equals(config) : !now.Enabled));
+            });
+            return now;
+        });
+        if (_device.Generation != generation || write != _dacHwMuteWrites) return null;
+        // A mute that is off reads back as nothing but off, so a refused pin
+        // would stay on show.
+        if (!sent) DacHwMute = before;
+        if (stored == null) await Task.Run(FetchDacHwMute);
+        else DacHwMute = DacHwMute.UpdatedFrom(stored);
+        return stored;
     }
 
     /// <summary>
@@ -3296,16 +3315,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public async Task<bool> SetPresetStartup(byte mode, byte defaultSlot)
     {
         if (!IsDeviceConnected) return false;
-        return await Task.Run(() =>
-        {
-            var ok = _device.SetPresetStartup(mode, defaultSlot);
-            if (ok)
-            {
-                _presetStartupMode = mode;
-                _presetDefaultSlot = defaultSlot;
-            }
-            return ok;
-        });
+        var before = (_presetStartupMode, _presetDefaultSlot);
+        (_presetStartupMode, _presetDefaultSlot) = (mode, defaultSlot);
+        PresetsChanged?.Invoke(this, EventArgs.Empty);
+        if (await Task.Run(() => _device.SetPresetStartup(mode, defaultSlot))) return true;
+        if ((_presetStartupMode, _presetDefaultSlot) == (mode, defaultSlot)) (_presetStartupMode, _presetDefaultSlot) = before;
+        PresetsChanged?.Invoke(this, EventArgs.Empty);
+        return false;
     }
 
     /// <summary>App-side status for a save turned away because another console

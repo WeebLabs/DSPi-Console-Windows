@@ -81,6 +81,7 @@ public partial class MainViewModel
         DeviceSavePolicy = null;
         DeviceStartupVolume = null;
         OfferedPresetUndo = null;
+        DacHwMute = DacHwMuteConfig.CreateDefault();
         ActivePresetRecall = PresetRecall.None;
         _savedSnapshot = null;
         _savedSnapshotIsStale = false;
@@ -167,24 +168,37 @@ public partial class MainViewModel
     public void SetSavePolicy(SavePolicy policy)
     {
         DeviceSavePolicy = policy;
-        DeviceWrite(() => _device.SetSavePolicy(policy));
+        DeviceWrite(() =>
+        {
+            if (!_device.SetSavePolicy(policy) && _device.GetSavePolicy() is { } now)
+                _dispatcher.TryEnqueue(() => DeviceSavePolicy = now);
+        });
     }
 
     public void SetStartupVolume(StartupVolume volume)
     {
         DeviceStartupVolume = volume;
-        DeviceWrite(() => _device.SetStartupVolume(volume));
+        DeviceWrite(() =>
+        {
+            if (!_device.SetStartupVolume(volume) && _device.GetStartupVolume() is { } now)
+                _dispatcher.TryEnqueue(() => DeviceStartupVolume = now);
+        });
     }
 
     /// <summary>Store the temporary settings, or put the stored ones back. The
     /// device announces each value it puts back.</summary>
     public void ResolveTemporarySettings(bool keep) => Task.Run(() => _device.ResolveTemporaryChanges(keep));
 
-    /// <summary>What the active preset recalls. Without its own wiring it goes
-    /// back to the device's at once.</summary>
-    public async Task SetActivePresetRecallAsync(PresetRecall recall)
+    /// <summary>Whether preset <paramref name="slot"/>, the active one, recalls
+    /// <paramref name="part"/>. Without its own wiring it goes back to the
+    /// device's at once.</summary>
+    public async Task SetActivePresetRecallAsync(int slot, PresetRecall part, bool on)
     {
-        var old = ActivePresetRecall;
+        // The command acts on whatever preset is active now, which a control or
+        // another console may just have changed.
+        var (active, stored) = await Task.Run(() => (_device.GetActivePreset(), _device.GetPresetRecall()));
+        if (active != slot || slot != ActivePreset || stored is not { } old) return;
+        var recall = on ? old | part : old & ~part;
         if (recall == old) return;
         ActivePresetRecall = recall;
         if (await Task.Run(() => SetPresetRecallCore(recall)) is null) return;

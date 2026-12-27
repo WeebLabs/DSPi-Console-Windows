@@ -27,6 +27,8 @@ public sealed class OutputLimiterSettings : UserControl
     private readonly TextBlock _linkSummary = new() { FontSize = 9, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _settings = new() { Spacing = 14 };
     private readonly StackPanel _actions;
+    /// <summary>A control or an automation changed this limiter.</summary>
+    private readonly StackPanel _temporary;
     private bool _updating;
     private bool _attached;
 
@@ -40,7 +42,7 @@ public sealed class OutputLimiterSettings : UserControl
         // ── Header: title, output name, switch ──
         var titles = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "Output Limiter", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        titles.Children.Add(new TextBlock { Text = OutputName(output), FontSize = 10, Foreground = secondary, TextTrimming = TextTrimming.CharacterEllipsis });
+        titles.Children.Add(new TextBlock { Text = _vm.OutputName(output), FontSize = 10, Foreground = secondary, TextTrimming = TextTrimming.CharacterEllipsis });
         _switch.Toggled += (_, _) => { if (!_updating) _vm.SetLimiterEnabled(_output, _switch.IsOn); };
         ToolTipService.SetToolTip(_switch,
             "A test signal from the Signal Generator is limited like any other signal. Switch this output's limiter off for an unaltered full-scale measurement.");
@@ -125,6 +127,16 @@ public sealed class OutputLimiterSettings : UserControl
         var root = new StackPanel { Spacing = 14, Padding = new Thickness(16), Width = 320 };
         root.Children.Add(header);
         root.Children.Add(_settings);
+        _temporary = new StackPanel
+        {
+            Spacing = 14,
+            Children =
+            {
+                Saving.SaveUi.Divider(),
+                new Saving.TemporaryChangesRow(vm) { NamesSubject = () => !vm.TemporarySettings.IsOnlyLimiterOf(output) },
+            },
+        };
+        root.Children.Add(_temporary);
         Content = root;
 
         // Loaded can repeat without an Unloaded between, so hook once per state change.
@@ -153,13 +165,7 @@ public sealed class OutputLimiterSettings : UserControl
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.IsDeviceConnected)) DispatcherQueue.TryEnqueue(Refresh);
-    }
-
-    private string OutputName(int output)
-    {
-        var outputs = _vm.ActiveOutputs;
-        return output < outputs.Count ? _vm.GetChannelName(outputs[output]) : $"Out {output + 1}";
+        if (e.PropertyName is nameof(MainViewModel.IsDeviceConnected) or nameof(MainViewModel.TemporarySettings)) DispatcherQueue.TryEnqueue(Refresh);
     }
 
     private int OutputCount => Math.Min(_vm.ActiveOutputs.Count, _vm.LimiterOutputs.Count);
@@ -169,6 +175,7 @@ public sealed class OutputLimiterSettings : UserControl
         if (_output >= _vm.LimiterOutputs.Count) return;
         var s = _vm.LimiterOutputs[_output];
         bool connected = _vm.IsDeviceConnected;
+        _temporary.Visibility = Saving.SaveUi.Show((_vm.TemporarySettings.Limiters & 1 << _output) != 0);
         _updating = true;
         _switch.IsOn = s.Enabled;
         _switch.IsEnabled = connected;
@@ -189,7 +196,7 @@ public sealed class OutputLimiterSettings : UserControl
         if (group == 0) return "Not linked.";
         var others = Enumerable.Range(0, OutputCount)
             .Where(k => k != _output && _vm.LimiterOutputs[k].LinkGroup == group)
-            .Select(OutputName).ToList();
+            .Select(_vm.OutputName).ToList();
         if (others.Count == 0) return $"No other outputs in group {group}.";
         string list = others.Count == 1 ? others[0] : string.Join(", ", others.Take(others.Count - 1)) + " and " + others[^1];
         return $"Linked with {list}.";

@@ -18,6 +18,6 @@ public sealed class ControlAuxPage : ISettingsPage
     public string IconGlyph => "\uE7E8"; // Power
     public int Order => 50;
     public bool IsAvailable(MainViewModel vm) => vm.ControlSurfacesSupported && vm.CsAuxSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
         => new ControlSurfacesPanel(vm, CsSection.Aux);
 }

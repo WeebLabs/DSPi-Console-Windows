@@ -451,10 +451,10 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
     public int Order => 5;   // leads the group: it is the summary of the rest
     public bool IsAvailable(MainViewModel vm) => true;
 
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
     {
         var page = new HardwareOverviewPage();
-        page.Attach(vm, tracker);
+        page.Attach(vm);
         return page;
     }
 }

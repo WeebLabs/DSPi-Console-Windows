@@ -15,7 +15,7 @@ namespace DSPiConsole.Settings.Pages;
 /// <summary>
 /// Hardware › Control Interfaces. UART and I2C-target links that carry the vendor
 /// command set to a host MCU (firmware 0xF5–0xF9). Each section stages a draft and
-/// applies the whole 8-byte config in one deferred flash write. Only registered
+/// applies the whole 8-byte config in one write. Only registered
 /// when the connected firmware reports support (see <see cref="IsAvailable"/>).
 /// </summary>
 public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISettingsPage
@@ -62,9 +62,9 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     private static string BaudLabel(uint baud) =>
         baud % 1000 == 0 ? $"{baud / 1000}k" : baud.ToString();
 
-    public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
+    public override void Attach(MainViewModel vm)
     {
-        base.Attach(vm, tracker);
+        base.Attach(vm);
         var fetchVm = vm;
         _ = Task.Run(() => fetchVm.FetchControlInterfaces())
             .ContinueWith(_ => DispatcherQueue.TryEnqueue(Refresh));
@@ -390,7 +390,7 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
 
     private static string StatusMessage(string iface, byte status, bool isUart) => status switch
     {
-        PinConfigResult.Success => $"{iface} configuration applied and saved.",
+        PinConfigResult.Success => $"{iface} configuration applied.",
         PinConfigResult.InvalidPin => $"A pin is out of range or lacks the required {iface} mux function.",
         PinConfigResult.PinInUse => "A pin is already claimed by another output or interface.",
         PinConfigResult.InvalidParam => isUart
@@ -426,10 +426,10 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     public string IconGlyph => "";
     public int Order => 40;
     public bool IsAvailable(MainViewModel vm) => vm.ControlInterfacesSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new HardwareControlInterfacesPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

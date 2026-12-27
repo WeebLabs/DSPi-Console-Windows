@@ -31,6 +31,7 @@ public sealed class ValueField : UserControl
         _box = new TextBox
         {
             Width = width, MinWidth = 0, FontSize = 12, TextAlignment = TextAlignment.Right,
+            FontFamily = new FontFamily("Cascadia Code, Consolas"),
             Padding = new Thickness(6, 3, 6, 3), MinHeight = 0,
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
@@ -63,7 +64,8 @@ public sealed class ValueField : UserControl
         set
         {
             _value = value;
-            if (_box.FocusState == FocusState.Unfocused) Show(value);
+            // Also under the cursor, unless something is being typed.
+            if (_box.FocusState == FocusState.Unfocused || _box.Text == _shown) Show(value);
         }
     }
 
@@ -83,7 +85,8 @@ public sealed class ValueField : UserControl
         _commit(v);
     }
 
-    private void CommitText()
+    /// <summary>Send what was typed, as when the field is left.</summary>
+    public void CommitText()
     {
         if (_box.Text == _shown) return;
         if (float.TryParse(_box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float typed)) Set(typed);

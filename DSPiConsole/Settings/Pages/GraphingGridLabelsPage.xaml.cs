@@ -82,10 +82,10 @@ public sealed partial class GraphingGridLabelsPage : SettingsModule, ISettingsPa
     public string IconGlyph => ""; // GridView
     public int Order => 30;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new GraphingGridLabelsPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

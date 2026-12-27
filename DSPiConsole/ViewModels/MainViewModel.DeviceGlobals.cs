@@ -8,8 +8,7 @@ namespace DSPiConsole.ViewModels;
 /// <summary>
 /// Device-global settings from firmware 1.1.6 that live in the device's preset
 /// directory rather than in any preset: the output latency option, the input
-/// source names and the board's own name. None of them is dirty-tracked or
-/// carried by presets; Settings stages edits to them like other flash settings.
+/// source names and the board's own name. No preset carries them.
 /// Port of the macOS Console's fetchOutputLatency / fetchInputSourceNames /
 /// fetchDeviceName and their setters.
 /// </summary>
@@ -67,20 +66,24 @@ public partial class MainViewModel
     /// pending until then: poll for that (reads can fail during the flash
     /// window), then re-read the table, whose effective values follow the new
     /// option.</summary>
-    public Task<bool> SetOutputLatencyAsync(byte optionId) => Task.Run(() =>
+    public async Task<bool> SetOutputLatencyAsync(byte optionId)
     {
         if (!OutputLatencySupported) return false;
-        var serial = _device.SelectedDeviceInfo?.Serial;
-        if (!_device.SetOutputLatency(optionId)) return false;
-        for (int i = 0; i < 40; i++)
+        OutputLatencyStatus = OutputLatencyStatus with { RequestedId = optionId };
+        ulong generation = _device.Generation;
+        return await Task.Run(() =>
         {
-            Thread.Sleep(100);
-            if (_device.SelectedDeviceInfo?.Serial != serial) return false;
-            if (_device.GetOutputLatencyStatus() is { Pending: false }) break;
-        }
-        FetchOutputLatency();
-        return true;
-    });
+            bool sent = _device.SetOutputLatency(optionId);
+            for (int i = 0; sent && i < 40; i++)
+            {
+                Thread.Sleep(100);
+                if (_device.Generation != generation) return false;
+                if (_device.GetOutputLatencyStatus() is { Pending: false }) break;
+            }
+            FetchOutputLatency();
+            return sent;
+        });
+    }
 
     /// <summary>The label for a latency option ID: the device's nominal target
     /// when the table has it, otherwise the fallback list.</summary>

@@ -8,11 +8,8 @@
         Settings layout: NavigationView in Left mode with collapsible
         groups, content area on the right.
 
-        The content area has three rows:
-          0 — Pending-changes InfoBar (Visibility-bound; shows when the
-              tracker has staged changes). Apply + Discard live here.
-          1 — Header band (page icon + title).
-          2 — Scrolling page content.
+        The content area has a header band (page icon + title), the scrolling
+        page, and on device pages the save bar.
 
         NavigationView is in the default XAML namespace for WinUI 3 —
         no muxc: prefix needed. Empty MenuItems / FooterMenuItems
@@ -29,17 +26,6 @@
         versions; the theme-resource override is the documented way.
     -->
     <UserControl.Resources>
-        <!-- Pending-changes overlay background. CardBackgroundFillColorDefault is
-             5% white in the dark theme, so the card was letting page content
-             scroll visibly through it. This is that card composited onto the
-             content area's SolidBackgroundFillColorBase, so it looks identical
-             but is opaque:
-                 0x20 * (1 - 13/255) + 0xFF * (13/255) = 43.4 -> 0x2B
-             A single value is safe because App.xaml pins RequestedTheme to Dark;
-             adding a light theme would mean a ThemeDictionaries entry here
-             (light works out to #FBFBFB by the same arithmetic). -->
-        <SolidColorBrush x:Key="PendingOverlayBackgroundBrush" Color="#2B2B2B"/>
-
         <!-- Pane backgrounds: transparent so the window's acrylic
              backdrop shows through the sidebar. -->
         <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="Transparent"/>
@@ -86,6 +72,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <!-- Header band: page icon + page title.
@@ -114,9 +101,7 @@
             </Border>
 
             <!-- Scrollable page content. Max width caps wide-window line
-                 length to the Microsoft-recommended ~960 px settings layout.
-                 Bottom padding leaves room so the sliding save overlay doesn't
-                 cover the last row of content when it's up. -->
+                 length to the Microsoft-recommended ~960 px settings layout. -->
             <ScrollViewer x:Name="PageScroll" Grid.Row="1"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
@@ -127,64 +112,7 @@
                                 MaxWidth="960"/>
             </ScrollViewer>
 
-            <!-- Pending-changes overlay: a small card that slides up from the
-                 bottom of the window when device-flash edits are pending, and
-                 slides back down when the queue empties. Owns the Discard /
-                 Save-to-flash actions. Title text + slide are driven from
-                 code-behind on every tracker.Changed; the TranslateTransform
-                 starts off-screen (Y=200) so the first appearance animates up. -->
-            <Border x:Name="PendingOverlay"
-                    Grid.Row="0" Grid.RowSpan="2"
-                    VerticalAlignment="Bottom"
-                    HorizontalAlignment="Stretch"
-                    Margin="16,0,16,16"
-                    MaxWidth="980"
-                    Background="{StaticResource PendingOverlayBackgroundBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="12"
-                    Padding="16,12"
-                    Visibility="Collapsed">
-                <Border.RenderTransform>
-                    <TranslateTransform x:Name="PendingTransform" Y="200"/>
-                </Border.RenderTransform>
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock x:Name="PendingTitle"
-                                   Text="1 pending device change"
-                                   FontWeight="SemiBold"/>
-                        <TextBlock Text="Written to device flash — independent of the loaded preset."
-                                   FontSize="12"
-                                   TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    </StackPanel>
-
-                    <Button x:Name="DiscardButton"
-                            Grid.Column="1"
-                            Content="Discard"
-                            VerticalAlignment="Center"
-                            Click="OnDiscardClick"/>
-                    <Button x:Name="ApplyButton"
-                            Grid.Column="2"
-                            Content="Save to flash"
-                            Style="{ThemeResource AccentButtonStyle}"
-                            VerticalAlignment="Center"
-                            Click="OnApplyClick">
-                        <!-- Return saves, as the Mac's default button does. Only
-                             while the bar is shown and the button enabled; a
-                             focused button or open list takes Enter first. -->
-                        <Button.KeyboardAccelerators>
-                            <KeyboardAccelerator Key="Enter"/>
-                        </Button.KeyboardAccelerators>
-                    </Button>
-                </Grid>
-            </Border>
+            <Border x:Name="SaveBarHost" Grid.Row="2"/>
         </Grid>
     </NavigationView>
 </UserControl>

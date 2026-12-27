@@ -1212,7 +1212,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     public bool SetInputSourceName(int sourceId, string name)
     {
         if (sourceId is < 0 or > DeviceNameText.MaxSourceId) return false;
-        return ControlTransferOut(VC.INPUT.SOURCE_NAME, (ushort)sourceId, DeviceNameText.Encode(name));
+        return ControlTransferOut(VC.INPUT.SOURCE_NAME, (ushort)sourceId, DeviceNameText.Encode(name), wait: true);
     }
 
     /// <summary>The board's own name, empty when unnamed. Null when the firmware
@@ -1226,7 +1226,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// <summary>Store the board's name; empty clears it. Only call once
     /// <see cref="GetDeviceName"/> has shown support.</summary>
     public bool SetDeviceName(string name) =>
-        ControlTransferOut(VC.SYS.DEVICE_NAME, 0, DeviceNameText.Encode(name));
+        ControlTransferOut(VC.SYS.DEVICE_NAME, 0, DeviceNameText.Encode(name), wait: true);
 
     /// <summary>
     /// Set a pin output's GPIO (OUTPUT.PIN, wValue = pin output).
@@ -2435,7 +2435,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     public bool SetDacHwMute(DacHwMuteConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
-        return ControlTransferOut(VC.OUTPUT.DAC_MUTE_CONFIG, 0, config.ToWireBytes());
+        return ControlTransferOut(VC.OUTPUT.DAC_MUTE_CONFIG, 0, config.ToWireBytes(), wait: true);
     }
 
     /// <summary>

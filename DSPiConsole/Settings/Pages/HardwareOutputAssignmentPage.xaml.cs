@@ -66,12 +66,12 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
         Unloaded += OnPageUnloaded;
     }
 
-    public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
+    public override void Attach(MainViewModel vm)
     {
         // Just store the VM / tracker and run the initial Refresh.
         // Event subscriptions happen in OnPageLoaded which fires
         // right after the shell mounts us in the visual tree.
-        base.Attach(vm, tracker);
+        base.Attach(vm);
     }
 
     private void OnPageLoaded(object sender, RoutedEventArgs e)
@@ -707,10 +707,11 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
     public string IconGlyph => ""; // Speakers
     public int Order => 10;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public bool HoldsWiring => true;
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new HardwareOutputAssignmentPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

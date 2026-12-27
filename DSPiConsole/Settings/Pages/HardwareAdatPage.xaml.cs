@@ -41,9 +41,9 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
         Unloaded += OnPageUnloaded;
     }
 
-    public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
+    public override void Attach(MainViewModel vm)
     {
-        base.Attach(vm, tracker);
+        base.Attach(vm);
         var fetchVm = vm;
         // Each fetch is skipped when its half isn't supported — the reads STALL on
         // firmware that lacks it, and the baselined support flags already know.
@@ -449,10 +449,11 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
     public string IconGlyph => "";
     public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => vm.AdatSupported || vm.AdatInputSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public bool HoldsWiring => true;
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new HardwareAdatPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

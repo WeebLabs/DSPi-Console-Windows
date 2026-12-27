@@ -25,7 +25,8 @@ public sealed class NetworkingPage : ISettingsPage
     public string IconGlyph => ((char)0xE968).ToString(); // Network
     public int Order => 30;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new NetworkingPanel();
+    public bool IsDevicePage => false;
+    public UIElement BuildContent(MainViewModel vm) => new NetworkingPanel();
 }
 
 internal sealed partial class NetworkingPanel : UserControl

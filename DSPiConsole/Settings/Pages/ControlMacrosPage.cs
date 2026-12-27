@@ -17,6 +17,6 @@ public sealed class ControlMacrosPage : ISettingsPage
     public string IconGlyph => ""; // Sliders
     public int Order => 10;
     public bool IsAvailable(MainViewModel vm) => vm.ControlSurfacesSupported && vm.CsMacrosSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
         => new ControlSurfacesPanel(vm, CsSection.Macros);
 }

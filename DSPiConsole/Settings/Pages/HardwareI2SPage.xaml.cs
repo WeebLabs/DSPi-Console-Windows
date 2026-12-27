@@ -52,9 +52,9 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
         Unloaded += OnPageUnloaded;
     }
 
-    public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
+    public override void Attach(MainViewModel vm)
     {
-        base.Attach(vm, tracker);
+        base.Attach(vm);
 
         // Kick off background fetches to populate the page with the
         // device's current values. The PropertyChanged handler is what
@@ -653,10 +653,11 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     // The clock pins exist on every build, so the page always has something to
     // show even where the input half is absent.
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public bool HoldsWiring => true;
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new HardwareI2SPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

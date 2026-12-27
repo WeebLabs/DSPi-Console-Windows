@@ -25,6 +25,7 @@ public sealed partial class MainWindow
         LinkLockNotice.Posted += (_, _) => DispatcherQueue.TryEnqueue(ShowLockNotice);
         DeviceRefusal.Shown += m => DispatcherQueue.TryEnqueue(() => ShowRefusalNotice(m));
         LinkNetwork.Shared.Start(PromptForHubPinAsync);
+        SaveReminderHost.Child = new Saving.DeviceSaveReminder(ViewModel);
     }
 
     /// <summary>"Another console is applying changes", for 4 s after the last
@@ -78,8 +79,8 @@ public sealed partial class MainWindow
 
     /// <summary>One notice at a time in the status row, by rank: the Wi-Fi
     /// conflict (it holds until the user acts), the device refusing this PC
-    /// or the Wi-Fi link lost, the lock notice, a refused write, then the
-    /// informational link change. After the macOS ConnectionStatusIndicator.</summary>
+    /// or the Wi-Fi link lost, the lock notice, a refused write, the
+    /// informational link change, then the reminder of what is not saved. After the macOS ConnectionStatusIndicator.</summary>
     private void UpdateStatusNotices()
     {
         var vm = ViewModel;
@@ -92,6 +93,7 @@ public sealed partial class MainWindow
             : _lockNoticeActive ? 2
             : _refusalNoticeActive ? 3
             : vm.LinkNotice != null ? 4
+            : Saving.DeviceSaveReminder.IsDue(vm) ? 5
             : -1;
 
         WifiConflictNotice.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -109,6 +111,7 @@ public sealed partial class MainWindow
         }
         LockNoticeText.Visibility = shown == 2 ? Visibility.Visible : Visibility.Collapsed;
         RefusalNotice.Visibility = shown == 3 ? Visibility.Visible : Visibility.Collapsed;
+        SaveReminderHost.Visibility = shown == 5 ? Visibility.Visible : Visibility.Collapsed;
         LinkChangePanel.Visibility = shown == 4 ? Visibility.Visible : Visibility.Collapsed;
         if (shown == 4)
         {
@@ -119,7 +122,6 @@ public sealed partial class MainWindow
 
     private async void OnTakeWifiControlClick(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.TakeWifiControlSwitchesDevice && !await ConfirmDiscardStagedSettingsAsync()) return;
         await ViewModel.TakeWifiControlAsync();
     }
 

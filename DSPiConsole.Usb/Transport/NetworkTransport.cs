@@ -602,14 +602,16 @@ public sealed class NetworkTransport : IDspTransport
     }
 
     /// <summary>A SET goes out in order and isn't waited for (as on the Mac):
-    /// the view model has already applied the value. A refusal shows only as
-    /// the lock notice; the hub's notifications keep the UI honest.</summary>
+    /// the view model has already applied the value. A refusal is reported once
+    /// the hub answers, which also re-reads the device.</summary>
     public LinkStatus ControlOut(byte request, ushort value, ushort index, ReadOnlySpan<byte> data)
     {
         if (BoundHandle is not { } handle || _client.State.Phase != LinkClientPhase.Ready) return LinkStatus.NoDevice;
         if (SendRefusal(index, LinkDirection.Set, data.Length) is { } refused) return refused;
         var req = new LinkCmdRequest(0, handle, LinkDirection.Set, request, value, index, payload: data.ToArray());
-        _ = Submit(req);
+        var command = new Protocol.VendorCommand((ushort)((index & 0xFF00) | request));
+        _ = Submit(req).ContinueWith(answer => DeviceRefusal.Post(new VendorRefusal(command, value, answer.Result.Status)),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         return LinkStatus.Ok;
     }
 

@@ -3230,11 +3230,14 @@ public sealed partial class MainWindow : Window
                     UpdateLinkIndicator();
                     UpdateStatusNotices();
                     break;
-                case nameof(MainViewModel.CanResetSound):
-                    // Wired-only over Wi-Fi: disabled up front.
-                    ResetSoundMenuItem.IsEnabled = ViewModel.CanResetSound;
-                    ToolTipService.SetToolTip(ResetSoundMenuItem,
-                        ViewModel.CanResetSound ? null : DSPiConsole.Core.Models.Wireless.WiredOnlyHelp);
+                case nameof(MainViewModel.CanErase):
+                    // Wired-only: disabled up front.
+                    EraseDeviceMenuItem.IsEnabled = ViewModel.CanErase;
+                    ToolTipService.SetToolTip(EraseDeviceMenuItem, ViewModel.CanErase ? null : Core.Models.Wireless.WiredOnlyHelp);
+                    break;
+                case nameof(MainViewModel.SaveState):
+                case nameof(MainViewModel.TemporarySettings):
+                    UpdateStatusNotices();
                     break;
                 case nameof(MainViewModel.MasterVolumeDb):
                 case nameof(MainViewModel.UserVolumeDb):
@@ -3514,34 +3517,9 @@ public sealed partial class MainWindow : Window
             if (current != null && device.Serial == current.Serial && device.Kind == current.Kind
                 && device.HubId == current.HubId && ViewModel.IsDeviceConnected) return;
 
-            if (!await ConfirmDiscardStagedSettingsAsync()) return;
             ViewModel.SwitchToDeviceCommand.Execute(device);
         }
     }
-
-    /// <summary>Staged Settings changes describe the current device; applying
-    /// them after a switch would write them to the wrong board. False when the
-    /// user keeps them (and the device).</summary>
-    private async Task<bool> ConfirmDiscardStagedSettingsAsync()
-    {
-        var tracker = _settingsWindow?.Tracker;
-        if (!ViewModel.IsDeviceConnected || tracker == null || tracker.Count == 0) return true;
-        var confirm = new ContentDialog
-        {
-            Title = "Unsaved Settings Changes",
-            Content = "Settings has pending changes for the current device that have not been saved. " +
-                      "Switching devices will discard them.",
-            PrimaryButtonText = "Discard and Switch",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Content.XamlRoot
-        };
-        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return false;
-        tracker.DiscardAll();
-        return true;
-    }
-
-
 
     /// <summary>
     /// Prompt the user to pick which input channel's filters should win when
@@ -4617,7 +4595,9 @@ public sealed partial class MainWindow : Window
             };
             measure.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
 
+            // A long name is cut off at the box's arrow.
             var leftOffset = PresetComboBox.Padding.Left + measure.DesiredSize.Width + 2;
+            if (PresetComboBox.ActualWidth > 40) leftOffset = Math.Min(leftOffset, PresetComboBox.ActualWidth - 38);
             PresetDirtyIndicator.Margin = new Thickness(leftOffset, 0, 0, 0);
             PresetDirtyIndicator.Visibility = Visibility.Visible;
         }
@@ -4836,13 +4816,6 @@ public sealed partial class MainWindow : Window
         // An update prompt or progress dialog gives way to the quit's own
         // prompts (a download in progress is cancelled).
         await DismissUpdateDialogAsync();
-
-        // Pending Settings changes go through Settings' own prompt (Save to
-        // flash / Discard / Cancel) first: quitting would otherwise drop them
-        // without a word. Quit goes on only if Settings closed.
-        if (ViewModel.IsDeviceConnected && _settingsWindow is { } settings && settings.Tracker.Count > 0
-            && !await settings.TryCloseAsync())
-            return false;
 
         await ViewModel.SettleUnsavedStateAsync();
         if (!ViewModel.IsDeviceConnected || !(ViewModel.PresetsDirty || ViewModel.DeviceWaitsForSilence)) return true;
@@ -5140,13 +5113,13 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>The sidebar gear toggles Settings, as on the macOS Console: a
-    /// second click closes it (through its own pending-changes prompt). The
+    /// second click closes it. The
     /// menu item and Ctrl+, only ever open or bring it forward.</summary>
     private void OnSidebarSettingsTapped(object sender, TappedRoutedEventArgs e)
     {
         if (_settingsWindow != null)
         {
-            _settingsWindow.RequestClose();
+            _settingsWindow.Close();
             return;
         }
         OnSettingsClick(sender, new RoutedEventArgs());

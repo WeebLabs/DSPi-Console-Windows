@@ -1,4 +1,5 @@
 using DSPiConsole.Core.Models;
+using DSPiConsole.Saving;
 using DSPiConsole.Usb;
 using DSPiConsole.Usb.Transport;
 using DSPiConsole.ViewModels;
@@ -71,7 +72,7 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             Title = "Unsaved Changes",
-            Content = PresetDialogText(text),
+            Content = PresetDialogs.Text(text),
             PrimaryButtonText = "Save",
             SecondaryButtonText = "Discard",
             CloseButtonText = "Cancel",
@@ -116,27 +117,9 @@ public sealed partial class MainWindow
         catch (Exception ex) { Settings.SettingsWindow.WriteCrashLog("MainWindow.PresetAction", ex); }
     }
 
-    /// <summary>Save Preset. Asks first when an automation changed the sound.</summary>
-    private async Task QuickSavePreset()
-    {
-        if (!ViewModel.IsDeviceConnected || ViewModel.ActivePreset < 0) return;
-        string title = ViewModel.GetPresetName(ViewModel.ActivePreset);
-        if (ViewModel.AutomaticChangesText() is { } automatic
-            && !await ConfirmPresetAsync($"Save \"{title}\"?", automatic, "Save", ContentDialogButton.Primary))
-            return;
-        if (await SaveActivePresetAsync(""))
-            DeviceRefusal.Show($"Saved \"{title}\"", null, TimeSpan.FromSeconds(3));
-    }
+    private Task QuickSavePreset() => PresetDialogs.QuickSaveAsync(ViewModel, Content.XamlRoot);
 
-    /// <summary>The save itself, with a dialog when it fails.</summary>
-    private async Task<bool> SaveActivePresetAsync(string aborted)
-    {
-        byte status = await ViewModel.SavePreset(ViewModel.ActivePreset);
-        if (status == PresetResult.Ok) return true;
-        await ShowPresetProblemAsync("Save Failed",
-            $"The preset could not be saved ({PresetResult.Describe(status)}). {aborted}".TrimEnd());
-        return false;
-    }
+    private Task<bool> SaveActivePresetAsync(string aborted) => PresetDialogs.SaveAsync(ViewModel, Content.XamlRoot, aborted);
 
     /// <summary>Save to another slot under a name of its own, and go on from
     /// there. The preset that was active stays as it was last saved.</summary>
@@ -147,7 +130,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 8, Children = { nameBox } };
         void Paragraph(string text)
         {
-            var block = PresetDialogText(text);
+            var block = PresetDialogs.Text(text);
             block.FontSize = 12;
             block.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
             panel.Children.Add(block);
@@ -265,8 +248,6 @@ public sealed partial class MainWindow
             return;
         if (!ViewModel.IsDeviceConnected)
             await ShowErrorDialog("Not connected to device");
-        else if (!ViewModel.CanResetSound)
-            await ShowErrorDialog(Core.Models.Wireless.WiredOnlyHelp);
         else if (await ViewModel.ResetSound() == FlashResult.Ok)
             DeviceRefusal.Show("The sound was reset", null, TimeSpan.FromSeconds(3));
         else
@@ -318,6 +299,8 @@ public sealed partial class MainWindow
         Add("Rename…", "\uE8AC", (_, _) => RunPresetAction(() => ShowRenamePresetDialog(active)));
         Add("Set as Default", "\uE735", (_, _) => RunPresetAction(() => ViewModel.SetPresetStartup(0, (byte)active)))
             .IsEnabled = ViewModel.PresetStartupMode != 0 || ViewModel.PresetDefaultSlot != active;
+
+        Add("Preset Options…", "\uE712", (_, _) => ShowPresetOptions());
 
         // With unsaved changes the live sound can go to another slot under its
         // own name, leaving this preset as it was saved; otherwise the preset
@@ -387,7 +370,7 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             Title = "Some settings are not saved yet",
-            Content = PresetDialogText("The device saves them by itself when the audio stops, as long as it stays switched on.\n\n"
+            Content = PresetDialogs.Text("The device saves them by itself when the audio stops, as long as it stays switched on.\n\n"
                                        + "Save Now mutes the audio for a moment."),
             PrimaryButtonText = "Quit",
             SecondaryButtonText = "Save Now and Quit",
@@ -415,8 +398,6 @@ public sealed partial class MainWindow
 
     // ── Dialogs ──
 
-    private static TextBlock PresetDialogText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
-
     private static TextBox NewPresetNameBox(string name)
     {
         var box = new TextBox { Text = name, MaxLength = 31 };
@@ -424,47 +405,22 @@ public sealed partial class MainWindow
         return box;
     }
 
-    /// <summary>Cancel is the default button unless <paramref name="defaultButton"/> says otherwise.</summary>
-    private async Task<bool> ConfirmPresetAsync(string title, string text, string action,
-        ContentDialogButton defaultButton = ContentDialogButton.Close)
-    {
-        var dialog = new ContentDialog
-        {
-            Title = title,
-            Content = PresetDialogText(text),
-            PrimaryButtonText = action,
-            CloseButtonText = "Cancel",
-            DefaultButton = defaultButton,
-            XamlRoot = Content.XamlRoot,
-        };
-        if (IsContentDialogOpen()) return false;
-        // The answer is about the board that was connected when it was asked.
-        ulong generation = ViewModel.Device.Generation;
-        return await dialog.ShowAsync() == ContentDialogResult.Primary && ViewModel.Device.Generation == generation;
-    }
+    private Task<bool> ConfirmPresetAsync(string title, string text, string action,
+        ContentDialogButton defaultButton = ContentDialogButton.Close) =>
+        PresetDialogs.ConfirmAsync(ViewModel, Content.XamlRoot, title, text, action, defaultButton);
 
-    /// <summary>An operation that did not work, or was turned away by another
-    /// console's device lock.</summary>
-    private async Task ShowPresetProblemAsync(string title, string text)
+    private Task ShowPresetProblemAsync(string title, string text) =>
+        PresetDialogs.ProblemAsync(ViewModel, Content.XamlRoot, title, text);
+
+    // ── Preset options ──
+
+    private void OnPresetOptionsClick(object sender, RoutedEventArgs e) => ShowPresetOptions();
+
+    private void ShowPresetOptions()
     {
-        if (ViewModel.Device.LockRefusedRecently)
-        {
-            await ShowErrorDialog(text);
-            return;
-        }
-        // Only one dialog can be open: the status row says it then.
-        if (IsContentDialogOpen())
-        {
-            DeviceRefusal.Show(text, null);
-            return;
-        }
-        var dialog = new ContentDialog
-        {
-            Title = title,
-            Content = PresetDialogText(text),
-            CloseButtonText = "OK",
-            XamlRoot = Content.XamlRoot,
-        };
-        await dialog.ShowAsync();
+        if (!ViewModel.IsDeviceConnected || ViewModel.ActivePreset < 0) return;
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        flyout.Content = new PresetOptionsPanel(ViewModel, flyout.Hide, QuickSavePreset);
+        flyout.ShowAt(PresetOptionsButton);
     }
 }

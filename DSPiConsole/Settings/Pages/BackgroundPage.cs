@@ -22,7 +22,7 @@ public sealed class BackgroundPage : ISettingsPage
     public string IconGlyph => ""; // Taskbar
     public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new BackgroundPanel();
+    public UIElement BuildContent(MainViewModel vm) => new BackgroundPanel();
 }
 
 /// <summary>Switches set in place from <see cref="AppSettings"/> and

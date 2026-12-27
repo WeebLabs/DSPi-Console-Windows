@@ -7,77 +7,72 @@
     xmlns:controls="using:CommunityToolkit.WinUI.Controls">
 
     <!--
-        General › Device (formerly Globals) — device-wide settings that are NOT part of an individual
-        preset's DSP state:
-          • Master volume persistence mode (always available).
-          • Power-on startup behaviour (requires preset support).
-          • Output-config (physical IO) persistence mode (requires preset support).
-        The startup + output-config cards are hidden behind a notice when the
-        firmware doesn't expose presets. (Consolidates the former Volume,
-        Presets › Startup, and Presets › Inclusion pages.)
+        General › Device: what belongs to the device as a whole rather than to a
+        preset. Every change goes to the device at once.
     -->
     <StackPanel Spacing="4">
 
-        <!-- Firmware 1.1.6: the board's own name, stored on the device. Hidden on
-             firmware without REQ_GET_DEVICE_NAME. -->
+        <!-- The board's own name. Its field is built in code. -->
         <controls:SettingsCard x:Name="DeviceNameCard"
                                 Header="Device name"
-                                Visibility="Collapsed">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Ellipse x:Name="DeviceNameDot" Width="7" Height="7"
-                         Fill="#FFFF9F0A" VerticalAlignment="Center"
-                         Visibility="Collapsed" ToolTipService.ToolTip="Not saved yet"/>
-                <TextBox x:Name="DeviceNameBox" Width="220"
-                         MaxLength="31"
-                         PlaceholderText="Add a name"
-                         TextChanging="OnNameTextChanging"
-                         TextChanged="OnDeviceNameTextChanged"/>
-            </StackPanel>
-        </controls:SettingsCard>
+                                Visibility="Collapsed"/>
 
-        <!-- Firmware 1.1.6: the output latency target, from the device's own
-             option table. Hidden when the firmware STALLs REQ_OUTPUT_LATENCY. -->
+        <!-- From the device's own option table. -->
         <controls:SettingsCard x:Name="LatencyCard"
                                 Header="Latency"
                                 Visibility="Collapsed">
             <ComboBox x:Name="LatencyCombo"
-                      MinWidth="160"
+                      MinWidth="180"
+                      AutomationProperties.Name="Latency"
                       SelectionChanged="OnLatencyChanged"/>
         </controls:SettingsCard>
 
-        <Border x:Name="UnsupportedNotice"
-                Padding="12,8"
-                Background="{ThemeResource SubtleFillColorTertiaryBrush}"
-                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="4"
-                Visibility="Collapsed">
-            <TextBlock Text="Startup options require preset support, which this firmware version doesn't provide."
-                       FontSize="12"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                       TextWrapping="Wrap"/>
-        </Border>
+        <StackPanel x:Name="PowerOnSection" Spacing="4" Visibility="Collapsed">
+            <TextBlock Text="Power on" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="1,24,0,4"/>
+            <controls:SettingsCard Header="Preset"
+                                    Description="The preset the device starts with.">
+                <ComboBox x:Name="StartupModeCombo" MinWidth="180"
+                          AutomationProperties.Name="Preset at power on"
+                          SelectionChanged="OnStartupChanged">
+                    <ComboBoxItem Content="Always the same"/>
+                    <ComboBoxItem Content="Last used"/>
+                </ComboBox>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="StartupPresetCard" Header="Startup preset">
+                <ComboBox x:Name="StartupPresetCombo" MinWidth="180" MaxWidth="260"
+                          AutomationProperties.Name="Startup preset"
+                          SelectionChanged="OnStartupChanged"/>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="StartupVolumeModeCard"
+                                    Header="Master volume"
+                                    Description="The master volume the device starts with.">
+                <ComboBox x:Name="StartupVolumeModeCombo" MinWidth="180"
+                          AutomationProperties.Name="Master volume at power on"
+                          SelectionChanged="OnStartupVolumeModeChanged">
+                    <ComboBoxItem Content="Always the same"/>
+                    <ComboBoxItem Content="Last used"/>
+                </ComboBox>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="StartupVolumeCard" Header="Startup volume"/>
+        </StackPanel>
 
-        <controls:SettingsCard x:Name="StartupModeCard"
-                                Header="Startup mode"
-                                Description="Which preset loads when the device powers on.">
-            <ComboBox x:Name="StartupModeCombo" MinWidth="160"
-                      SelectionChanged="OnStartupModeChanged">
-                <ComboBoxItem Content="Default preset" Tag="0"/>
-                <ComboBoxItem Content="Last used"      Tag="1"/>
-            </ComboBox>
-        </controls:SettingsCard>
+        <StackPanel x:Name="SavingSection" Spacing="4" Visibility="Collapsed">
+            <TextBlock Text="Saving" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="1,24,0,4"/>
+            <controls:SettingsCard Header="Save settings">
+                <ComboBox x:Name="SavePolicyCombo" MinWidth="180"
+                          AutomationProperties.Name="Save settings"
+                          SelectionChanged="OnSavePolicyChanged">
+                    <ComboBoxItem Content="After a delay"/>
+                    <ComboBoxItem Content="When the audio stops"/>
+                </ComboBox>
+            </controls:SettingsCard>
+            <controls:SettingsCard x:Name="SaveDelayCard" Header="Delay"/>
+            <TextBlock Text="Changes work at once, and the device then stores them by itself. Storing mutes the audio for a moment, so volume and limiter changes always wait until the audio stops. The sound itself is stored with Save Preset."
+                       FontSize="12" Margin="1,4,0,0" TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
 
-        <controls:SettingsCard x:Name="DefaultPresetCard"
-                                Header="Default startup preset"
-                                Description="Used when Startup mode is &quot;Default preset&quot;.">
-            <ComboBox x:Name="DefaultPresetCombo" MinWidth="200"
-                      IsEnabled="False"
-                      SelectionChanged="OnDefaultPresetChanged"/>
-        </controls:SettingsCard>
-
-        <!-- Firmware 1.1.6: a user name per input source, device-global. Rows
-             are built in code, one per selectable source. -->
+        <!-- A user name per input source. One row per source, built in code. -->
         <StackPanel x:Name="SourceNamesSection" Spacing="4" Visibility="Collapsed">
             <TextBlock Text="Source names" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="1,24,0,4"/>
             <StackPanel x:Name="SourceNameRows" Spacing="4"/>

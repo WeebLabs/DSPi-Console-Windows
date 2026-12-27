@@ -60,10 +60,10 @@ public sealed partial class AboutPage : SettingsModule, ISettingsPage
     public string IconGlyph => ""; // Info
     public int Order => 10;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new AboutPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

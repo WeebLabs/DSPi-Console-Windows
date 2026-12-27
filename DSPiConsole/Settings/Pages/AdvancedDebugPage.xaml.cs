@@ -137,10 +137,10 @@ public sealed partial class AdvancedDebugPage : SettingsModule, ISettingsPage
     public string IconGlyph => ""; // Bug
     public int Order => 10;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
     {
         var instance = new AdvancedDebugPage();
-        instance.Attach(vm, tracker);
+        instance.Attach(vm);
         return instance;
     }
 }

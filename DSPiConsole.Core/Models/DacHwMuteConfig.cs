@@ -96,6 +96,13 @@ public sealed class DacHwMuteConfig : IEquatable<DacHwMuteConfig>
         ReleaseMs = releaseMs ?? ReleaseMs,
     };
 
+    /// <summary>This config brought up to date with one the device reported. A
+    /// mute that is off reads back as all zeros, whatever pin and times the
+    /// device stores for it, so what is known of them stays: otherwise
+    /// switching it on again would claim GPIO 0.</summary>
+    public DacHwMuteConfig UpdatedFrom(DacHwMuteConfig reported) =>
+        reported is { Enabled: false, ActiveLow: false, Pin: 0, HoldMs: 0, ReleaseMs: 0 } ? With(enabled: false) : reported;
+
     /// <summary>Serialize to the firmware wire format. Always <see cref="WireSize"/>
     /// bytes; reserved bytes are zeroed (the firmware rejects non-zero reserved
     /// bytes on bulk-set in future versions, per the spec's forward-compat note).</summary>

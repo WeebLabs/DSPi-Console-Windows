@@ -6,44 +6,37 @@
     xmlns:settings="using:DSPiConsole.Settings"
     xmlns:controls="using:CommunityToolkit.WinUI.Controls">
 
-    <!--
-        External DAC Hardware Mute page. All controls render as plain
-        SettingsCards for consistency with the rest of the Hardware
-        category — no Expander, no nested visual structure. Six rows:
-          1. Enable toggle.
-          2. Polarity (Active Low / Active High).
-          3. GPIO pin selector.
-          4. Hold (ms) slider — debounced staging.
-          5. Release (ms) slider — debounced staging.
-          6. Test-pulse button (live action, not staged).
-
-        The first five fields all ride a single firmware command
-        (REQ_SET_DAC_HW_MUTE_CONFIG) so they're combined under one
-        tracker key ("hardware.dac-mute.config"). Each edit re-stages
-        with the latest UI snapshot, and the tracker de-dupes.
-    -->
     <StackPanel Spacing="4">
 
-        <controls:SettingsCard Header="Enable"
-                                Description="Drive a GPIO pin to mute external devices during system state changes.">
-            <ToggleSwitch x:Name="EnableToggle"
-                          OnContent="On" OffContent="Off"
-                          Toggled="OnConfigChanged"/>
+        <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Margin="0,0,0,8"
+                 Title="Adjust only with audio stopped"
+                 Message="Changing these settings while audio is playing can send a loud pop or full-level transient to your amplifier and speakers. Stop playback before making changes."/>
+
+        <!-- Pin and polarity come before the switch, so that the right pin is
+             chosen by the time the device starts to drive it. -->
+        <controls:SettingsCard x:Name="PinCard" Header="Mute pin"
+                                Description="Connected to the external device's mute input (XSMT on PCM5102A).">
+            <ComboBox x:Name="PinCombo" MinWidth="180"
+                      AutomationProperties.Name="Mute pin"
+                      SelectionChanged="OnConfigChanged"/>
         </controls:SettingsCard>
 
         <controls:SettingsCard Header="Polarity"
                                 Description="Active Low for PCM5102A / WM8741; Active High for AK4493 default.">
             <ComboBox x:Name="PolarityCombo" MinWidth="140"
+                      AutomationProperties.Name="Polarity"
                       SelectionChanged="OnConfigChanged">
                 <ComboBoxItem Content="Active Low"/>
                 <ComboBoxItem Content="Active High"/>
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard x:Name="PinCard" Header="GPIO Pin"
-                                Description="Connected to external device's mute input (XSMT on PCM5102A).">
-            <ComboBox x:Name="PinCombo" MinWidth="180"
-                      SelectionChanged="OnConfigChanged"/>
+        <controls:SettingsCard x:Name="EnableCard" Header="Enable automatic mute"
+                                Description="Briefly mute an external DAC or amplifier to suppress loud pops during system state changes.">
+            <ToggleSwitch x:Name="EnableToggle"
+                          OnContent="On" OffContent="Off"
+                          AutomationProperties.Name="Enable automatic mute"
+                          Toggled="OnEnableToggled"/>
         </controls:SettingsCard>
 
         <!-- Hold / Release are constrained to a small set of values that
@@ -53,7 +46,7 @@
              actual DAC needs; the dropdown enumerates the useful
              options explicitly. The XAML Tag is parsed as a string at
              the handler — same gotcha as the MCK multiplier combo. -->
-        <controls:SettingsCard Header="Hold (ms)"
+        <controls:SettingsCard x:Name="HoldCard" Header="Hold time"
                                 Description="How long the mute pin is held asserted before clocks stop.">
             <ComboBox x:Name="HoldCombo" MinWidth="100"
                       SelectionChanged="OnConfigChanged">
@@ -65,7 +58,7 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Release (ms)"
+        <controls:SettingsCard x:Name="ReleaseCard" Header="Release time"
                                 Description="How long to dwell after un-muting before resuming audio.">
             <ComboBox x:Name="ReleaseCombo" MinWidth="100"
                       SelectionChanged="OnConfigChanged">
@@ -78,7 +71,7 @@
             </ComboBox>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Test Pulse"
+        <controls:SettingsCard x:Name="TestCard" Header="Test"
                                 Description="Engages mute for one second to verify connections and settings.">
             <Button x:Name="TestButton"
                     Content="Begin Test"
@@ -86,7 +79,7 @@
         </controls:SettingsCard>
 
         <TextBlock x:Name="TestFeedback"
-                   FontSize="11"
+                   FontSize="12"
                    TextWrapping="Wrap"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                    Margin="0,4,0,0"

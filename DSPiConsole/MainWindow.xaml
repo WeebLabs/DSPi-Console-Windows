@@ -134,7 +134,8 @@
                         </MenuFlyoutItem>
                         <MenuFlyoutItem x:Name="UndoPresetMenuItem" Visibility="Collapsed" Click="OnUndoPresetClick"/>
                         <MenuFlyoutItem Text="Revert to Saved..." Click="OnRevertPresetClick"/>
-                        <MenuFlyoutItem x:Name="ResetSoundMenuItem" Text="Reset Sound..." Click="OnResetSoundClick"/>
+                        <MenuFlyoutItem Text="Reset Sound..." Click="OnResetSoundClick"/>
+                        <MenuFlyoutItem x:Name="EraseDeviceMenuItem" Text="Erase Device..." Click="OnEraseDeviceClick"/>
                         <MenuFlyoutSeparator/>
                         <MenuFlyoutItem Text="Update Firmware..." Click="OnUpdateFirmwareClick"/>
                         <MenuFlyoutSeparator/>
@@ -387,12 +388,13 @@
                                  different widths. 44px fits "Preset" at
                                  FontSize=12 with a little headroom. -->
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="Preset" FontSize="12" VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Grid Grid.Column="1" Margin="8,0,0,0">
+                        <Grid Grid.Column="1" Margin="8,0,0,0" HorizontalAlignment="Left">
                             <ComboBox x:Name="PresetComboBox"
                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                       SelectionChanged="OnPresetSelectionChanged"
@@ -410,6 +412,15 @@
                                 Visibility="Collapsed"
                                 Click="OnSavePresetClick"
                                 ToolTipService.ToolTip="Save preset" />
+                        <Button x:Name="PresetOptionsButton" Grid.Column="3" Margin="4,0,0,0"
+                                Style="{ThemeResource SubtleButtonStyle}"
+                                VerticalAlignment="Center" Padding="6,4" MinHeight="0" MinWidth="0"
+                                Click="OnPresetOptionsClick"
+                                AutomationProperties.Name="Preset options"
+                                ToolTipService.ToolTip="Choose what this preset brings back besides its sound">
+                            <FontIcon Glyph="&#xE712;" FontSize="12"
+                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Button>
                     </Grid>
 
                     <Grid x:Name="SourceSection" Visibility="Collapsed">
@@ -542,6 +553,8 @@
                                 <TextBlock x:Name="LinkChangeText" FontSize="11" VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
+                            <!-- What would be lost with the power off, or was not saved. -->
+                            <Border x:Name="SaveReminderHost" HorizontalAlignment="Right" Visibility="Collapsed" />
                         </Grid>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"

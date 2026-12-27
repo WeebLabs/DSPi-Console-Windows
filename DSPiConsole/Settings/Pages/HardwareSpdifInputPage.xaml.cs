@@ -44,9 +44,9 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
         Unloaded += OnPageUnloaded;
     }
 
-    public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
+    public override void Attach(MainViewModel vm)
     {
-        base.Attach(vm, tracker);
+        base.Attach(vm);
         var fetchVm = vm;
         _ = Task.Run(() =>
         {
@@ -376,10 +376,11 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     public string IconGlyph => "";
     public int Order => 40;
     public bool IsAvailable(MainViewModel vm) => vm.InputSourceSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public bool HoldsWiring => true;
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new HardwareSpdifInputPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

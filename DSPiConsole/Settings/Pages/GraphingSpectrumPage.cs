@@ -26,7 +26,7 @@ public sealed class GraphingSpectrumPage : ISettingsPage
     public string IconGlyph => ""; // Diagnostic
     public int Order => 40;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new SpectrumSettingsPanel(vm);
+    public UIElement BuildContent(MainViewModel vm) => new SpectrumSettingsPanel(vm);
 }
 
 internal sealed class SpectrumSettingsPanel : UserControl

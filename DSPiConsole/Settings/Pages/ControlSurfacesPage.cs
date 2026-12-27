@@ -25,6 +25,6 @@ public sealed class ControlSurfacesPage : ISettingsPage
     public string IconGlyph => ""; // Sliders
     public int Order => 30;
     public bool IsAvailable(MainViewModel vm) => vm.ControlSurfacesSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
         => new ControlSurfacesPanel(vm, CsSection.Bindings);
 }

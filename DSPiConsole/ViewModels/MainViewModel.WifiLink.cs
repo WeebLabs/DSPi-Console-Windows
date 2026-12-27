@@ -53,8 +53,8 @@ public partial class MainViewModel
     /// own link is USB (the hub check stays with the callers).</summary>
     public bool FirmwareInstallAvailable => !IsOverWifi;
 
-    /// <summary>Reset Sound can be sent on this link.</summary>
-    public bool CanResetSound => CanWrite(VC.STORE.RESET_SOUND);
+    /// <summary>Erase Device can be sent on this link.</summary>
+    public bool CanErase => CanWrite(VC.STORE.ERASE);
 
     /// <summary>Over this PC's Wi-Fi: online, degraded (4 s silent) or offline (10 s).</summary>
     public WifiLiveness WifiLinkLiveness { get; private set; }
@@ -118,7 +118,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(BluetoothWritable));
         OnPropertyChanged(nameof(CanEnterBootloader));
         OnPropertyChanged(nameof(FirmwareInstallAvailable));
-        OnPropertyChanged(nameof(CanResetSound));
+        OnPropertyChanged(nameof(CanErase));
         OnPropertyChanged(WirelessProperty);
         RefreshWifiLink();
     }

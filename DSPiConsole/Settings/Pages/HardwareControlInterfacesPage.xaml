@@ -10,7 +10,7 @@
         UART / I2C control interfaces. The device can speak the vendor command set
         over an external 3.3 V UART link (8N1) or as an I2C target, so a host MCU
         can drive the DSP without USB. Each section edits a whole config that is
-        applied + flash-persisted in one write (Apply). "Active/Inactive/Disabled"
+        applied in one write (Apply). "Active/Inactive/Disabled"
         reflects the live status: Inactive means the stored config is enabled but
         its pins collided at boot. Registered only when the firmware reports support.
     -->

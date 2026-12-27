@@ -23,7 +23,7 @@ public sealed class SoftwareUpdatePage : ISettingsPage
     public string IconGlyph => "\uE896"; // Download
     public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new SoftwareUpdatePanel();
+    public UIElement BuildContent(MainViewModel vm) => new SoftwareUpdatePanel();
 }
 
 internal sealed class SoftwareUpdatePanel : UserControl

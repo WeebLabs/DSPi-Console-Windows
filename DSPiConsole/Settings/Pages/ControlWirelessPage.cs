@@ -28,7 +28,7 @@ public sealed class ControlWirelessPage : ISettingsPage
     public string IconGlyph => ""; // Wifi
     public int Order => 10;
     public bool IsAvailable(MainViewModel vm) => vm.WirelessSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new WirelessPanel(vm);
+    public UIElement BuildContent(MainViewModel vm) => new WirelessPanel(vm);
 }
 
 internal sealed class WirelessPanel : UserControl

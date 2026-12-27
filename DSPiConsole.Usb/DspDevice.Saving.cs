@@ -22,11 +22,11 @@ public partial class DspDevice
         ControlTransferIn(VC.STORE.SAVE_STATE, 0, DeviceSaveState.WireSize) is { } r ? DeviceSaveState.FromReply(r) : null;
 
     public SavePolicy? GetSavePolicy() => ControlTransferIn(VC.STORE.SAVE_POLICY, 0, 2) is { } r ? SavePolicy.FromReply(r) : null;
-    public bool SetSavePolicy(SavePolicy policy) => ControlTransferOut(VC.STORE.SAVE_POLICY, 0, policy.ToBytes());
+    public bool SetSavePolicy(SavePolicy policy) => ControlTransferOut(VC.STORE.SAVE_POLICY, 0, policy.ToBytes(), wait: true);
 
     public StartupVolume? GetStartupVolume() =>
         ControlTransferIn(VC.ROUTE.STARTUP_VOLUME, 0, 5) is { } r ? StartupVolume.FromReply(r) : null;
-    public bool SetStartupVolume(StartupVolume volume) => ControlTransferOut(VC.ROUTE.STARTUP_VOLUME, 0, volume.ToBytes());
+    public bool SetStartupVolume(StartupVolume volume) => ControlTransferOut(VC.ROUTE.STARTUP_VOLUME, 0, volume.ToBytes(), wait: true);
 
     /// <summary>Store everything that waits. Mutes the audio for a moment.</summary>
     public LinkStatus SaveNow() => SetAndWait(VC.STORE.SAVE_NOW);
@@ -179,7 +179,7 @@ public partial class DspDevice
             ? new PresetDirectoryInfo(BitConverter.ToUInt16(r, 0), r[2], r[3], r[4]) : null;
 
     /// <summary>The preset at power on: mode 0 loads <paramref name="slot"/>, 1 the last used one.</summary>
-    public bool SetPresetStartup(byte mode, byte slot) => ControlTransferOut(VC.STORE.STARTUP, 0, new[] { mode, slot });
+    public bool SetPresetStartup(byte mode, byte slot) => ControlTransferOut(VC.STORE.STARTUP, 0, new[] { mode, slot }, wait: true);
 
     /// <summary>Store what waits and see it done. Blocks.</summary>
     public bool StorePending()

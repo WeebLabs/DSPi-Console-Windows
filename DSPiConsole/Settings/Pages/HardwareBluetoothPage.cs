@@ -26,7 +26,7 @@ public sealed class HardwareBluetoothPage : ISettingsPage
     public string IconGlyph => ""; // Bluetooth
     public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => vm.BluetoothInputSupported;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker) => new BluetoothPanel(vm);
+    public UIElement BuildContent(MainViewModel vm) => new BluetoothPanel(vm);
 }
 
 internal sealed class BluetoothPanel : UserControl

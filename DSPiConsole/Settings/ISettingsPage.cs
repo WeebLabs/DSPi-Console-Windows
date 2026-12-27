@@ -53,11 +53,15 @@ public interface ISettingsPage
     /// <summary>Build (or rebuild) the page's content tree. Called once
     /// per page selection — the shell caches the result so repeated
     /// navigation back to the same page reuses the same instance and
-    /// preserves scroll position / focus. <paramref name="tracker"/>
-    /// is the Settings window's pending-change tracker; device-flash
-    /// pages stage their edits there. Live AppSettings pages can
-    /// ignore it (they continue to write through immediately).</summary>
-    UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker);
+    /// preserves scroll position / focus.</summary>
+    UIElement BuildContent(MainViewModel vm);
+
+    /// <summary>It shows or edits what the device stores, so it carries the
+    /// save bar.</summary>
+    bool IsDevicePage => Category is SettingsCategory.System or SettingsCategory.Connectivity or SettingsCategory.Control;
+
+    /// <summary>It is about the wiring, which a preset can have of its own.</summary>
+    bool HoldsWiring => false;
 }
 
 /// <summary>

@@ -39,9 +39,9 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
         Unloaded += OnPageUnloaded;
     }
 
-    public override void Attach(MainViewModel vm, IPendingChangeTracker tracker)
+    public override void Attach(MainViewModel vm)
     {
-        base.Attach(vm, tracker);
+        base.Attach(vm);
         var fetchVm = vm;
         _ = Task.Run(() =>
             {
@@ -340,10 +340,11 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
     // MCK is unconditional, so there is always something to show even when the
     // firmware can't report the sample rate.
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public bool HoldsWiring => true;
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new HardwareMasterClockPage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }

@@ -125,10 +125,10 @@ public sealed partial class GraphingScalePage : SettingsModule, ISettingsPage
     public string IconGlyph => ""; // Ruler
     public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => true;
-    public UIElement BuildContent(MainViewModel vm, IPendingChangeTracker tracker)
+    public UIElement BuildContent(MainViewModel vm)
     {
         var p = new GraphingScalePage();
-        p.Attach(vm, tracker);
+        p.Attach(vm);
         return p;
     }
 }
