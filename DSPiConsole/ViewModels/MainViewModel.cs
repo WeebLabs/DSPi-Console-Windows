@@ -101,45 +101,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private DateTime? _clipTimestamp;
 
     // Preset system state
-    private int _activePresetSlot = -1;
     private ushort _presetOccupiedMask;
     private readonly string[] _presetNames = new string[10];
     private byte _presetStartupMode;
     private byte _presetDefaultSlot;
-    // Output-config persistence mode (output_config_independent_load_spec.md).
-    //   0 = OUTPUT_CONFIG_MODE_INDEPENDENT — IO (output pins/types, I2S
-    //       MCK/BCK, SPDIF RX pin) is device-global, applied at boot only,
-    //       persisted via SaveOutputConfig (0x52).
-    //   1 = OUTPUT_CONFIG_MODE_WITH_PRESET — IO travels with each preset.
-    // Repurposed from the former `include_pins` flag (same opcode, same
-    // 1:1 mapping; default stays with-preset so existing devices are unaffected).
-    private byte _outputConfigMode = 1;
-    // Master volume persistence mode:
-    //   0 = MASTER_VOLUME_MODE_INDEPENDENT — volume is independent of presets
-    //       and is explicitly persisted via SaveMasterVolume (0xD6).
-    //   1 = MASTER_VOLUME_MODE_WITH_PRESET — volume travels with each preset.
-    private byte _masterVolumeMode;
-    private PresetSnapshot? _savedSnapshot;
-
-    // Suppress dirty detection while bulk-fetching state from the device.
-    // Setters fired during FetchAll would otherwise each capture a snapshot
-    // and diff it against the previous (stale) snapshot, flipping PresetsDirty
-    // true. FetchAll callers set this, then clear it after UpdateSavedSnapshot.
-    private volatile bool _suppressDirtyCheck;
-
-    // Set while applying a user-volume change pushed FROM the firmware (UAC1
-    // host echo, GPIO knob, etc.) so OnUserVolumeDbChanged skips the
-    // REQ_SET_USER_VOLUME round-trip. Both written and read on the UI
-    // dispatcher inside the same synchronous setter→partial-method chain,
-    // so no volatility is needed.
-    private bool _suppressUserVolumeSend;
-
     // Non-zero while values read from the device (or reset locally on
-    // disconnect) are being applied, so the preamp, master volume and bypass
-    // setters neither write them back nor mirror across a linked pair. A
-    // write from a reset can otherwise land on the next device opened, and a
-    // linked-pair mirror would copy one side over the other on the device.
-    // UI-thread only.
+    // disconnect) are being applied, so the setters neither write them back
+    // nor mirror across a linked pair. A write from a reset can otherwise land
+    // on the next device opened, and a linked-pair mirror would copy one side
+    // over the other. The device counts any write as this app's own change: it
+    // marks the preset unsaved, and stores what a control changed only for
+    // now. UI-thread only.
     private int _applyingDeviceState;
 
     private void ApplyFromDevice(Action apply)
@@ -147,6 +119,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _applyingDeviceState++;
         try { apply(); }
         finally { _applyingDeviceState--; }
+    }
+
+    /// <summary>A setter's write: nothing while the value came from the device.</summary>
+    private void UserWrite(Action write)
+    {
+        if (_applyingDeviceState == 0) DeviceWrite(write);
     }
 
     // Channel copy/paste clipboard
@@ -261,13 +239,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private bool _presetsDirty;
-
-    // True when the physical IO block has unsaved changes in INDEPENDENT output-
-    // config mode — i.e. edits that won't ride with a preset and need an explicit
-    // "Save Output Config" (0x52) to persist. Drives the in-window save prompt.
-    // Always false in with-preset mode (those edits mark PresetsDirty instead).
-    [ObservableProperty]
-    private bool _outputConfigDirty;
 
     [ObservableProperty]
     private bool _masterPeqLinked;
@@ -434,16 +405,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public bool IsPresetOccupied(int slot) => (_presetOccupiedMask & (1 << slot)) != 0;
     public ushort PresetOccupiedMask => _presetOccupiedMask;
-    public string GetPresetName(int slot) => !string.IsNullOrEmpty(_presetNames[slot]) ? _presetNames[slot] : $"Preset {slot + 1}";
-    public string GetPresetDisplayName(int slot)
-    {
-        if (!IsPresetOccupied(slot)) return "Empty";
-        return !string.IsNullOrEmpty(_presetNames[slot]) ? _presetNames[slot] : $"Preset {slot + 1}";
-    }
+    /// <summary>The slot's name as stored, "" while it has none.</summary>
+    public string StoredPresetName(int slot) => _presetNames[slot] ?? "";
+    /// <summary>The slot's name, or "Preset 3" while it has none.</summary>
+    public string GetPresetName(int slot) => StoredPresetName(slot).Trim() is { Length: > 0 } name ? name : $"Preset {slot + 1}";
+    public string GetPresetDisplayName(int slot) => IsPresetOccupied(slot) ? GetPresetName(slot) : "Empty";
     public byte PresetStartupMode => _presetStartupMode;
     public byte PresetDefaultSlot => _presetDefaultSlot;
-    public byte OutputConfigMode => _outputConfigMode;
-    public byte MasterVolumeMode => _masterVolumeMode;
 
     // Multi-device support
     [ObservableProperty]
@@ -455,11 +423,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool _isSwitchingDevice;
 
     /// <summary>Callback for showing unsaved changes dialog. Registered by MainWindow.</summary>
-    public Func<string?, Task<UnsavedAction>>? ShowUnsavedChangesDialog { get; set; }
-
-    /// <summary>Callback to prompt the user for a name when saving to an empty slot.
-    /// Returns the chosen name, or null if the user cancelled.</summary>
-    public Func<int, Task<string?>>? PromptForPresetName { get; set; }
+    public Func<string, Task<UnsavedAction>>? ShowUnsavedChangesDialog { get; set; }
 
     partial void OnPlatformChanged(string value)
     {
@@ -489,7 +453,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _channelNames[(int)channel.Id] = name;
         Task.Run(() => _device.SetChannelNameOnDevice((int)channel.Id, name));
         ChannelNameChanged?.Invoke((int)channel.Id);
-        CheckDirty();
     }
 
     /// <summary>Puts every channel of this platform back to its factory name
@@ -627,7 +590,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     IsDeviceConnected = connected;
                     if (connected)
                     {
-                        _suppressDirtyCheck = true;
                         Task.Run(() =>
                         {
                             var info = _device.GetPlatformInfo();
@@ -647,6 +609,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             // Use the same platform value for the first full
                             // sync. That keeps output-index mapping stable even
                             // while the rest of the window is still catching up.
+                            DeviceQuiet.FinishLeftOver(_device);
                             FetchAll(newPlatform);
                             // Boot validates the stored pins and may have replaced some.
                             ReportPinSubstitutions();
@@ -670,14 +633,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                                 // the host endpoint to firmware user_volume.
                                 lock (_lastNotifiedSourceLock)
                                     _lastNotifiedSource = ActiveInputSource;
-                                UpdateSavedSnapshot();
-                                PresetsDirty = false;
-                                _suppressDirtyCheck = false;
-                                // Recompute once now that the baseline is set and
-                                // suppression is lifted: refreshes OutputConfigDirty
-                                // and re-syncs the settings pending entries (clears
-                                // anything stale carried across a reconnect).
-                                CheckDirty();
+                                AnnounceLastStart();
                             });
                         });
                     }
@@ -688,17 +644,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         ResetChannelData();
                         _presetsChecked = false;
                         ActivePreset = -1;
-                        PresetsDirty = false;
-                        OutputConfigDirty = false;
-                        _savedSnapshot = null;
+                        ResetSaving();
                         ClearIoUndoLog();
-                        // Drop any staged output-config changes — fire the event so
-                        // the settings window discards its pending entries (they'd
-                        // otherwise linger past a reconnect where CheckDirty is
-                        // suppressed during the initial sync).
-                        _outputConfigChanges = Array.Empty<PresetDiff.IoChange>();
-                        _ioSignature = "";
-                        OutputConfigStateChanged?.Invoke(this, EventArgs.Empty);
                     }
                 });
             }
@@ -766,7 +713,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 {
                     filters[n.Band] = n.Params;
                     FiltersChanged?.Invoke(this, EventArgs.Empty);
-                    CheckDirty();
                 }
             });
         };
@@ -783,7 +729,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 {
                     bands[n.Band] = n.Params;
                     FiltersChanged?.Invoke(this, EventArgs.Empty);
-                    CheckDirty();
                 }
             });
         };
@@ -796,80 +741,36 @@ public partial class MainViewModel : ObservableObject, IDisposable
         //               slider, keyboard volume keys); update UserVolumeDb so
         //               the sidebar slider tracks the OS volume live.
         //   • Other   — Preset / BulkSet / Gpio / Internal; apply as well.
-        // For non-HostSet sources we set _suppressUserVolumeSend before writing
-        // UserVolumeDb so OnUserVolumeDbChanged doesn't round-trip the value
-        // back to firmware.
         _device.UserVolumeNotified += (_, n) =>
         {
             if (_device.IsOwnWrite(n.Origin)) return;
             _dispatcher.TryEnqueue(() =>
             {
                 if (Math.Abs(UserVolumeDb - n.Db) <= 0.05f) return;
-                _suppressUserVolumeSend = true;
-                try { UserVolumeDb = n.Db; }
-                finally { _suppressUserVolumeSend = false; }
+                ApplyFromDevice(() => UserVolumeDb = n.Db);
             });
         };
 
         // BULK_INVALIDATED is the firmware's "I changed many things at once,
-        // re-read the full state" signal. It comes from several origins:
-        //   • Preset / Factory  → a NEW baseline was loaded; reset the saved
-        //                          snapshot and clear dirty.
-        //   • HostSet / BulkSet → WE just wrote a parameter; the firmware
-        //                          may have side-effected related fields, but
-        //                          the saved-snapshot baseline must NOT be
-        //                          touched — doing so would erase the dirty
-        //                          state we just established for the user's
-        //                          change. Re-CheckDirty after the refetch
-        //                          so any side effects propagate.
-        //   • Gpio / Internal   → hardware knob or firmware clamp; treat
-        //                          like a host edit (legitimate divergence
-        //                          from the saved preset, baseline stays).
-        //   • Unknown           → conservative default: keep baseline,
-        //                          re-check dirty.
+        // re-read the full state" signal: a preset load or undo, a sound reset,
+        // a bulk write, discarded temporary changes.
         _device.SpdifFormatNotified += (_, n) => OnSpdifFormatNotified(n);
         _device.BulkInvalidated += (_, src) =>
         {
             if (!IsDeviceConnected) return;
-            // Noted here, on the notify thread, so it is ordered against the
-            // PRESET_LOADED that came before it (see MainViewModel.Backup.cs).
-            var arrival = NoteBulkInvalidated(src);
+            // This app's own load reads everything back itself.
+            if (src == ParamSource.Preset && Interlocked.Exchange(ref _ownLoadPending, 0) == 1) return;
             Task.Run(() =>
             {
-                // Mirror LoadPreset's pattern: every property setter fired by
-                // FetchAll calls CheckDirty in its partial method, and without
-                // this gate each one would diff the in-flight new state against
-                // the still-old _savedSnapshot and flip PresetsDirty true for
-                // the dispatcher tick or two before the cleanup block below
-                // resets it — visible as a ~300ms dirty flash whenever the
-                // firmware emits BULK_INVALIDATED(Preset) for a preset switch.
-                _suppressDirtyCheck = true;
+                if (src is ParamSource.Preset or ParamSource.Factory) NoteSoundReplaced();
                 bool fetched = FetchAll();
                 // A preset load or bulk apply validates its pins as a unit and
                 // may have replaced some.
                 if (src != ParamSource.Unknown) ReportPinSubstitutions();
-                _dispatcher.TryEnqueue(() =>
-                {
-                    if (src == ParamSource.Preset || src == ParamSource.Factory)
-                    {
-                        UpdateSavedSnapshotAfterLoad();
-                        PresetsDirty = false;
-                        _suppressDirtyCheck = false;
-                    }
-                    else
-                    {
-                        // Field values may have changed during FetchAll; re-
-                        // compute dirty against the existing baseline. Must
-                        // clear the suppression BEFORE the CheckDirty call,
-                        // otherwise CheckDirty short-circuits and the host-
-                        // initiated edit's dirty bit never lights up.
-                        _suppressDirtyCheck = false;
-                        CheckDirty();
-                    }
-                    // Last, so a backup waiting on this re-read sees the
-                    // view model with all of it applied.
-                    CompleteBulkRefetch(arrival, fetched);
-                });
+                if (src == ParamSource.Preset) FetchPresetInfo();
+                // Last, so a wait for this re-read sees the view model with
+                // all of it applied.
+                if (src == ParamSource.Factory) _dispatcher.TryEnqueue(() => CompleteReset(fetched));
             });
         };
 
@@ -882,7 +783,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // sent before the deferred apply lands, leaving the bulk fetch with
         // stale active_input_source.
         SubscribeDeviceGlobals();
-        SubscribeBackup();
+        _device.SaveStateNotified += (_, s) =>
+        {
+            Interlocked.Increment(ref _saveStateSeq);
+            ulong generation = _device.Generation;
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (_device.Generation == generation && _device.IsConnected) ApplySaveState(s);
+            });
+        };
 
         _device.InputSourceNotified += (_, newSource) =>
         {
@@ -912,31 +821,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             _dispatcher.TryEnqueue(() =>
             {
-                if (uv.HasValue && Math.Abs(UserVolumeDb - uv.Value) > 0.1f)
-                    UserVolumeDb = uv.Value;
+                if (uv.HasValue && Math.Abs(UserVolumeDb - uv.Value) > 0.05f)
+                    ApplyFromDevice(() => UserVolumeDb = uv.Value);
 
                 if (ActiveInputSource != newSource)
                     ActiveInputSource = newSource;
                 InputSourceSupported = true;
                 InputSourceChanged?.Invoke(this, EventArgs.Empty);
-                // The source is part of the preset, and a switch the user asked
-                // for only lands here (the firmware applies it later and
-                // notifies), so the dirty check in SetInputSourceAsync runs too
-                // early to see it. Only for the user's own switch: a preset
-                // load also switches the source this way, after its bulk
-                // refetch, and must not read as an edit.
+                // A load's own source switch can land after its baseline.
                 bool requested = _requestedInputSource == newSource;
                 _requestedInputSource = null;
-                if (requested)
+                if (!requested && DateTime.UtcNow < _presetSourceSettleUntil && _savedSnapshot != null)
                 {
-                    CheckDirty();
-                }
-                else if (DateTime.UtcNow < _presetSourceSettleUntil && _savedSnapshot != null)
-                {
-                    // The load's own source switch, landing after its baseline.
                     _presetSourceSettleUntil = default;
                     _savedSnapshot.InputSource = newSource;
-                    CheckDirty();
                 }
             });
         };
@@ -1016,45 +914,45 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// picker's selection is put back).</summary>
     internal async Task<bool> ConfirmLeavingDeviceAsync()
     {
+        await SettleUnsavedStateAsync();
         if (IsDeviceConnected && PresetsDirty && ShowUnsavedChangesDialog != null)
         {
-            var summary = GetChangeSummary();
-            var result = await ShowUnsavedChangesDialog(summary);
+            var result = await ShowUnsavedChangesDialog(UnsavedChangesText());
 
             switch (result)
             {
                 case UnsavedAction.Save:
                     if (ActivePreset >= 0)
                     {
-                        string? name = null;
-                        if (!IsPresetOccupied(ActivePreset))
+                        if (await SavePreset(ActivePreset) != Usb.PresetResult.Ok)
                         {
-                            if (PromptForPresetName == null) return false;
-                            name = await PromptForPresetName(ActivePreset);
-                            if (name == null) return false; // user cancelled
+                            Usb.Transport.DeviceRefusal.Show("The preset could not be saved, so the device was not changed", null);
+                            PutSelectionBack();
+                            return false;
                         }
-                        var saveResult = await SavePreset(ActivePreset, name);
-                        if (saveResult != Usb.PresetResult.Ok)
-                            return false; // save failed, abort switch
                     }
                     break;
                 case UnsavedAction.Discard:
                     break;
                 case UnsavedAction.Cancel:
-                    // Revert selection in UI
-                    _isSwitchingDevice = true;
-                    SelectedDeviceItem = _device.SelectedDeviceInfo;
-                    _isSwitchingDevice = false;
+                    PutSelectionBack();
                     return false;
             }
         }
         return true;
     }
 
+    private void PutSelectionBack()
+    {
+        _isSwitchingDevice = true;
+        SelectedDeviceItem = _device.SelectedDeviceInfo;
+        _isSwitchingDevice = false;
+    }
+
     /// <summary>What a switch of device forgets about the one being left.</summary>
     private void PrepareForDeviceSwitch()
     {
-        _savedSnapshot = null;
+        ResetSaving();
         ClearIoUndoLog();
         ResetDeviceGlobals();
     }
@@ -1214,7 +1112,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // after a PDM disable must land in that order.
         DeviceWrite(() => _device.SetMatrixRoute(input, output, enabled, invert, gain));
         MatrixRouteChanged?.Invoke(input, output);
-        CheckDirty();
     }
 
     public void SetOutputGainDb(int output, float db)
@@ -1237,7 +1134,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Task.Run(() => _device.SetOutputMute(output, muted));
         OnPropertyChanged(nameof(ChannelMutes));
         MatrixOutputMuteChanged?.Invoke(output);
-        CheckDirty();
     }
 
     public void SetOutputDelayMs(int output, float ms)
@@ -1251,7 +1147,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void SetOutputEnableUsb(int output, bool enabled)
     {
         DeviceWrite(() => _device.SetOutputEnable(output, enabled));
-        CheckDirty();
     }
 
     // ── Pin assignment accessors ──
@@ -1291,7 +1186,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     if (c.OutputPins is { } a && pinOutputId < a.Length) a[pinOutputId] = before;
                     if (rightMoved && c.OutputPinsR is { } r && pinOutputId < r.Length) r[pinOutputId] = beforeR;
                 });
-            CheckDirty();
         }
         return status;
     }
@@ -1406,7 +1300,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             else if (index - 1 < _spdifRxPinsExt.Length) _spdifRxPinsExt[index - 1] = pin;
             if (before != pin) RecordIoUndo(() => SetSpdifRxPin(before, index), c => { if (c.SpdifPins is { } a && index >= 0 && index < a.Length) a[index] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(SpdifRxPin)));
-            CheckDirty();
         }
         return status;
     }
@@ -1426,7 +1319,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(SpdifRxPin));
                 RaiseActiveInputsChanged();
             });
-            CheckDirty();
         }
         return status;
     }
@@ -1448,7 +1340,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(SpdifRxPin));
                 RaiseActiveInputsChanged();
             });
-            CheckDirty();
         }
         return status;
     }
@@ -1467,15 +1358,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(I2sInputEnabled));
                 RaiseActiveInputsChanged();
             });
-            CheckDirty();
         }
         return status;
     }
 
     // ── ADAT bulk output (V17+, RP2350 only) ──
     // AdatSupported is baselined from the bulk blob (platform + HasAdat). Enable
-    // and pin are IO-block state: setters apply live, record an undo, and mark the
-    // output config dirty just like the SPDIF/I2S input pins.
+    // and pin are IO-block state: setters apply live and
+    // record an undo, as for the S/PDIF and I2S input pins; the device stores them.
     public const byte AdatDefaultPin = 12;
 
     private bool _adatEnabled;
@@ -1515,7 +1405,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _adatEnabled = enable;
             if (before != enable) RecordIoUndo(() => SetAdatEnable(before), c => c.AdatEnabled = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatEnabled)));
-            CheckDirty();
         }
         return status;
     }
@@ -1532,7 +1421,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _adatPin = pin == 0xFF ? AdatDefaultPin : pin;
             if (before != _adatPin) RecordIoUndo(() => SetAdatPin(before), c => c.AdatPin = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatPin)));
-            CheckDirty();
         }
         return status;
     }
@@ -1586,7 +1474,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             else if (pair - 1 < _i2sRxPinsExt.Length) _i2sRxPinsExt[pair - 1] = pin;
             if (before != pin) RecordIoUndo(() => SetI2sRxPin(before, pair), c => { if (c.I2sRxPins is { } a && pair >= 0 && pair < a.Length) a[pair] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2sRxPin)));
-            CheckDirty();
         }
         return status;
     }
@@ -1607,7 +1494,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 RaiseActiveInputsChanged();
                 OnPropertyChanged(nameof(I2sActivePairs));
                 OnPropertyChanged(nameof(I2sRxPin));
-                CheckDirty();
             });
         }
         return status;
@@ -1635,7 +1521,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _dispatcher.TryEnqueue(() =>
             {
                 OnPropertyChanged(nameof(I2sInputRateHz));
-                CheckDirty();
             });
         }
         return ok;
@@ -1658,7 +1543,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(AnySlotIsI2S));
                 OnPropertyChanged(nameof(AnySlotIsPwm));
             });
-            CheckDirty();
         }
         return status;
     }
@@ -1672,7 +1556,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _i2sBckPin = pin;
             if (before != pin) RecordIoUndo(() => SetI2SBckPin(before), c => { if (c.BckPins is { } a) a[0] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2SBckPin)));
-            CheckDirty();
         }
         return status;
     }
@@ -1686,7 +1569,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _mckEnabled = enabled;
             if (before != enabled) RecordIoUndo(() => SetMckEnable(before), c => c.MckEnabled = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckEnabled)));
-            CheckDirty();
         }
         return status;
     }
@@ -1700,7 +1582,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _mckPin = pin;
             if (before != pin) RecordIoUndo(() => SetMckPin(before), c => c.MckPin = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckPin)));
-            CheckDirty();
         }
         return status;
     }
@@ -1714,7 +1595,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _mckMultiplier = multiplier;
             if (before != multiplier) RecordIoUndo(() => SetMckMultiplier(before), c => c.MckMultiplier = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(MckMultiplier)));
-            CheckDirty();
         }
         return status;
     }
@@ -1778,7 +1658,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var outputs = OutputsForPlatform(syncPlatform);
 
             // STORE.ALL_PARAMS is the whole state, and every 1.1.7 board sends
-            // a V38 image, so a failure here is a transient fault: try once
+            // a V42 image, so a failure here is a transient fault: try once
             // more, then keep what is shown. (The per-command fallback for old
             // firmware is gone with the legacy protocol.)
             for (int attempt = 0; attempt < 2; attempt++)
@@ -1789,6 +1669,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 ApplyBulkParams(parsed, outputs, sourceNotifySeq);
                 RefreshUsbInputChannelCount();
                 FetchDeviceGlobals();
+                FetchSaving();
                 // Probe siggen support so features gated on it (sidebar
                 // Identify) work without opening the Test Signals window.
                 _ = FetchSiggenAsync();
@@ -1960,34 +1841,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         // Dispatch all UI updates
-        _dispatcher.TryEnqueue(() =>
+        _dispatcher.TryEnqueue(() => ApplyFromDevice(() =>
         {
-            if (bp.HasPerChannelPreamp)
+            InputPreampLDb = bp.PreampLDb;
+            InputPreampRDb = bp.PreampRDb;
+            for (int i = 2; i < Math.Min(8, bp.Preamp.Length); i++)
             {
-                ApplyFromDevice(() =>
-                {
-                    InputPreampLDb = bp.PreampLDb;
-                    InputPreampRDb = bp.PreampRDb;
-                });
-                for (int i = 2; i < Math.Min(8, bp.Preamp.Length); i++)
-                {
-                    // Raised per input, as a notification is, so open trims follow a re-seed.
-                    if (_inputPreampExtDb[i - 2] == bp.Preamp[i]) continue;
-                    _inputPreampExtDb[i - 2] = bp.Preamp[i];
-                    InputPreampExtChanged?.Invoke(i);
-                }
+                // Raised per input, as a notification is, so open trims follow a re-seed.
+                if (_inputPreampExtDb[i - 2] == bp.Preamp[i]) continue;
+                _inputPreampExtDb[i - 2] = bp.Preamp[i];
+                InputPreampExtChanged?.Invoke(i);
             }
-            else
-            {
-                // Pre-V6 firmware: legacy uniform preamp in PreampGainDb
-                ApplyFromDevice(() =>
-                {
-                    InputPreampLDb = bp.PreampGainDb;
-                    InputPreampRDb = bp.PreampGainDb;
-                });
-            }
-            if (bp.HasMasterVolume)
-                ApplyFromDevice(() => MasterVolumeDb = bp.MasterVolumeDb);
+            MasterVolumeDb = bp.MasterVolumeDb;
             // Features are gated on what the board implements (SYS.PAGE_COMMANDS,
             // read at connect), never on the wire version. The platform checks
             // stay for a DSPi Link board, whose command list is not read yet.
@@ -2032,13 +1897,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // The pin map: claims now, availability while a pin view watches.
             // Every bulk re-read lands here, so the shape follows the board.
             RefreshPinMap();
+            ActivePresetRecall = (PresetRecall)(bp.PresetRecall & (byte)PresetRecall.All);
             LevellerMasksSupported = Has(VC.DYN.LEVELLER_MASKS) && bp.NumInputChannels > 2;
             if (LevellerMasksSupported)
             {
                 LevellerDetectorMask = bp.LevellerDetectorMask;
                 LevellerApplyMask = bp.LevellerApplyMask;
             }
-            ApplyFromDevice(() => Bypass = bp.Bypass);
+            Bypass = bp.Bypass;
             LoudnessEnabled = bp.LoudnessEnabled;
             LoudnessRefSPL = bp.LoudnessRefSpl;
             LoudnessIntensity = bp.LoudnessIntensityPct;
@@ -2098,20 +1964,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             NotifyHardwareConfigPropertiesChanged();
             BulkRefreshed?.Invoke(this, EventArgs.Empty);
 
-            // When there are no unsaved user IO edits, the freshly-synced device
-            // state IS the output-config baseline (RAM == flash). Advance it so a
-            // follow-up/settling bulk read on reconnect (or a device/other-host
-            // notification) doesn't register as a spurious "unsaved output config"
-            // change. A pending user edit (non-empty undo log) preserves the dirty
-            // state — we don't re-baseline over it.
-            bool noUserIoEdits;
-            lock (_ioUndoLock) noUserIoEdits = _ioUndoLog.Count == 0;
-            if (_savedSnapshot != null && noUserIoEdits)
-            {
-                _savedSnapshot.CopyIoBlockFrom(PresetSnapshot.Capture(this));
-                CheckDirty();
-            }
-
             if (bp.HasLevellerConfig)
             {
                 LevellerEnabled = bp.LevellerEnabled;
@@ -2122,12 +1974,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 LevellerGateDb = bp.LevellerGateDb;
             }
 
-            // V8+ LG Sound Sync. HasLgSoundSync mirrors what the dedicated
-            // 0xE7 fetch would tell us — when the bulk packet carries the
-            // section, the firmware supports the feature, and vice versa.
-            // The [ObservableProperty] equality check on the LgSoundSyncEnabled
-            // setter means an unchanged value won't re-trigger the partial
-            // OnLgSoundSyncEnabledChanged (which would write back via 0xE6).
             if (bp.HasLgSoundSync)
             {
                 LgSoundSyncSupported = true;
@@ -2138,17 +1984,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 LgSoundSyncSupported = false;
             }
 
-            // V9+ user volume. UserVolumeDb's partial setter normally writes
-            // back via REQ_SET_USER_VOLUME (0xDA), which would round-trip the
-            // value we just read. Suppress the write-back for the duration of
-            // the assignment — the same flag the host-volume / GPIO-knob
-            // notify paths use (see OnUserVolumeDbChanged at line 1825).
-            if (bp.HasUserVolume && Math.Abs(UserVolumeDb - bp.UserVolumeDb) > 0.05f)
-            {
-                _suppressUserVolumeSend = true;
-                try { UserVolumeDb = bp.UserVolumeDb; }
-                finally { _suppressUserVolumeSend = false; }
-            }
+            if (Math.Abs(UserVolumeDb - bp.UserVolumeDb) > 0.05f) UserVolumeDb = bp.UserVolumeDb;
 
             // V10+ external DAC hardware mute. The DacHwMute property has no
             // partial setter so there's no write-back to suppress — assigning
@@ -2164,7 +2000,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 DacHwMuteSupported = false;
             }
-        });
+        }));
     }
 
     private void FetchStatus()
@@ -2220,11 +2056,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
         return success;
     }
 
-    private readonly Dictionary<(int Channel, int WireBand), CancellationTokenSource> _filterDebounceCts = new();
+    private readonly Dictionary<(int Channel, int WireBand), (CancellationTokenSource Cts, Action Send)> _filterDebounceCts = new();
 
     /// <summary>
     /// Update filter locally and fire events immediately, deferring the USB send.
@@ -2244,43 +2079,84 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
 
-        var token = RestartDeferredFilterSend(channel, band);
-        Task.Run(async () =>
+        int partner = IsInputPairLinked(channel) ? GetLinkedInputChannel(channel) : -1;
+        DeferFilterSend(channel, band, () =>
         {
-            try
-            {
-                await Task.Delay(500, token);
-                lock (_filterWriteGate)
-                {
-                    // Re-checked under the gate: an authoritative write to this
-                    // band may have cancelled us after the delay elapsed.
-                    if (token.IsCancellationRequested) return;
-                    _device.SetFilter(channel, band, p);
-                    if (IsInputPairLinked(channel))
-                        _device.SetFilter(GetLinkedInputChannel(channel), band, p);
-                }
-            }
-            catch (TaskCanceledException) { }
+            _device.SetFilter(channel, band, p);
+            if (partner >= 0) _device.SetFilter(partner, band, p);
         });
     }
 
     /// <summary>
-    /// Starts a band's deferred-send debounce, cancelling only that band's
-    /// previous one: an edit on another band must not drop this band's pending
-    /// write. Keyed by wire band, so crossover bands (20..23) don't collide
-    /// with PEQ bands.
+    /// Sends a band's edit after 500 ms, replacing only that band's earlier
+    /// one: an edit on another band must not drop this band's pending write.
+    /// Keyed by wire band, so crossover bands (20..23) don't collide with PEQ
+    /// bands.
     /// </summary>
-    private CancellationToken RestartDeferredFilterSend(int channel, int wireBand)
+    private void DeferFilterSend(int channel, int wireBand, Action send)
     {
         var cts = new CancellationTokenSource();
         lock (_filterDebounceCts)
         {
-            if (_filterDebounceCts.Remove((channel, wireBand), out var old)) old.Cancel();
-            _filterDebounceCts[(channel, wireBand)] = cts;
+            if (_filterDebounceCts.Remove((channel, wireBand), out var old)) old.Cts.Cancel();
+            _filterDebounceCts[(channel, wireBand)] = (cts, send);
         }
-        return cts.Token;
+        Task.Run(async () =>
+        {
+            try { await Task.Delay(500, cts.Token); }
+            catch (TaskCanceledException) { return; }
+            lock (_filterWriteGate)
+            {
+                // Whoever takes the entry decides: an authoritative write or a
+                // flush may have come first.
+                lock (_filterDebounceCts)
+                {
+                    if (!_filterDebounceCts.TryGetValue((channel, wireBand), out var mine) || mine.Cts != cts) return;
+                    _filterDebounceCts.Remove((channel, wireBand));
+                }
+                send();
+            }
+        });
+    }
+
+    /// <summary>
+    /// Put every edit made so far on the device now: deferred filter edits and
+    /// the write queue. Before a save, a load or anything else they would
+    /// otherwise land after. Blocks.
+    /// </summary>
+    private void FlushEdits()
+    {
+        lock (_filterWriteGate)
+        {
+            List<Action> due;
+            lock (_filterDebounceCts)
+            {
+                due = _filterDebounceCts.Values.Select(e => e.Send).ToList();
+                foreach (var entry in _filterDebounceCts.Values) entry.Cts.Cancel();
+                _filterDebounceCts.Clear();
+            }
+            foreach (var send in due) send();
+        }
+        DeviceWriteAsync(static () => { }).Wait(TimeSpan.FromSeconds(3));
+    }
+
+    /// <summary>Brings <see cref="PresetsDirty"/> up to date with an edit made a
+    /// moment ago, which the device may not have seen or reported yet. Before
+    /// asking about unsaved changes.</summary>
+    internal async Task SettleUnsavedStateAsync()
+    {
+        if (!IsDeviceConnected) return;
+        ulong generation = _device.Generation;
+        int seq = 0;
+        var state = await Task.Run(() =>
+        {
+            FlushEdits();
+            seq = Volatile.Read(ref _saveStateSeq);
+            return _device.GetSaveState();
+        });
+        await FlushDispatcherAsync();
+        if (state != null && _device.Generation == generation && seq == Volatile.Read(ref _saveStateSeq)) ApplySaveState(state);
     }
 
     /// <summary>
@@ -2291,7 +2167,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         lock (_filterDebounceCts)
         {
-            if (_filterDebounceCts.Remove((channel, wireBand), out var old)) old.Cancel();
+            if (_filterDebounceCts.Remove((channel, wireBand), out var old)) old.Cts.Cancel();
         }
     }
 
@@ -2468,7 +2344,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ChannelDelays));
         if (outputIndex >= 0)
             MatrixOutputDelayChanged?.Invoke(outputIndex);
-        CheckDirty();
     }
 
     public int GetOutputIndex(int channelId)
@@ -2488,7 +2363,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         DeviceWrite(() => _device.SetOutputGain(outputIndex, db));
         OnPropertyChanged(nameof(ChannelGains));
         MatrixOutputGainChanged?.Invoke(outputIndex);
-        CheckDirty();
     }
 
     public void SetChannelMute(int channelId, bool muted)
@@ -2500,7 +2374,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Task.Run(() => _device.SetOutputMute(outputIndex, muted));
         OnPropertyChanged(nameof(ChannelMutes));
         MatrixOutputMuteChanged?.Invoke(outputIndex);
-        CheckDirty();
     }
 
     public void CopyChannelParams(Channel channel)
@@ -2603,135 +2476,116 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 SetChannelMute(targetId, _channelClipboard.Mute.Value);
         }
 
-        CheckDirty();
     }
 
     private void FetchLoudness()
     {
         var enabled = _device.GetLoudnessEnabled();
-        if (enabled.HasValue)
-            _dispatcher.TryEnqueue(() => LoudnessEnabled = enabled.Value);
-
         var refSpl = _device.GetLoudnessRefSPL();
-        if (refSpl.HasValue)
-            _dispatcher.TryEnqueue(() => LoudnessRefSPL = refSpl.Value);
-
         var intensity = _device.GetLoudnessIntensity();
-        if (intensity.HasValue)
-            _dispatcher.TryEnqueue(() => LoudnessIntensity = intensity.Value);
+        var mask = _device.GetLoudnessMask();
+        _dispatcher.TryEnqueue(() => ApplyFromDevice(() =>
+        {
+            if (enabled is { } e) LoudnessEnabled = e;
+            if (refSpl is { } r) LoudnessRefSPL = r;
+            if (intensity is { } n) LoudnessIntensity = n;
+            if (mask is { } m) LoudnessOutputMask = m;
+        }));
     }
 
     private void FetchCrossfeed()
     {
         var enabled = _device.GetCrossfeedEnabled();
-        if (enabled.HasValue)
-            _dispatcher.TryEnqueue(() => CrossfeedEnabled = enabled.Value);
-
         var preset = _device.GetCrossfeedPreset();
-        if (preset.HasValue)
-            _dispatcher.TryEnqueue(() => CrossfeedPreset = preset.Value);
-
         var freq = _device.GetCrossfeedFreq();
-        if (freq.HasValue)
-            _dispatcher.TryEnqueue(() => CrossfeedFreq = freq.Value);
-
         var feed = _device.GetCrossfeedFeed();
-        if (feed.HasValue)
-            _dispatcher.TryEnqueue(() => CrossfeedFeed = feed.Value);
-
         var itd = _device.GetCrossfeedItd();
-        if (itd.HasValue)
-            _dispatcher.TryEnqueue(() => CrossfeedItd = itd.Value);
+        var pairs = _device.GetCrossfeedOutputs();
+        _dispatcher.TryEnqueue(() => ApplyFromDevice(() =>
+        {
+            if (enabled is { } e) CrossfeedEnabled = e;
+            if (preset is { } p) CrossfeedPreset = p;
+            if (freq is { } f) CrossfeedFreq = f;
+            if (feed is { } d) CrossfeedFeed = d;
+            if (itd is { } i) CrossfeedItd = i;
+            if (pairs is { } m) CrossfeedOutputPairMask = m;
+        }));
     }
 
     partial void OnLoudnessEnabledChanged(bool value)
     {
-        DeviceWrite(() => _device.SetLoudnessEnabled(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLoudnessEnabled(value));
     }
 
     // Through the ordered queue, which the window's live sends share.
     partial void OnLoudnessRefSPLChanged(float value)
     {
-        DeviceWrite(() => _device.SetLoudnessRefSPL(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLoudnessRefSPL(value));
     }
 
     partial void OnLoudnessIntensityChanged(float value)
     {
-        DeviceWrite(() => _device.SetLoudnessIntensity(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLoudnessIntensity(value));
     }
 
     partial void OnCrossfeedEnabledChanged(bool value)
     {
-        DeviceWrite(() => _device.SetCrossfeedEnabled(value));
-        CheckDirty();
+        UserWrite(() => _device.SetCrossfeedEnabled(value));
     }
 
     // Preset, cutoff and feed go through the ordered queue the window's live
     // sends share, so switching to Custom lands before a drag's values.
     partial void OnCrossfeedPresetChanged(int value)
     {
-        DeviceWrite(() => _device.SetCrossfeedPreset(value));
-        CheckDirty();
+        UserWrite(() => _device.SetCrossfeedPreset(value));
     }
 
     partial void OnCrossfeedFreqChanged(float value)
     {
-        DeviceWrite(() => _device.SetCrossfeedFreq(value));
-        CheckDirty();
+        UserWrite(() => _device.SetCrossfeedFreq(value));
     }
 
     partial void OnCrossfeedFeedChanged(float value)
     {
-        DeviceWrite(() => _device.SetCrossfeedFeed(value));
-        CheckDirty();
+        UserWrite(() => _device.SetCrossfeedFeed(value));
     }
 
     partial void OnCrossfeedItdChanged(bool value)
     {
-        DeviceWrite(() => _device.SetCrossfeedItd(value));
-        CheckDirty();
+        UserWrite(() => _device.SetCrossfeedItd(value));
     }
 
     // Volume leveller change handlers
     partial void OnLevellerEnabledChanged(bool value)
     {
-        DeviceWrite(() => _device.SetLevellerEnabled(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerEnabled(value));
     }
 
     // Amount, max gain and gate go through the ordered queue the window's
     // live sends share.
     partial void OnLevellerAmountChanged(float value)
     {
-        DeviceWrite(() => _device.SetLevellerAmount(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerAmount(value));
     }
 
     partial void OnLevellerSpeedChanged(int value)
     {
-        DeviceWrite(() => _device.SetLevellerSpeed(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerSpeed(value));
     }
 
     partial void OnLevellerMaxGainDbChanged(float value)
     {
-        DeviceWrite(() => _device.SetLevellerMaxGain(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerMaxGain(value));
     }
 
     partial void OnLevellerLookaheadChanged(bool value)
     {
-        DeviceWrite(() => _device.SetLevellerLookahead(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerLookahead(value));
     }
 
     partial void OnLevellerGateDbChanged(float value)
     {
-        DeviceWrite(() => _device.SetLevellerGate(value));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerGate(value));
     }
 
     // Multichannel mask push handlers. Each re-sends the whole mask (the wire
@@ -2744,22 +2598,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         byte detector = (byte)(LevellerDetectorMask & 0xFF);
         byte apply = (byte)(LevellerApplyMask & 0xFF);
-        DeviceWrite(() => _device.SetLevellerMasks(detector, apply));
-        CheckDirty();
+        UserWrite(() => _device.SetLevellerMasks(detector, apply));
     }
 
     partial void OnLoudnessOutputMaskChanged(int value)
     {
         ushort mask = (ushort)(value & 0xFFFF);
-        DeviceWrite(() => _device.SetLoudnessMask(mask));
-        CheckDirty();
+        UserWrite(() => _device.SetLoudnessMask(mask));
     }
 
     partial void OnCrossfeedOutputPairMaskChanged(int value)
     {
         byte mask = (byte)(value & 0xFF);
-        DeviceWrite(() => _device.SetCrossfeedOutputs(mask));
-        CheckDirty();
+        UserWrite(() => _device.SetCrossfeedOutputs(mask));
     }
 
     /// <summary>Number of firmware input channels (drives the leveller mask chip count).</summary>
@@ -2973,7 +2824,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (_masterPeqLinked && Math.Abs(InputPreampRDb - rounded) > 0.05f)
                 InputPreampRDb = rounded;
         }
-        CheckDirty();
     }
 
     partial void OnInputPreampRDbChanged(float value)
@@ -2985,7 +2835,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (_masterPeqLinked && Math.Abs(InputPreampLDb - rounded) > 0.05f)
                 InputPreampLDb = rounded;
         }
-        CheckDirty();
     }
 
     // ── Extra-input preamps (wire inputs 2..7, RP2350 unified model) ──
@@ -3029,7 +2878,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             DeviceWrite(() => _device.SetInputPreamp(partnerWire, rounded));
             InputPreampExtChanged?.Invoke(partnerWire);
         }
-        CheckDirty();
     }
 
     /// <summary>
@@ -3052,29 +2900,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var send = value <= -127.5f ? -128f : MathF.Round(value, 1);
             SendLoose(() => _device.SetMasterVolume(send));
         }
-        CheckDirty();
     }
 
     partial void OnUserVolumeDbChanged(float value)
     {
-        // Skip the firmware write when the value originated from the device
-        // itself (UAC1 host change, GPIO knob, etc.) — the sidebar slider only
-        // transmits when the user is dragging it directly. CheckDirty still
-        // runs so the change still counts toward preset-dirty bookkeeping.
-        if (!_suppressUserVolumeSend)
+        if (_applyingDeviceState == 0)
         {
             // User volume range is [-60, 0]; firmware clamps but rounding here
             // keeps the dB readout stable and matches MasterVolumeDb's precision.
             var send = MathF.Round(Math.Clamp(value, -60f, 0f), 1);
             SendLoose(() => _device.SetUserVolume(send));
         }
-        CheckDirty();
     }
 
     partial void OnLgSoundSyncEnabledChanged(bool value)
     {
-        SendLoose(() => _device.SetLgSoundSyncEnabled(value));
-        CheckDirty();
+        if (_applyingDeviceState == 0) SendLoose(() => _device.SetLgSoundSyncEnabled(value));
     }
 
 
@@ -3083,7 +2924,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (_applyingDeviceState == 0)
             SendLoose(() => _device.SetBypass(value));
         BypassChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
     }
 
     [RelayCommand]
@@ -3110,96 +2950,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Task.Run(() => _device.Reconnect());
     }
 
-    /// <summary>
-    /// Save current parameters to device flash.
-    /// </summary>
-    public async Task<byte> SaveParams()
-    {
-        if (!IsDeviceConnected) return FlashResult.ErrWrite;
-        return await Task.Run(() => _device.WithLock(LinkLockFlow.SavingToFlash, () =>
-        {
-            var result = _device.SaveParams();
-            if (result == FlashResult.Ok)
-                _dispatcher.TryEnqueue(() => { PresetsDirty = false; UpdateSavedSnapshot(); });
-            return result;
-        }, FlashResult.ErrWrite));
-    }
-
-    /// <summary>
-    /// Reset all parameters to factory defaults, refreshing UI.
-    /// </summary>
-    public async Task<byte> FactoryResetParams()
-    {
-        if (!IsDeviceConnected) return FlashResult.ErrWrite;
-        return await Task.Run(() =>
-        {
-            var result = _device.FactoryReset();
-            if (result == FlashResult.Ok)
-            {
-                _suppressDirtyCheck = true;
-                FetchAll();
-                _dispatcher.TryEnqueue(() =>
-                {
-                    UpdateSavedSnapshotAfterLoad();
-                    PresetsDirty = false;
-                    _suppressDirtyCheck = false;
-                });
-            }
-            return result;
-        });
-    }
-
     #endregion
 
     #region Preset Operations
-
-    /// <summary>
-    /// Fetch preset metadata from the device: occupied mask, names, active slot, startup info.
-    /// Called after FetchAll() in the connect flow.
-    /// </summary>
-    public void FetchPresetInfo()
-    {
-        try
-        {
-            _presetsChecked = true;
-
-            // Fetch directory (occupied mask, startup config, active slot, include-pins)
-            var dir = _device.GetPresetDirectory();
-            if (dir != null)
-            {
-                _presetOccupiedMask = dir.Value.OccupiedMask;
-                _presetStartupMode = dir.Value.StartupMode;
-                _presetDefaultSlot = dir.Value.DefaultSlot;
-                var lastActive = dir.Value.LastActiveSlot;
-                // Firmware clamps anything >1 to independent, but defend against
-                // a transitional byte value by treating only the explicit 1 as
-                // with-preset.
-                _outputConfigMode = dir.Value.OutputConfigMode == 1 ? (byte)1 : (byte)0;
-                _masterVolumeMode = dir.Value.MasterVolumeMode;
-
-                // Use firmware's active slot if valid and occupied, otherwise default to slot 0
-                _activePresetSlot = (lastActive < PresetSlotCount && (_presetOccupiedMask & (1 << lastActive)) != 0)
-                    ? lastActive : 0;
-            }
-
-            // Fetch names for all slots unconditionally (matching macOS). The occupied
-            // mask and the name query are independent on the device — don't gate one on
-            // the other, or a transient directory failure would leave names blank.
-            for (int i = 0; i < PresetSlotCount; i++)
-            {
-                var name = _device.GetPresetName(i);
-                _presetNames[i] = name ?? "";
-            }
-
-            _dispatcher.TryEnqueue(() =>
-            {
-                ActivePreset = _activePresetSlot;
-                PresetsDirty = false;
-                PresetsChanged?.Invoke(this, EventArgs.Empty);
-            });
-        }
-        catch { }
-    }
 
     /// <summary>
     /// Probe the firmware for input-switching support (V7+) and pick up the
@@ -3305,7 +3058,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 {
                     LgSoundSyncSupported = true;
                     if (LgSoundSyncEnabled != enabled.Value)
-                        LgSoundSyncEnabled = enabled.Value;
+                        ApplyFromDevice(() => LgSoundSyncEnabled = enabled.Value);
                 }
                 else
                 {
@@ -3339,7 +3092,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // it; if the firmware silently rejects, the next bulk refresh wins.
         if (!config.Equals(DacHwMute)) DacHwMute = config;
         var ok = await Task.Run(() => _device.SetDacHwMute(config));
-        CheckDirty();
         return ok ? config : null;
     }
 
@@ -3373,7 +3125,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
         return success;
     }
 
@@ -3394,7 +3145,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var success = await Task.Run(() => { lock (_filterWriteGate) return _device.SetFilter(channel, wireBand, p); });
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
         return success;
     }
 
@@ -3410,23 +3160,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             bands[localBand] = p;
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
 
         int wireBand = CrossoverFilter.XoverBandBase + localBand;
-        var token = RestartDeferredFilterSend(channel, wireBand);
-        Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(500, token);
-                lock (_filterWriteGate)
-                {
-                    if (token.IsCancellationRequested) return;
-                    _device.SetFilter(channel, wireBand, p);
-                }
-            }
-            catch (TaskCanceledException) { }
-        });
+        DeferFilterSend(channel, wireBand, () => _device.SetFilter(channel, wireBand, p));
     }
 
     /// <summary>
@@ -3442,7 +3178,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var success = await Task.Run(() => _device.SetBandBypass(channel, wireBand, bypass));
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
         return success;
     }
 
@@ -3450,7 +3185,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// Bulk-toggle the bypass flag on every configured PEQ band of a channel
     /// (Flat bands are skipped — there's nothing to bypass). Sends one
     /// REQ_SET_BAND_BYPASS per band, mirrors to the linked master channel, then
-    /// fires FiltersChanged / CheckDirty once. Used by the "Enable All" /
+    /// fires FiltersChanged once. Used by the "Enable All" /
     /// "Bypass All" status-bar buttons on the PEQ page.
     /// </summary>
     public async Task SetAllBandsBypass(int channel, bool bypass)
@@ -3474,7 +3209,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
     }
 
     /// <summary>
@@ -3494,7 +3228,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
     }
 
     /// <summary>
@@ -3520,40 +3253,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _dispatcher.TryEnqueue(() =>
             {
                 InputSourceChanged?.Invoke(this, EventArgs.Empty);
-                CheckDirty();
             });
         });
-    }
-
-    /// <summary>
-    /// Save current parameters to a preset slot, optionally setting a name.
-    /// </summary>
-    /// <summary>
-    /// Write the current configuration to another preset slot without changing
-    /// the active preset. Does not update PresetsDirty or the saved snapshot.
-    /// </summary>
-    public async Task<byte> CopyToPreset(int slot, string? name)
-    {
-        if (!IsDeviceConnected) return PresetResult.FlashWriteError;
-        // The device keeps 31 UTF-8 bytes: cache what it will hold, so the name
-        // doesn't change on the next read (a 31-character name with accents is
-        // longer than that).
-        if (name != null) name = ChannelNameLimit.Fit(name);
-        return await Task.Run(() => _device.WithLock(LinkLockFlow.CopyingPreset, () =>
-        {
-            if (!string.IsNullOrEmpty(name))
-                _device.SetPresetName(slot, name);
-
-            var result = _device.SavePreset(slot);
-            if (result == PresetResult.Ok)
-            {
-                _presetOccupiedMask |= (ushort)(1 << slot);
-                if (!string.IsNullOrEmpty(name))
-                    _presetNames[slot] = name;
-                _dispatcher.TryEnqueue(() => PresetsChanged?.Invoke(this, EventArgs.Empty));
-            }
-            return result;
-        }, PresetResult.FlashWriteError));
     }
 
     private int _refusalResyncPending;
@@ -3569,159 +3270,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             await Task.Delay(300);
             Interlocked.Exchange(ref _refusalResyncPending, 0);
             if (!IsDeviceConnected) return;
-            _suppressDirtyCheck = true;
-            try { FetchAll(); }
-            finally
-            {
-                _dispatcher.TryEnqueue(() =>
-                {
-                    _suppressDirtyCheck = false;
-                    CheckDirty();
-                });
-            }
+            FetchAll();
         });
-    }
-
-    /// <summary>Firmware 1.1.7 has no separate flash save: a save to the active
-    /// slot is it, and other consoles see it under that name (spec 7.7).</summary>
-    public static LinkLockFlow PresetSaveLockFlow(int slot, int activeSlot) =>
-        slot == activeSlot ? LinkLockFlow.SavingToFlash : LinkLockFlow.SavingPreset;
-
-    public async Task<byte> SavePreset(int slot, string? name)
-    {
-        if (!IsDeviceConnected) return PresetResult.FlashWriteError;
-        // The device keeps 31 UTF-8 bytes: cache what it will hold, so the name
-        // doesn't change on the next read (a 31-character name with accents is
-        // longer than that).
-        if (name != null) name = ChannelNameLimit.Fit(name);
-        // Read here, on the caller's thread, before the save moves off it.
-        var flow = PresetSaveLockFlow(slot, ActivePreset);
-        return await Task.Run(() => _device.WithLock(flow, () =>
-        {
-            if (!string.IsNullOrEmpty(name))
-                _device.SetPresetName(slot, name);
-
-            var result = _device.SavePreset(slot);
-            if (result == PresetResult.Ok)
-            {
-                // Firmware defers both REQ_PRESET_SET_NAME and REQ_PRESET_SAVE
-                // flash writes to its main loop. Reading the directory or names
-                // back immediately (via GetPresetDirectory / GetPresetName) races
-                // those deferred writes and returns stale data — which would
-                // overwrite the name we just set. Update local state
-                // optimistically instead, matching the macOS app's behavior.
-                _presetOccupiedMask |= (ushort)(1 << slot);
-                _activePresetSlot = slot;
-                if (!string.IsNullOrEmpty(name))
-                    _presetNames[slot] = name;
-
-                _dispatcher.TryEnqueue(() =>
-                {
-                    ActivePreset = slot;
-                    PresetsDirty = false;
-                    UpdatePresetBaseline();
-                    PresetsChanged?.Invoke(this, EventArgs.Empty);
-                });
-            }
-            return result;
-        }, PresetResult.FlashWriteError));
-    }
-
-    /// <summary>
-    /// Load a preset slot, resync all parameters from device.
-    /// </summary>
-    public async Task<byte> LoadPreset(int slot)
-    {
-        if (!IsDeviceConnected) return PresetResult.FlashWriteError;
-        return await Task.Run(() =>
-        {
-            var result = _device.LoadPreset(slot);
-            if (result == PresetResult.Ok)
-            {
-                // Advance active-slot state before resyncing so property-change
-                // listeners triggered by FetchAll see the new slot immediately.
-                _activePresetSlot = slot;
-                _dispatcher.TryEnqueue(() => ActivePreset = slot);
-
-                // Wait for firmware to finish copying preset from flash to RAM
-                System.Threading.Thread.Sleep(100);
-                _suppressDirtyCheck = true;
-                FetchAll();
-
-                _dispatcher.TryEnqueue(() =>
-                {
-                    UpdateSavedSnapshotAfterLoad();
-                    PresetsDirty = false;
-                    _suppressDirtyCheck = false;
-                    PresetsChanged?.Invoke(this, EventArgs.Empty);
-                });
-            }
-            return result;
-        });
-    }
-
-    /// <summary>
-    /// Delete a preset slot.
-    /// </summary>
-    public async Task<byte> DeletePreset(int slot)
-    {
-        if (!IsDeviceConnected) return PresetResult.FlashWriteError;
-        return await Task.Run(() =>
-        {
-            var result = _device.DeletePreset(slot);
-            if (result == PresetResult.Ok)
-            {
-                // Firmware defers the delete to its main loop, so reading back
-                // the directory immediately is racy. Update local state
-                // optimistically: clear the occupied bit and name.
-                _presetOccupiedMask &= (ushort)~(1 << slot);
-                _presetNames[slot] = "";
-
-                // Firmware factory-resets live state when the active slot is
-                // deleted. Mirror that locally so the UI reflects the actual
-                // device state and the saved snapshot isn't stale.
-                if (slot == _activePresetSlot)
-                {
-                    // Firmware defers the erase and live-state reset to its main
-                    // loop, after the fade and the DAC mute hold (up to ~500 ms),
-                    // and sends no BULK_INVALIDATED for it, so a read taken too
-                    // early would keep the old preset on screen for good. The
-                    // main loop also answers control requests, so once the
-                    // directory shows the slot empty the reset has run too.
-                    WaitForPresetDeletion(slot);
-                    _suppressDirtyCheck = true;
-                    FetchAll();
-                    _dispatcher.TryEnqueue(() =>
-                    {
-                        UpdateSavedSnapshotAfterLoad();
-                        PresetsDirty = false;
-                        _suppressDirtyCheck = false;
-                        PresetsChanged?.Invoke(this, EventArgs.Empty);
-                    });
-                }
-                else
-                {
-                    _dispatcher.TryEnqueue(() => PresetsChanged?.Invoke(this, EventArgs.Empty));
-                }
-            }
-            return result;
-        });
-    }
-
-    /// <summary>
-    /// Polls the preset directory until the slot reads empty (the firmware has
-    /// run the deferred delete), as the macOS Console does. Gives up after
-    /// 1.5 s; the caller's refetch then shows whatever the device has.
-    /// </summary>
-    private void WaitForPresetDeletion(int slot)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(1.5);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (_device.GetPresetDirectory() is { } dir && (dir.OccupiedMask & (1 << slot)) == 0)
-                return;
-            System.Threading.Thread.Sleep(20);
-        }
     }
 
     /// <summary>
@@ -3743,32 +3293,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         });
     }
 
-    /// <summary>
-    /// Clear all presets from flash.
-    /// </summary>
-    public async Task<byte> ClearAllPresets()
-    {
-        if (!IsDeviceConnected) return PresetResult.FlashWriteError;
-        return await Task.Run(() =>
-        {
-            var result = _device.ClearAllPresets();
-            if (result == PresetResult.Ok)
-            {
-                _presetOccupiedMask = 0;
-                _activePresetSlot = 0;
-                for (int i = 0; i < PresetSlotCount; i++)
-                    _presetNames[i] = "";
-                _dispatcher.TryEnqueue(() =>
-                {
-                    ActivePreset = 0;
-                    PresetsDirty = false;
-                    PresetsChanged?.Invoke(this, EventArgs.Empty);
-                });
-            }
-            return result;
-        });
-    }
-
     public async Task<bool> SetPresetStartup(byte mode, byte defaultSlot)
     {
         if (!IsDeviceConnected) return false;
@@ -3784,217 +3308,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         });
     }
 
-    /// <summary>
-    /// Set output-config persistence mode. 0 = independent, 1 = with preset.
-    /// Mode flips which diff applies (the IO block participates in preset dirty
-    /// only in with-preset mode), so re-check dirty and notify listeners so the
-    /// "Save Output Config" item can update its enabled state.
-    /// </summary>
-    public async Task<bool> SetOutputConfigMode(byte mode)
-    {
-        if (!IsDeviceConnected) return false;
-        return await Task.Run(() =>
-        {
-            var ok = _device.SetOutputConfigMode(mode);
-            if (ok)
-            {
-                _outputConfigMode = mode;
-                _dispatcher.TryEnqueue(() =>
-                {
-                    OnPropertyChanged(nameof(OutputConfigMode));
-                    CheckDirty();
-                });
-            }
-            return ok;
-        });
-    }
-
-    /// <summary>
-    /// Persist the current live IO config (output pins/types, I2S MCK/BCK,
-    /// SPDIF RX pin) into the device-global directory block. Accepted in both
-    /// modes; dormant in with-preset mode until the user switches to independent.
-    /// </summary>
     /// <summary>App-side status for a save turned away because another console
     /// holds the device (DSPi Link, spec 7.7); 0xFF is "not connected".</summary>
     public const byte LockRefusedStatus = 0xFE;
-
-    public async Task<byte> SaveOutputConfig()
-    {
-        if (!IsDeviceConnected) return 0xFF;
-        // Nothing changed since the last save → no-op. This also makes redundant
-        // batched "Save to flash" calls (one per staged IO entry) cheap: only the
-        // first actually writes flash; the rest see a clean baseline and return.
-        if (_savedSnapshot != null &&
-            PresetDiff.IoBlockChanges(_savedSnapshot, PresetSnapshot.Capture(this), this).Count == 0)
-            return 0;
-
-        var status = await Task.Run(() => _device.WithLock(LinkLockFlow.SavingOutputConfiguration, () => _device.SaveOutputConfig(), LockRefusedStatus));
-        if (status == 0)
-        {
-            // Advance the output-config baseline (synchronously on the awaiting
-            // context) so the prompt clears and follow-up batch saves are no-ops.
-            _savedSnapshot?.CopyIoBlockFrom(PresetSnapshot.Capture(this));
-            ClearIoUndoLog(); // saved state is the new baseline — nothing to undo
-            CheckDirty();
-        }
-        return status;
-    }
-
-    /// <summary>
-    /// Revert the live physical-IO block to the last-saved baseline (independent
-    /// mode). IO edits are applied to RAM immediately, so "discarding" them means
-    /// undoing each recorded edit — in REVERSE order, so a GPIO shuffle unwinds
-    /// through the same valid intermediate states the forward edits passed through
-    /// (no transient pin conflicts). Best-effort: a field the firmware rejects on
-    /// undo simply stays changed and re-appears in the prompt.
-    /// </summary>
-    public async Task RevertOutputConfig()
-    {
-        if (!IsDeviceConnected) return;
-
-        // The limiter has no undo log: it goes back to the saved baseline
-        // directly, through the gang-safe apply. Only in independent mode,
-        // where it is output configuration; with-preset it is a preset edit.
-        if (OutputConfigMode == 0 && _savedSnapshot is { } baseline)
-        {
-            bool prev = _suppressDirtyCheck;
-            _suppressDirtyCheck = true;
-            try { RevertLimiterTo(baseline.Limiter); RevertDecodeTo(baseline.DecodeConfig); }
-            finally { _suppressDirtyCheck = prev; }
-        }
-
-        List<Action> log;
-        PinIOConfig? target;
-        lock (_ioUndoLock)
-        {
-            if (_ioUndoLog.Count == 0) { CheckDirty(); return; }
-            log = new List<Action>(_ioUndoLog);
-            target = _pinIOBaseline;
-            _ioUndoLog.Clear();
-            _pinIOBaseline = null;
-        }
-
-        bool prevDirty = _suppressDirtyCheck;
-        bool prevUndo = _suppressUndoRecording;
-        _suppressDirtyCheck = true;       // one dirty re-check at the end
-        _suppressUndoRecording = true;    // undo SETs must not re-record
-        try
-        {
-            bool incomplete = await Task.Run(() =>
-            {
-                if (target != null)
-                {
-                    // Back to the baseline in the order the board accepts
-                    // (release, store, move, start). The input source is not
-                    // output configuration: it stays where the user put it,
-                    // as on the Mac (DSPi_ConsoleApp.swift, target.inputSource = nil).
-                    var io = target.Clone();
-                    io.InputSource = null;
-                    var (problems, notes) = ApplyPinIO(io);
-                    var said = problems.Concat(notes).ToList();
-                    if (said.Count > 0) DeviceRefusal.Show("Revert: " + string.Join("; ", said), null);
-                    return problems.Count > 0;
-                }
-                for (int i = log.Count - 1; i >= 0; i--)
-                    log[i](); // restore that edit's pre-change value
-                return false;
-            });
-            // Part of it was refused: keep the way back, so Discard can try
-            // again once whatever blocked it is out of the way.
-            if (incomplete)
-                lock (_ioUndoLock)
-                {
-                    if (_pinIOBaseline == null && _ioUndoLog.Count == 0)
-                    {
-                        _pinIOBaseline = target;
-                        _ioUndoLog.AddRange(log);
-                    }
-                }
-        }
-        finally
-        {
-            _suppressDirtyCheck = prevDirty;
-            _suppressUndoRecording = prevUndo;
-        }
-
-        CheckDirty(); // IO now back at baseline — prompt clears
-    }
-
-    /// <summary>
-    /// Set master volume persistence mode. 0 = independent, 1 = with preset.
-    /// </summary>
-    public async Task<bool> SetMasterVolumeMode(byte mode)
-    {
-        if (!IsDeviceConnected) return false;
-        return await Task.Run(() =>
-        {
-            var ok = _device.SetMasterVolumeMode(mode);
-            if (ok)
-            {
-                _masterVolumeMode = mode;
-                // Mode flips which diff applies. Re-check dirty and notify
-                // listeners so the "Save Master Volume" item can update its
-                // enabled state.
-                _dispatcher.TryEnqueue(() =>
-                {
-                    OnPropertyChanged(nameof(MasterVolumeMode));
-                    CheckDirty();
-                });
-            }
-            return ok;
-        });
-    }
-
-    /// <summary>
-    /// Persist the current live master volume to the directory sector. Returns
-    /// the firmware status byte (PRESET_OK == 0 on acceptance). Accepted in
-    /// both modes; dormant in mode 1 until the user switches to mode 0.
-    /// </summary>
-    public async Task<byte> SaveMasterVolume()
-    {
-        if (!IsDeviceConnected) return 0xFF;
-        return await Task.Run(() => _device.SaveMasterVolume());
-    }
-
-    /// <summary>
-    /// Capture the current state as the "saved" baseline for change detection.
-    /// </summary>
-    public PresetSnapshot? SavedSnapshot => _savedSnapshot;
-
-    public void UpdateSavedSnapshot()
-    {
-        _savedSnapshot = PresetSnapshot.Capture(this);
-        ClearIoUndoLog(); // new baseline — prior IO edits are no longer undoable
-    }
-
-    /// <summary>
-    /// The baseline after a preset save, load or delete, or a factory reset. In
-    /// independent mode the output config is device-global: the firmware neither
-    /// saves it with a preset nor changes it on a load or reset, so output-config
-    /// edits not yet saved with "Save Output Config" stay pending, with their
-    /// baseline and undo log.
-    /// </summary>
-    private void UpdatePresetBaseline()
-    {
-        if (OutputConfigMode == 0 && _savedSnapshot is { } old)
-        {
-            var snap = PresetSnapshot.Capture(this);
-            snap.CopyIoBlockFrom(old);
-            _savedSnapshot = snap;
-        }
-        else
-        {
-            UpdateSavedSnapshot();
-        }
-    }
-
-    /// <summary>The baseline after a preset load or factory reset, whose input
-    /// source switch may still be on its way (see _presetSourceSettleUntil).</summary>
-    private void UpdateSavedSnapshotAfterLoad()
-    {
-        UpdatePresetBaseline();
-        _presetSourceSettleUntil = DateTime.UtcNow + PresetSourceSettleTime;
-    }
 
     /// <summary>
     /// Fan out PropertyChanged for every I²S/SPDIF-related property the
@@ -4023,14 +3339,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SampleRateHz));
     }
 
-    /// <summary>
-    /// Recompute PresetsDirty by comparing current state against the saved snapshot.
-    /// </summary>
-    private IReadOnlyList<PresetDiff.IoChange> _outputConfigChanges = Array.Empty<PresetDiff.IoChange>();
-    private string _ioSignature = "";
-
-    // Ordered undo log of individual IO-block edits since the last save/baseline.
-    // Discard replays it in REVERSE (newest edit undone first) so a GPIO shuffle
+    // Ordered undo log of individual wiring edits. An undo replays it in REVERSE (newest edit undone first) so a GPIO shuffle
     // between IO functions unwinds through the same valid intermediate states the
     // forward edits passed through — avoiding transient pin conflicts a fixed-order
     // baseline restore could hit. Each entry re-applies its field's pre-edit value.
@@ -4062,51 +3371,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void ClearIoUndoLog()
     {
         lock (_ioUndoLock) { _ioUndoLog.Clear(); _pinIOBaseline = null; }
-    }
-
-    /// <summary>Raised when the set of unsaved output-config (IO block) changes
-    /// may have changed — the settings window re-syncs its pending entries on it.</summary>
-    public event EventHandler? OutputConfigStateChanged;
-
-    /// <summary>Current unsaved IO-block changes (empty unless in independent
-    /// mode). One entry per changed field; cached from the last CheckDirty.</summary>
-    public IReadOnlyList<PresetDiff.IoChange> GetOutputConfigChanges() => _outputConfigChanges;
-
-    private void CheckDirty()
-    {
-        if (_suppressDirtyCheck) return;
-        if (_savedSnapshot == null) return;
-        var current = PresetSnapshot.Capture(this);
-        var changes = PresetDiff.Diff(_savedSnapshot, current, this);
-        PresetsDirty = changes.Count > 0;
-
-        // Independent-mode IO edits persist via "Save Output Config", not with the
-        // preset. Track them per-field so the settings window shows an accurate
-        // device-level change count; fire the event only when the set changes.
-        var io = OutputConfigMode == 0
-            ? (IReadOnlyList<PresetDiff.IoChange>)PresetDiff.IoBlockChanges(_savedSnapshot, current, this)
-            : Array.Empty<PresetDiff.IoChange>();
-        _outputConfigChanges = io;
-        OutputConfigDirty = io.Count > 0;
-
-        var sig = string.Join("|", io.Select(c => c.Key + "=" + c.New));
-        if (sig != _ioSignature)
-        {
-            _ioSignature = sig;
-            OutputConfigStateChanged?.Invoke(this, EventArgs.Empty);
-        }
-    }
-
-    /// <summary>
-    /// Get a human-readable summary of changes since the last save/load.
-    /// Returns null if no snapshot is available or no changes detected.
-    /// </summary>
-    public string? GetChangeSummary()
-    {
-        if (_savedSnapshot == null) return null;
-        var current = PresetSnapshot.Capture(this);
-        var changes = PresetDiff.Diff(_savedSnapshot, current, this);
-        return changes.Count > 0 ? PresetDiff.FormatSummary(changes) : null;
     }
 
     /// <summary>

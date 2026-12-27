@@ -151,6 +151,11 @@ public class PinAvailabilityTests
         Assert.Equal("S/PDIF RX", PinOwners.Name(Claim(3, PinFunction.SpdifRx), Naming));
         Assert.Equal("S/PDIF 2 RX", PinOwners.Name(Claim(3, PinFunction.SpdifRx, 1), new PinNaming(4, 4)));
         Assert.Equal("Control Surface 4", PinOwners.Name(Claim(20, PinFunction.ControlSurface, 3), Naming));
+        Assert.Equal("Wireless Radio", PinOwners.Name(Claim(29, PinFunction.Radio, role: 3), Naming));
+        var named = Naming with { ControlNames = new[] { "Volume knob", " " } };
+        Assert.Equal("Volume knob", PinOwners.Name(Claim(20, PinFunction.ControlSurface, 0), named));
+        Assert.Equal("Control Surface 2", PinOwners.Name(Claim(20, PinFunction.ControlSurface, 1), named));
+        Assert.Equal("Control Surface 3", PinOwners.Name(Claim(20, PinFunction.ControlSurface, 2), named));
         Assert.Equal("Function 99", PinOwners.Name(new PinClaim(1, 99, 0, true, 0, 0), Naming));
     }
 
@@ -221,7 +226,7 @@ public class PinAvailabilityTests
     public void AConflictNamesTheHolder()
     {
         PinClaim[] claims = [Claim(14, PinFunction.UartCtrl), Claim(15, PinFunction.UartCtrl, role: 1), Claim(20, PinFunction.Mck, active: false)];
-        Assert.Equal("GPIO 14 is held by UART Control; GPIO 15 is held by UART Control",
+        Assert.Equal("GPIO 14 is held by UART TX; GPIO 15 is held by UART RX",
             PinOwners.DescribeConflict(claims, [14, 15, 20], Naming, PinFunction.I2sClock));
         Assert.Null(PinOwners.DescribeConflict(claims, [20], Naming));
     }

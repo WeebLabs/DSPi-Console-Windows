@@ -258,10 +258,38 @@ public sealed partial class LiveCommandSweepTests
         var dirApp = d.GetPresetDirectory();
         Expect("DIRECTORY occupied (u16 @0)", dirApp?.OccupiedMask, U16At(dir, 0));
         Expect("DIRECTORY startup mode vs STORE.STARTUP @0", dirApp?.StartupMode, startup?[0]);
-        Expect("DIRECTORY default slot vs STORE.STARTUP @1", dirApp?.DefaultSlot, startup?[1]);
-        Expect("DIRECTORY output config mode vs OUTPUT_CONFIG_MODE", dirApp?.OutputConfigMode, ReadData(VC.STORE.OUTPUT_CONFIG_MODE)?[0]);
-        Expect("DIRECTORY master volume mode vs MASTER_VOLUME_MODE", dirApp?.MasterVolumeMode, ReadData(VC.ROUTE.MASTER_VOLUME_MODE)?[0]);
+        Expect("DIRECTORY startup slot vs STORE.STARTUP @1", dirApp?.StartupSlot, startup?[1]);
+        Expect("DIRECTORY startup mode and slot (@2, @3)", dirApp is { } dr ? new[] { dr.StartupMode, dr.StartupSlot } : null,
+            dir is { Length: >= 5 } ? new[] { dir[2], dir[3] } : null);
+        Expect("DIRECTORY active slot (@4) vs PRESET_ACTIVE", dirApp?.ActiveSlot, ReadData(VC.STORE.PRESET_ACTIVE)?[0]);
         Expect("PRESET_ACTIVE", d.GetActivePreset(), ReadData(VC.STORE.PRESET_ACTIVE) is { Length: > 0 } pa ? (pa[0] == 0xFF ? -1 : pa[0]) : null);
+        // The save state moves on its own; compared only when it held still across the app's read.
+        var save = ReadData(VC.STORE.SAVE_STATE);
+        var saveApp = d.GetSaveState();
+        if (Same(save, ReadData(VC.STORE.SAVE_STATE)))
+        {
+            Expect("SAVE_STATE flags (u16 @0)", saveApp is { } sa ? (ushort)sa.Flags : null, U16At(save, 0));
+            Expect("SAVE_STATE last result (@2)", saveApp?.LastResult, save?[2]);
+            Expect("SAVE_STATE seconds (@3)", saveApp?.Seconds, save?[3]);
+            Expect("SAVE_STATE saves (u32 @4)", saveApp?.Saves, U32At(save, 4));
+            Expect("SAVE_STATE pending records (u32 @8)", saveApp?.PendingRecords, U32At(save, 8));
+        }
+        var policy = ReadData(VC.STORE.SAVE_POLICY);
+        Expect("SAVE_POLICY mode and seconds", d.GetSavePolicy() is { } sp0 ? new[] { sp0.WhenSilent ? 1 : 0, sp0.Seconds } : null,
+            policy is { Length: >= 2 } ? new[] { (int)policy[0], policy[1] } : null);
+        var startVol = ReadData(VC.ROUTE.STARTUP_VOLUME);
+        Expect("STARTUP_VOLUME mode (@0)", d.GetStartupVolume()?.Fixed, startVol is { Length: > 0 } ? startVol[0] == 1 : null);
+        Expect("STARTUP_VOLUME dB (f32 @1)", d.GetStartupVolume()?.Db, F32At(startVol, 1));
+        Expect("PRESET_RECALL", d.GetPresetRecall() is { } recall ? (byte)recall : null, ReadData(VC.STORE.PRESET_RECALL)?[0]);
+        var undo = ReadData(VC.STORE.PRESET_UNDO);
+        Expect("PRESET_UNDO kind and slot", d.GetPresetUndo() is { } pu ? new[] { pu.IsSave ? 1 : 2, pu.Slot } : new[] { 0 },
+            undo is { Length: >= 2 } ? (undo[0] is 1 or 2 ? new[] { (int)undo[0], undo[1] } : new[] { 0 }) : null);
+        var temp = ReadData(VC.STORE.TEMPORARY);
+        var tempApp = d.GetTemporaryChanges();
+        Expect("TEMPORARY limiter outputs (u16 @0)", tempApp?.Limiters, U16At(temp, 0));
+        Expect("TEMPORARY latency, LG, automatic runs (@2)", tempApp is { } ta ? new[] { ta.Latency, ta.LgSoundSync, ta.AutomaticRuns } : null,
+            temp is { Length: >= 4 } ? new[] { (temp[2] & 1) != 0, (temp[2] & 2) != 0, (temp[2] & 4) != 0 } : null);
+        Expect("TEMPORARY by an automation (@3)", tempApp?.ByAutomation, temp is { Length: >= 4 } ? (temp[3] & 1) != 0 : null);
         for (int slot = 0; slot < 10; slot++)
             Expect($"PRESET_NAME[{slot}]", d.GetPresetName(slot), Str(ReadData(VC.STORE.PRESET_NAME, (ushort)slot)));
         for (int wire = 0; wire < channels; wire++)
@@ -291,7 +319,6 @@ public sealed partial class LiveCommandSweepTests
         var cst = ReadData(VC.CS.STATUS);
         var cstApp = d.GetCsStatus();
         Expect("CS.STATUS max bindings (@2)", cstApp?.MaxBindings, cst?[2]);
-        Expect("CS.STATUS dirty (@3)", cstApp?.Dirty, cst is { Length: > 3 } ? cst[3] != 0 : null);
         for (int slot = 0; slot < CsLimits.MaxBindings; slot++)
         {
             var b = ReadData(VC.CS.BINDING, (ushort)slot);
@@ -304,16 +331,23 @@ public sealed partial class LiveCommandSweepTests
         {
             var r = ReadData(VC.CS.IR_CMD, (ushort)sub);
             Expect($"CS.IR_CMD[{sub}] proto/code", d.GetCsIrCommand(sub) is { } ir ? new[] { (uint)ir.Proto, ir.Code } : null,
-                r is { Length: >= 16 } ? new[] { (uint)r[5], U32At(r, 12) ?? 0 } : null);
-        }
-        for (int i = 0; i < CsLimits.MaxGroups; i++)
-        {
-            var r = ReadData(VC.CS.GROUP, (ushort)i);
-            Expect($"CS.GROUP[{i}] kind/mask", d.GetCsGroup(i) is { } gr ? new[] { (uint)gr.Kind, gr.MemberMask } : null,
-                r is { Length: >= 8 } ? new[] { (uint)r[0], U32At(r, 4) ?? 0 } : null);
+                r is { Length: >= 16 } ? new[] { (uint)r[10], U32At(r, 12) ?? 0 } : null);
         }
         for (int i = 0; i < CsLimits.MaxMacros; i++)
+        {
             Expect($"CS.MACRO[{i}] step count (@32)", d.GetCsMacro(i)?.StepCount, ReadData(VC.CS.MACRO, (ushort)i) is { Length: > 32 } mr ? mr[32] : null);
+            Expect($"CS.AUTO_TRIGGER[{i}] record round trip", d.GetCsAutoTrigger(i)?.ToBytes(), ReadData(VC.CS.AUTO_TRIGGER, (ushort)i));
+        }
+        var ext = ReadData(VC.CS.EXT_STATUS);
+        var extApp = d.GetCsExtStatus();
+        Expect("CS.EXT_STATUS max macros and steps (@0, @1)", extApp is { } ea ? new[] { ea.MaxMacros, ea.MaxMacroSteps } : null,
+            ext is { Length: >= 2 } ? new[] { ext[0], ext[1] } : null);
+        var auto = ReadData(VC.CS.AUTO_STATUS);
+        var autoApp = d.GetCsAutoStatus();
+        Expect("CS.AUTO_STATUS max events and conditions (@0, @1)", autoApp is { } aa ? new[] { aa.MaxEvents, aa.MaxConditions } : null,
+            auto is { Length: >= 2 } ? new[] { auto[0], auto[1] } : null);
+        Expect("CS.AUTO_STATUS armed (@2 bit 0) vs AUTO_ARM", autoApp?.Armed, ReadData(VC.CS.AUTO_ARM) is { Length: > 0 } arm ? arm[0] != 0 : null);
+        Expect("CS.AUTO_ARM", d.GetCsAutoArmed(), ReadData(VC.CS.AUTO_ARM) is { Length: > 0 } arm2 ? arm2[0] != 0 : null);
         var dcaps = ReadData(VC.CS.DISPLAY_CAPS);
         var dcfg = ReadData(VC.CS.DISPLAY_CONFIG);
         var dApp = d.GetCsDisplayCfg();

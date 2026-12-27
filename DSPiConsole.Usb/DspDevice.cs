@@ -50,14 +50,15 @@ public enum ParamSource : byte
     HostSet  = 1,  // host EP0 SET (vendor REQ_SET_*)
     BulkSet  = 2,  // STORE.ALL_PARAMS SET
     Preset   = 3,  // preset load
-    Factory  = 4,  // factory reset
+    Factory  = 4,  // sound reset
     Gpio     = 5,  // hardware control (knobs, encoders)
     Internal = 6,  // firmware-initiated (clamp, recalc)
     Uac1     = 7,  // UAC1 Feature Unit SET_CUR (OS volume slider, mute key)
     Uart     = 8,  // vendor command over the UART control interface
     I2c      = 9,  // vendor command over the I2C target control interface
     Udp      = 10, // Wi-Fi control transport (radio builds)
-    Ble      = 11  // Bluetooth LE control transport (radio builds)
+    Ble      = 11, // Bluetooth LE control transport (radio builds)
+    Automation = 12
 }
 
 /// <summary>A source rename the device stored (NOTIFY_EVT_INPUT_SOURCE_NAME 0x0F):
@@ -202,6 +203,17 @@ public static class PresetResult
     public const byte SlotEmpty = 0x02;
     public const byte CrcFailure = 0x03;
     public const byte FlashWriteError = 0x04;
+    public const byte Busy = 0x05;
+
+    /// <summary>For a sentence like "The preset could not be saved (...)".</summary>
+    public static string Describe(byte status) => status switch
+    {
+        SlotEmpty => "the slot is empty",
+        CrcFailure => "the preset is damaged",
+        FlashWriteError => "the device did not finish it",
+        Busy => "the device is busy",
+        _ => $"error {status}",
+    };
 }
 
 /// <summary>
@@ -219,22 +231,9 @@ public enum OutputSlotType : byte
     Pwm = 2,
 }
 
-/// <summary>
-/// Directory info returned by PresetGetDir (0x95): 6 bytes (legacy) or 7 bytes (V12+).
-/// </summary>
-public struct PresetDirectoryInfo
-{
-    public ushort OccupiedMask;   // bit N = slot N occupied
-    public byte StartupMode;     // 0=last used, 1=specific slot, 2=factory defaults
-    public byte DefaultSlot;
-    public byte LastActiveSlot;   // 0xFF if none
-    // Output config persistence mode (byte 5 of GET_DIR). 0=independent
-    // (IO block lives in the directory and is applied at boot only),
-    // 1=with-preset (IO travels with each preset slot). Firmware clamps
-    // >1 to independent. See output_config_independent_load_spec.md.
-    public byte OutputConfigMode;
-    public byte MasterVolumeMode; // 0=independent/global, 1=with preset (V12+)
-}
+/// <summary>STORE.DIRECTORY. Startup mode 0 loads <paramref name="StartupSlot"/> at
+/// power on, 1 the last used slot. There is always an active slot; it may be empty.</summary>
+public readonly record struct PresetDirectoryInfo(ushort OccupiedMask, byte StartupMode, byte StartupSlot, byte ActiveSlot);
 
 /// <summary>
 /// Identifies a discovered DSPi device without holding an open handle.
@@ -446,6 +445,9 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// (preset load, factory reset, bulk SET).</summary>
     public event EventHandler<ParamSource>? BulkInvalidated;
 
+    /// <summary>An automation changed the value at this offset of the bulk image.</summary>
+    public event EventHandler<int>? AutomaticChangeNotified;
+
     /// <summary>The S/PDIF input's format, mute or decode state changed
     /// (event 0x0E, firmware 1.1.7).</summary>
     public event EventHandler<SpdifFormatNotification>? SpdifFormatNotified;
@@ -521,22 +523,11 @@ public partial class DspDevice : ObservableObject, IDisposable
     /// analyser configuration from any host.</summary>
     public event EventHandler<RtaConfigNotification>? RtaConfigNotified;
 
-    private const int ChannelNamesWireOffset = BulkParamsParser.OffsetChannelNames; // offsetof(WireBulkParams, channel_names)
+    private const int ChannelNamesWireOffset = BulkParamsParser.OffsetChannelNames;
     private const int WireChannelNameLen = 32;
-
-    // V7 input config block sits at offsetof(WireBulkParams, input_config) = 2896.
-    // input_source occupies the first byte of the 16-byte WireInputConfig struct.
-    private const int InputSourceWireOffset = BulkParamsParser.OffsetInputCfg;
-
-    // V9+ user volume block sits at offsetof(WireBulkParams, user_volume) = 2928
-    // (after input_config @ 2896 and lg_sound_sync @ 2912). user_volume_db
-    // occupies the first 4 bytes (float dB) of the 16-byte WireUserVolume
-    // struct; user_mute lives at +4.
+    private const int InputSourceWireOffset = BulkParamsParser.OffsetInputSource;
     private const int UserVolumeWireOffset = BulkParamsParser.OffsetUserVolume;
-
-    // V20 crossover block sits at offsetof(WireBulkParams, crossovers) = 4780.
-    // WireCrossoverConfig is WireBandParams[17][4]; each band is 16 bytes.
-    private const int CrossoverWireOffset = BulkParamsParser.OffsetCrossover;
+    private const int CrossoverWireOffset = BulkParamsParser.OffsetCrossover;   // by output, 4 bands of 16 bytes
     private const int CrossoverBandCount = BulkParamsParser.WireMaxXoverBands;
 
     /// <summary>
@@ -825,47 +816,6 @@ public partial class DspDevice : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Set master volume persistence mode:
-    ///   0 = independent/global (volume is separate from presets, saved via SaveMasterVolume)
-    ///   1 = with preset (volume travels with each preset)
-    /// </summary>
-    public bool SetMasterVolumeMode(byte mode)
-    {
-        return ControlTransferOut(VC.ROUTE.MASTER_VOLUME_MODE, 0, new[] { mode });
-    }
-
-    /// <summary>
-    /// Get master volume persistence mode (0 = independent, 1 = with preset).
-    /// </summary>
-    public byte? GetMasterVolumeMode()
-    {
-        var response = ControlTransferIn(VC.ROUTE.MASTER_VOLUME_MODE, 0, 1);
-        if (response == null || response.Length < 1) return null;
-        return response[0];
-    }
-
-    /// <summary>
-    /// Persist the current live master volume to the directory sector.
-    /// Action-style IN transfer (matches REQ_FACTORY_RESET): 1-byte status
-    /// response, PRESET_OK (0) on acceptance. Accepted in both modes; dormant
-    /// in mode 1. Returns 0xFF on USB transfer failure.
-    /// </summary>
-    public byte SaveMasterVolume()
-    {
-        return Action(VC.ROUTE.MASTER_VOLUME_SAVE, 0, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Preset, 0xFF);
-    }
-
-    /// <summary>
-    /// Read the directory's saved master volume (independent mode's baseline).
-    /// </summary>
-    public float? GetSavedMasterVolume()
-    {
-        var response = ControlTransferIn(VC.ROUTE.MASTER_VOLUME_SAVED, 0, 4);
-        if (response == null || response.Length < 4) return null;
-        return BitConverter.ToSingle(response, 0);
-    }
-
-    /// <summary>
     /// Set the vendor-channel user volume in dB. Firmware clamps to its
     /// supported range (today: [USER_VOLUME_MIN_DB, 0], -60..0 dB). Applied
     /// regardless of input source; mirrors the UAC1 host slider value
@@ -947,36 +897,6 @@ public partial class DspDevice : ObservableObject, IDisposable
             return null;
 
         return ParseStatusResponse(response);
-    }
-
-    /// <summary>
-    /// Save the live state into the active preset (1.1.6's SAVE_PARAMS is
-    /// STORE.PRESET_ACTIVE then STORE.PRESET_SAVE). Returns FlashResult code.
-    /// </summary>
-    public byte SaveParams()
-    {
-        if (GetBytes(VC.STORE.PRESET_ACTIVE) is not [var slot, ..]) return FlashResult.ErrWrite;
-        return Action(VC.STORE.PRESET_SAVE, slot, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Flash, FlashResult.ErrWrite);
-    }
-
-    /// <summary>
-    /// Persist the current live IO config (output pins/types, I2S MCK/BCK, SPDIF
-    /// RX pin) into the device-global directory block. Used in independent mode
-    /// to survive reboot — runtime changes via the per-field setters take effect
-    /// immediately, but only this save makes them stick. Returns PresetResult.
-    /// </summary>
-    public byte SaveOutputConfig()
-    {
-        return Action(VC.STORE.OUTPUT_CONFIG_SAVE, 0, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Preset, PresetResult.FlashWriteError);
-    }
-
-    /// <summary>
-    /// Reset all parameters to factory defaults.
-    /// Returns FlashResult code.
-    /// </summary>
-    public byte FactoryReset()
-    {
-        return Action(VC.STORE.FACTORY_RESET, 0, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Flash, FlashResult.ErrWrite);
     }
 
     /// <summary>
@@ -1337,37 +1257,6 @@ public partial class DspDevice : ObservableObject, IDisposable
     public bool SetDecodeConfig(DecodeConfig config) =>
         ControlTransferOut(VC.INPUT.DECODE_CONFIG, 0, config.ToBytes());
 
-    // ── Bluetooth input (RADIO page, radio builds) ──
-
-    /// <summary>RADIO.PRESENCE byte 0: true when a radio is fitted. Every 1.1.7
-    /// board carries the RADIO page, a plain Pico included, so the page existing
-    /// says nothing. Null when the board does not answer.</summary>
-    public bool? GetRadioPresent() =>
-        ControlTransferIn(VC.RADIO.PRESENCE, 0, 8) is { Length: > 0 } r ? r[0] != 1 : null;
-
-    /// <summary>RADIO.BT_CONFIG: stored, flags, queued, 0. Null when not answered.</summary>
-    public BluetoothConfig? GetBluetoothConfig() =>
-        ControlTransferIn(VC.RADIO.BT_CONFIG, 0, 4) is { } r ? BluetoothConfig.FromReply(r) : null;
-
-    public BluetoothLive? GetBluetoothLive() =>
-        ControlTransferIn(VC.RADIO.BT_AUDIO_STATUS, 0, 256) is { } r ? BluetoothLive.FromStatus(r) : null;
-
-    /// <summary>Store the Bluetooth switches. The caller words a refusal (the
-    /// firmware refuses turning the sink off while it is the source: VC_ERR_STATE).</summary>
-    public LinkStatus SetBluetoothConfig(byte raw) => SetAndWait(VC.RADIO.BT_CONFIG, 0, new[] { raw });
-
-    /// <summary>RADIO.WIFI_FORGET with a scope (2 = every Bluetooth pairing).</summary>
-    public LinkStatus ForgetWireless(byte scope) => SetAndWait(VC.RADIO.WIFI_FORGET, 0, new[] { scope });
-
-    /// <summary>RADIO.WIFI_STATUS byte 3 bit 2: a radio settings flash write is
-    /// still queued. Null when not answered.</summary>
-    public bool? GetRadioWritePending() =>
-        ControlTransferIn(VC.RADIO.WIFI_STATUS, 0, 40) is { Length: >= 4 } r ? (r[3] & 0x04) != 0 : null;
-
-    /// <summary>INPUT.SOURCE with the device's verdict, for a source whose
-    /// refusal the caller words (Bluetooth switched off meanwhile).</summary>
-    public LinkStatus SetInputSourceStatus(InputSource source) => SetAndWait(VC.INPUT.SOURCE, 0, new[] { (byte)source });
-
     /// <summary>INPUT.SPDIF_RX_BITSTREAM_STATUS: what the S/PDIF receiver sees.</summary>
     public SpdifBitstreamStatus? GetBitstreamStatus() =>
         ControlTransferIn(VC.INPUT.SPDIF_RX_BITSTREAM_STATUS, 0, BitstreamDecode.StatusSize) is { } r
@@ -1704,6 +1593,7 @@ public partial class DspDevice : ObservableObject, IDisposable
                 ushort size   = BitConverter.ToUInt16(buf, 6);
                 var source    = (ParamSource)buf[8];
                 if (12 + size > len) return;
+                if (source == ParamSource.Automation) AutomaticChangeNotified?.Invoke(this, offset);
 
                 // EQ band change: offset inside WireBulkParams.eq[][], size 16.
                 // Single source of truth for layout/decoding is BulkParamsParser.
@@ -1740,24 +1630,23 @@ public partial class DspDevice : ObservableObject, IDisposable
                         Origin = origin
                     });
                 }
-                // Crossover band change (V11+): offset inside
-                // WireBulkParams.crossovers (WireBandParams[11][4]), size 16.
-                // Reports the LOCAL crossover band (0..3); the subscriber maps
-                // it back to wire band 20..23 if needed.
+                // Crossover band change: one row of 4 bands per output. Reports
+                // the LOCAL crossover band (0..3); the subscriber maps it back
+                // to wire band 20..23 if needed.
                 else if (size == BulkParamsParser.WireBandSize
                     && offset >= CrossoverWireOffset
                     && offset <  CrossoverWireOffset
-                                 + BulkParamsParser.WireMaxChannels
+                                 + BulkParamsParser.WireMaxOutputChannels
                                  * CrossoverBandCount
                                  * BulkParamsParser.WireBandSize
                     && (offset - CrossoverWireOffset)
                        % BulkParamsParser.WireBandSize == 0)
                 {
                     int flat = (offset - CrossoverWireOffset) / BulkParamsParser.WireBandSize;
-                    int ch = flat / CrossoverBandCount;
+                    int output = flat / CrossoverBandCount;
                     int local = flat % CrossoverBandCount;
-                    int appCh = ChannelMap.WireToApp(ch, NumInputChannels);
-                    if (appCh < 0) return; // crossover only lives on output channels
+                    int appCh = ChannelMap.WireToApp(NumInputChannels + output, NumInputChannels);
+                    if (appCh < 0) return;
                     var bandBuf = new byte[BulkParamsParser.WireBandSize];
                     Buffer.BlockCopy(buf, 12, bandBuf, 0, BulkParamsParser.WireBandSize);
                     var fp = BulkParamsParser.ParseBand(bandBuf, 0);
@@ -1790,7 +1679,7 @@ public partial class DspDevice : ObservableObject, IDisposable
                         Origin = origin
                     });
                 }
-                // Active input source switch: offset == input_config.input_source, size 1.
+                // Active input source switch.
                 else if (size == 1 && offset == InputSourceWireOffset)
                 {
                     InputSourceNotified?.Invoke(this, (InputSource)buf[12]);
@@ -1831,6 +1720,7 @@ public partial class DspDevice : ObservableObject, IDisposable
                 // A restore or a board that rebooted behind a hub: the pin
                 // generation proves nothing, so re-read regardless.
                 PinMap.RequestRefresh(force: true);
+                if (buf[4] == (byte)ParamSource.Preset) Interlocked.Increment(ref _presetLoads);
                 BulkInvalidated?.Invoke(this, (ParamSource)buf[4]);
                 break;
 
@@ -1870,6 +1760,10 @@ public partial class DspDevice : ObservableObject, IDisposable
                     DeviceNameText.Decode(buf.AsSpan(8, DeviceNameText.FieldLength)), (ParamSource)buf[5], origin));
                 break;
 
+            case 0x18: // SAVE_STATE
+                if (DeviceSaveState.FromNotification(buf.AsSpan(0, len)) is { } save) SaveStateNotified?.Invoke(this, save);
+                break;
+
             case 0x07: // SIGGEN_STATE
             case 0x08: // ADAT (output) STATE
             case 0x09: // I2S_SLAVE_STATE
@@ -1898,7 +1792,7 @@ public partial class DspDevice : ObservableObject, IDisposable
     #endregion
 
     /// <summary>
-    /// Fetch all DSP parameters (the WireBulkParams blob, 6136 bytes at V32).
+    /// Fetch all DSP parameters (the WireBulkParams blob).
     /// How depends on the link: over USB it is read in chunks (WinUSB caps a
     /// control transfer at 4096 bytes); over DSPi Link as one 0xA0, or from
     /// the hub's snapshot. Null on any failure; the caller retries the fetch.
@@ -2110,311 +2004,6 @@ public partial class DspDevice : ObservableObject, IDisposable
     {
         var r = ControlTransferIn(VC.OUTPUT.ADAT_TX_STATUS, 0, AdatStatus.WireSize);
         return r == null ? null : AdatStatus.FromBytes(r);
-    }
-
-    // ── Control surfaces + IR remote (0x84–0x8F, 0x9D/0x9E) ──────────────────
-    //
-    // Binding/name/IR-command SETs are deferred: the OUT (or write-as-read GET)
-    // latches into a single-deep pending buffer and firmware immediately records
-    // CS_STATUS_PENDING; the 1 kHz loop runs the apply and overwrites with the
-    // real verdict. The host polls GetCsStatus until LastSlot names the op and
-    // LastStatus leaves Pending. Every deferred op (binding, name, IR cmd, group,
-    // macro header, macro step, save, revert) shares one LastStatus/LastSlot
-    // channel — serialize them. LastSlot tags: the plain slot for a binding or
-    // name, 0x40|idx for a group, 0x60|idx for a macro, 0x80|sub for an IR
-    // command, 0xFF for save/revert.
-
-    /// <summary>Read the caps header + type table (0x86 wValue 0xFFFF). Null if the
-    /// firmware STALLs (older firmware without the feature). Request generously so a
-    /// larger future type table still fits (parse is length-tolerant).</summary>
-    public CsCapsHeader? GetCsCaps()
-    {
-        var r = ControlTransferIn(VC.CS.CAPS, 0, 64);
-        return r == null ? null : CsCapsHeader.FromBytes(r);
-    }
-
-    /// <summary>Read one noun's 12-byte descriptor (0x86 wValue = noun index).</summary>
-    public CsNounDesc? GetCsNounDesc(int noun)
-    {
-        var r = ControlTransferIn(VC.CS.NOUN_DESC, (ushort)(noun & 0xFF), CsNounDesc.WireSize);
-        return r == null ? null : CsNounDesc.FromBytes(r);
-    }
-
-    /// <summary>Every slot's aux on/off flag and 8.8 level (0x05, wValue 0xFFFF;
-    /// zeros on slots that hold no aux output). Null on transfer failure.</summary>
-    public (bool[] On, ushort[] LevelQ8)? GetCsAuxStates()
-    {
-        var r = ControlTransferIn(VC.CS.AUX_ALL, 0, 3 * CsLimits.MaxBindings);
-        if (r == null || r.Length < 3 * CsLimits.MaxBindings) return null;
-        var on = new bool[CsLimits.MaxBindings];
-        var level = new ushort[CsLimits.MaxBindings];
-        for (int i = 0; i < CsLimits.MaxBindings; i++)
-        {
-            on[i] = r[i] != 0;
-            level[i] = BitConverter.ToUInt16(r, CsLimits.MaxBindings + 2 * i);
-        }
-        return (on, level);
-    }
-
-    /// <summary>Switch an aux output on or off now (0x04). Not persisted; false if
-    /// the slot holds no live aux output.</summary>
-    public bool SetCsAuxState(int slot, bool on) =>
-        ControlTransferOut(VC.CS.AUX_STATE, (ushort)(slot & 0xFF), new[] { (byte)(on ? 1 : 0) });
-
-    /// <summary>Set a dimmable aux output's level now (0x06), 8.8 percent,
-    /// clamped to 100 % by the device. AUX_PWM only.</summary>
-    public bool SetCsAuxLevel(int slot, ushort levelQ8) =>
-        ControlTransferOut(VC.CS.AUX_LEVEL, (ushort)(slot & 0xFF), BitConverter.GetBytes(levelQ8));
-
-    /// <summary>Read the live 24-byte binding for a slot (0x85).</summary>
-    public CsBinding? GetCsBinding(int slot)
-    {
-        var r = ControlTransferIn(VC.CS.BINDING, (ushort)(slot & 0xFF), CsBinding.WireSize);
-        return r == null ? null : CsBinding.FromBytes(r);
-    }
-
-    /// <summary>Read the live 41-byte status packet (0x87). Null on transfer failure.
-    /// A pre-caps-v6 firmware answers 32 bytes; the parse handles both.</summary>
-    public CsStatusPacket? GetCsStatus()
-    {
-        var r = ControlTransferIn(VC.CS.STATUS, 0, 41);
-        return r == null ? null : CsStatusPacket.FromBytes(r);
-    }
-
-    /// <summary>Read a slot's live name (0x8C), NUL-terminated. "" if unset.</summary>
-    public string GetCsName(int slot) => TryGetCsName(slot) ?? "";
-
-    /// <summary>As <see cref="GetCsName"/>, but null when the read failed
-    /// rather than "" (which is also an unnamed slot).</summary>
-    public string? TryGetCsName(int slot)
-    {
-        var r = ControlTransferIn(VC.CS.SLOT_NAME, (ushort)(slot & 0xFF), CsLimits.NameLen);
-        if (r == null) return null;
-        int len = System.Array.IndexOf(r, (byte)0);
-        if (len < 0) len = r.Length;
-        return System.Text.Encoding.UTF8.GetString(r, 0, len);
-    }
-
-    /// <summary>Read a live 16-byte IR command sub-slot (0x8E).</summary>
-    public IrCommand? GetCsIrCommand(int sub)
-    {
-        var r = ControlTransferIn(VC.CS.IR_CMD, (ushort)(sub & 0xFF), IrCommand.WireSize);
-        return r == null ? null : IrCommand.FromBytes(r);
-    }
-
-    /// <summary>Poll GetCsStatus until the deferred op for <paramref name="expectedSlot"/>
-    /// resolves (LastSlot matches and LastStatus != Pending), or a ~600 ms budget
-    /// elapses. Returns the resolved CS status byte (or Pending if it never settled,
-    /// 0xFF on a status-read failure). Blocks — call off the UI thread.</summary>
-    public byte PollCsDeferred(byte expectedSlot)
-    {
-        for (int i = 0; i < 30; i++)
-        {
-            var st = GetCsStatus();
-            if (st == null) return 0xFF;
-            if (st.LastSlot == expectedSlot && st.LastStatus != CsStatus.Pending)
-                return st.LastStatus;
-            System.Threading.Thread.Sleep(20);
-        }
-        return CsStatus.Pending;
-    }
-
-    /// <summary>Stage a binding (0x84 OUT) and wait for the deferred apply. Returns
-    /// the CS status byte.</summary>
-    public byte SetCsBinding(int slot, CsBinding binding)
-    {
-        if (!ControlTransferOut(VC.CS.BINDING, (ushort)(slot & 0xFF), binding.ToBytes()))
-            return 0xFF;
-        return PollCsDeferred((byte)(slot & 0xFF));
-    }
-
-    /// <summary>Stage a slot name (0x8B OUT). Empty clears the name (single NUL —
-    /// an empty payload is rejected). Truncated to 31 UTF-8 bytes + NUL.</summary>
-    public byte SetCsName(int slot, string name)
-    {
-        byte[] payload;
-        if (string.IsNullOrEmpty(name))
-        {
-            payload = new byte[] { 0 };
-        }
-        else
-        {
-            var raw = System.Text.Encoding.UTF8.GetBytes(name);
-            int len = System.Math.Min(raw.Length, CsLimits.NameLen - 1);
-            payload = new byte[len + 1];
-            System.Array.Copy(raw, payload, len);
-            // payload[len] stays 0 (NUL terminator)
-        }
-        if (!ControlTransferOut(VC.CS.SLOT_NAME, (ushort)(slot & 0xFF), payload))
-            return 0xFF;
-        return PollCsDeferred((byte)(slot & 0xFF));
-    }
-
-    /// <summary>Stage an IR command sub-slot (0x8D OUT) and wait for the apply.
-    /// The poll key is 0x80|sub.</summary>
-    public byte SetCsIrCommand(int sub, IrCommand cmd)
-    {
-        if (!ControlTransferOut(VC.CS.IR_CMD, (ushort)(sub & 0xFF), cmd.ToBytes()))
-            return 0xFF;
-        return PollCsDeferred((byte)(CsLimits.LastSlotIrFlag | (sub & 0x7F)));
-    }
-
-    /// <summary>Persist the whole live config to flash (0x9D) and wait for the
-    /// deferred write (poll key 0xFF).</summary>
-    public byte CsSave()
-    {
-        if (SetAndWait(VC.CS.SAVE) != LinkStatus.Ok) return 0xFF;
-        return PollCsDeferred(CsLimits.LastSlotSave);
-    }
-
-    /// <summary>Discard the live preview and re-apply the stored config (0x9E).</summary>
-    public byte CsRevert()
-    {
-        if (SetAndWait(VC.CS.REVERT) != LinkStatus.Ok) return 0xFF;
-        return PollCsDeferred(CsLimits.LastSlotSave);
-    }
-
-    // ── Control-surface groups and macros (0x20–0x26, caps v9) ───────────────
-
-    /// <summary>Read one live 40-byte target group (0x21). Null on transfer failure
-    /// or a pre-caps-v9 firmware (which STALLs).</summary>
-    public CsGroup? GetCsGroup(int idx)
-    {
-        var r = ControlTransferIn(VC.CS.GROUP, (ushort)(idx & 0xFF), CsGroup.WireSize);
-        return r == null ? null : CsGroup.FromBytes(r);
-    }
-
-    /// <summary>Stage a target group (0x20 OUT) and wait for the deferred apply.
-    /// The poll key is 0x40|idx. An all-zero record clears the slot.</summary>
-    public byte SetCsGroup(int idx, CsGroup group)
-    {
-        if (!ControlTransferOut(VC.CS.GROUP, (ushort)(idx & 0xFF), group.ToBytes()))
-            return 0xFF;
-        return PollCsDeferred((byte)(CsLimits.LastSlotGroupFlag | (idx & 0x3F)));
-    }
-
-    /// <summary>Read one live 132-byte macro, steps included (0x23).</summary>
-    public CsMacro? GetCsMacro(int idx)
-    {
-        var r = ControlTransferIn(VC.CS.MACRO, (ushort)(idx & 0xFF), CsMacro.WireSize);
-        return r == null ? null : CsMacro.FromBytes(r);
-    }
-
-    /// <summary>Stage a macro header — name and step count (0x22 OUT). Poll key
-    /// 0x60|idx. Write the steps first so a concurrent fire never sees a count
-    /// past the written steps.</summary>
-    public byte SetCsMacroHeader(int idx, CsMacro macro)
-    {
-        byte key = (byte)(CsLimits.LastSlotMacroFlag | (idx & 0x1F));
-        return SetCsDeferredWithRetry(VC.CS.MACRO_HEADER, (ushort)(idx & 0xFF),
-                                      macro.HeaderToBytes(), key);
-    }
-
-    /// <summary>Stage one macro step (0x24 OUT, wValue = (step &lt;&lt; 8) | macro).
-    /// An all-zero record clears it. Poll key 0x60|macro, shared with the header.</summary>
-    public byte SetCsMacroStep(int idx, int step, CsMacroStep value)
-    {
-        ushort wValue = (ushort)(((step & 0xFF) << 8) | (idx & 0xFF));
-        byte key = (byte)(CsLimits.LastSlotMacroFlag | (idx & 0x1F));
-        return SetCsDeferredWithRetry(VC.CS.MACRO_STEP, wValue, value.ToBytes(), key);
-    }
-
-    /// <summary>Stage a deferred CS SET, retrying on BUSY. Writing a whole macro
-    /// is a burst of same-key SETs, and the poll can only key off the shared
-    /// LastStatus/LastSlot pair: if the firmware hasn't picked up the previous
-    /// handoff yet, the poll can read that one's verdict and let the next SET land
-    /// on a still-occupied pending slot. BUSY explicitly means "retry shortly".</summary>
-    private byte SetCsDeferredWithRetry(VendorCommand request, ushort wValue, byte[] payload, byte pollKey)
-    {
-        byte status = CsStatus.Busy;
-        for (int attempt = 0; attempt < 4 && status == CsStatus.Busy; attempt++)
-        {
-            if (attempt > 0) System.Threading.Thread.Sleep(10);
-            if (!ControlTransferOut(request, wValue, payload)) return 0xFF;
-            status = PollCsDeferred(pollKey);
-        }
-        return status;
-    }
-
-    /// <summary>Fire a macro (0x25). Immediate, not deferred: false means the
-    /// firmware STALLed (bad index or step count), with the reason left in the
-    /// status packet.</summary>
-    public bool CsMacroFire(int idx) =>
-        SetAndWait(VC.CS.MACRO_FIRE, (ushort)(idx & 0xFF)) == LinkStatus.Ok;
-
-    /// <summary>Cancel the running macro (0x25 wValue 0xFFFF). Remaining steps are
-    /// dropped; anything already dispatched stands.</summary>
-    public void CsMacroCancel() =>
-        Set(VC.CS.MACRO_CANCEL);
-
-    /// <summary>Read the 24-byte group/macro status packet (0x26). Null on a
-    /// pre-caps-v9 firmware.</summary>
-    public CsExtStatusPacket? GetCsExtStatus()
-    {
-        var r = ControlTransferIn(VC.CS.EXT_STATUS, 0, CsExtStatusPacket.WireSize);
-        return r == null ? null : CsExtStatusPacket.FromBytes(r);
-    }
-
-    // -- Control-surface I2C display (0x27-0x2B, caps v10) --------------------
-
-    /// <summary>Read the display config and the device's own page / model limits
-    /// (0x28). Null on transfer failure or a pre-v10 firmware, which STALLs.</summary>
-    public CsDisplayCfgRead? GetCsDisplayCfg()
-    {
-        // The 1.1.6 reply was the 4-byte caps then the 12-byte config; 1.1.7
-        // splits them into CS.DISPLAY_CAPS and CS.DISPLAY_CONFIG.
-        if (ControlTransferIn(VC.CS.DISPLAY_CAPS, 0, 4) is not { Length: >= 4 } caps) return null;
-        if (ControlTransferIn(VC.CS.DISPLAY_CONFIG, 0, CsDisplayCfg.GetWireSize - 4) is not { } cfg) return null;
-        return CsDisplayCfgRead.FromBytes([.. caps.AsSpan(0, 4), .. cfg]);
-    }
-
-    /// <summary>Read one live 4-byte page record (0x2A).</summary>
-    public CsDisplayPage? GetCsDisplayPage(int index)
-    {
-        var r = ControlTransferIn(VC.CS.DISPLAY_PAGE, (ushort)(index & 0xFF), CsDisplayPage.WireSize);
-        return r == null ? null : CsDisplayPage.FromBytes(r);
-    }
-
-    /// <summary>Read the live 8-byte panel state (0x2B): whether it came up, what
-    /// it is showing, and the running I2C abort count.</summary>
-    public CsDisplayStatus? GetCsDisplayStatus()
-    {
-        var r = ControlTransferIn(VC.CS.DISPLAY_STATUS, 0, CsDisplayStatus.WireSize);
-        return r == null ? null : CsDisplayStatus.FromBytes(r);
-    }
-
-    /// <summary>Stage the display config (0x27 OUT) and wait for the deferred
-    /// apply, which reports under the bare 0x50 tag.</summary>
-    public byte SetCsDisplayCfg(CsDisplayCfg cfg)
-    {
-        if (!ControlTransferOut(VC.CS.DISPLAY_CONFIG, 0, cfg.ToBytes()))
-            return CsStatus.Busy;
-        return PollCsDeferred(CsLimits.LastSlotDisplayFlag);
-    }
-
-    /// <summary>Stage one display page (0x29 OUT; an all-zero record clears it) and
-    /// wait for the apply, reported under 0x50 | page.</summary>
-    public byte SetCsDisplayPage(int index, CsDisplayPage page)
-    {
-        if (!ControlTransferOut(VC.CS.DISPLAY_PAGE, (ushort)(index & 0xFF), page.ToBytes()))
-            return CsStatus.Busy;
-        return PollCsDeferred((byte)(CsLimits.LastSlotDisplayFlag | (index & 0x0F)));
-    }
-
-    /// <summary>Arm IR learn (0x8F wValue=1). False if the firmware STALLs (no live
-    /// IR receiver → CS_STATUS_NO_IR).</summary>
-    public bool CsIrLearnArm() =>
-        SetAndWait(VC.CS.IR_LEARN_ARM) == LinkStatus.Ok;
-
-    /// <summary>Cancel IR learn (0x8F wValue=0).</summary>
-    public void CsIrLearnCancel() =>
-        Set(VC.CS.IR_LEARN_CANCEL);
-
-    /// <summary>Read the IR-learn result (0x8F wValue=2). Null on transfer failure.</summary>
-    public CsIrLearnResult? CsIrLearnRead()
-    {
-        var r = ControlTransferIn(VC.CS.IR_LEARN_STATUS, 0, CsIrLearnResult.WireSize);
-        return r == null ? null : CsIrLearnResult.FromBytes(r);
     }
 
     // ── UART / I2C control interfaces (0xF5–0xF9) ────────────────────────────
@@ -2925,140 +2514,6 @@ public partial class DspDevice : ObservableObject, IDisposable
     public bool ResetBufferStats()
     {
         return SetAndWait(VC.SYS.STATS_RESET, 0, [1]) == LinkStatus.Ok;
-    }
-
-    #endregion
-
-    #region Preset Commands
-
-    /// <summary>
-    /// Save current parameters to a preset slot (0-9).
-    /// Returns PresetResult code.
-    /// </summary>
-    public byte SavePreset(int slot)
-    {
-        return Action(VC.STORE.PRESET_SAVE, (ushort)slot, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Preset, PresetResult.FlashWriteError);
-    }
-
-    /// <summary>
-    /// Load a preset slot (0-9) into active parameters.
-    /// Returns PresetResult code.
-    /// </summary>
-    public byte LoadPreset(int slot)
-    {
-        return Action(VC.STORE.PRESET_LOAD, (ushort)slot, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Preset, PresetResult.FlashWriteError);
-    }
-
-    /// <summary>
-    /// Delete a preset slot (0-9).
-    /// Returns PresetResult code.
-    /// </summary>
-    public byte DeletePreset(int slot)
-    {
-        return Action(VC.STORE.PRESET_DELETE, (ushort)slot, ReadOnlySpan<byte>.Empty, LegacyStatusFamily.Preset, PresetResult.FlashWriteError);
-    }
-
-    /// <summary>
-    /// Set the name for a preset slot: at most 31 UTF-8 bytes (32-byte buffer,
-    /// null-terminated), cut at a character boundary.
-    /// </summary>
-    public bool SetPresetName(int slot, string name)
-    {
-        var data = new byte[32];
-        var bytes = System.Text.Encoding.UTF8.GetBytes(ChannelNameLimit.Fit(name));
-        Array.Copy(bytes, data, Math.Min(bytes.Length, 31));
-        return ControlTransferOut(VC.STORE.PRESET_NAME, (ushort)slot, data);
-    }
-
-    /// <summary>
-    /// Get the name for a preset slot. Returns null on failure.
-    /// </summary>
-    public string? GetPresetName(int slot)
-    {
-        var response = ControlTransferIn(VC.STORE.PRESET_NAME, (ushort)slot, 32);
-        if (response == null || response.Length < 1) return null;
-        return System.Text.Encoding.UTF8.GetString(response).TrimEnd('\0');
-    }
-
-    /// <summary>
-    /// Get the currently active preset slot. Returns -1 if no preset is active.
-    /// </summary>
-    public int GetActivePreset()
-    {
-        var response = ControlTransferIn(VC.STORE.PRESET_ACTIVE, 0, 1);
-        if (response == null || response.Length < 1) return -1;
-        return response[0] == 0xFF ? -1 : response[0];
-    }
-
-    /// <summary>
-    /// Get the full preset directory: occupied mask, startup config, last active, include-pins.
-    /// GET_DIR (0x95) returns 7 bytes on V12+ firmware (adds include_master_volume at byte 6)
-    /// and 6 bytes on earlier firmware. Request 7 so newer firmware doesn't overflow the
-    /// host's buffer (WinUSB treats a device-overrun as a babble error and fails the transfer).
-    /// </summary>
-    public PresetDirectoryInfo? GetPresetDirectory()
-    {
-        var response = ControlTransferIn(VC.STORE.DIRECTORY, 0, 7);
-        if (response == null || response.Length < 6) return null;
-        return new PresetDirectoryInfo
-        {
-            OccupiedMask = BitConverter.ToUInt16(response, 0),
-            StartupMode = response[2],
-            DefaultSlot = response[3],
-            LastActiveSlot = response[4],
-            OutputConfigMode = response[5],
-            MasterVolumeMode = response.Length >= 7 ? response[6] : (byte)0
-        };
-    }
-
-    /// <summary>
-    /// Set preset startup mode and default slot.
-    /// Mode: 0=last used, 1=specific slot, 2=factory defaults.
-    /// </summary>
-    public bool SetPresetStartup(byte mode, byte defaultSlot)
-    {
-        return ControlTransferOut(VC.STORE.STARTUP, 0, new[] { mode, defaultSlot });
-    }
-
-    /// <summary>
-    /// Set output-config persistence mode. 0 = independent (IO config is
-    /// device-global, applied at boot only, persisted via SaveOutputConfig);
-    /// 1 = with preset (IO travels with each preset slot). Firmware clamps
-    /// other values to independent. See output_config_independent_load_spec.md.
-    /// </summary>
-    public bool SetOutputConfigMode(byte mode)
-    {
-        return ControlTransferOut(VC.STORE.OUTPUT_CONFIG_MODE, 0, new[] { mode });
-    }
-
-    /// <summary>
-    /// Get the current output-config persistence mode. Returns null on failure.
-    /// </summary>
-    public byte? GetOutputConfigMode()
-    {
-        var response = ControlTransferIn(VC.STORE.OUTPUT_CONFIG_MODE, 0, 1);
-        if (response == null || response.Length < 1) return null;
-        return response[0];
-    }
-
-    /// <summary>
-    /// Clear all presets by deleting each slot individually.
-    /// Returns PresetResult code (first failure, or Ok if all succeed).
-    /// </summary>
-    public byte ClearAllPresets()
-    {
-        for (int i = 0; i < 10; i++)
-        {
-            var result = DeletePreset(i);
-            if (result != PresetResult.Ok && result != PresetResult.SlotEmpty)
-                return result;
-            // Firmware defers each delete to its main loop (~45ms flash erase
-            // with interrupts disabled). Pacing avoids ramming the next control
-            // transfer into a USB blackout window, which otherwise shows up as
-            // a transport failure even though every slot still gets cleared.
-            if (i < 9) System.Threading.Thread.Sleep(50);
-        }
-        return PresetResult.Ok;
     }
 
     #endregion

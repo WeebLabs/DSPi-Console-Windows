@@ -11,8 +11,7 @@ namespace DSPiConsole.Services;
 /// backup lacks is left alone whatever its option says.</summary>
 public sealed class DeviceBackupRestoreOptions
 {
-    /// <summary>The stored presets, the startup slot, the persistence modes,
-    /// the active preset and its unsaved changes, and the saved master volume.</summary>
+    /// <summary>The stored presets, the startup slot and the active preset.</summary>
     public bool Presets { get; set; } = true;
 
     /// <summary>Remove presets the device has in slots the backup leaves
@@ -21,11 +20,12 @@ public sealed class DeviceBackupRestoreOptions
     public bool RemovePresetsNotInBackup { get; set; } = true;
 
     /// <summary>Output pins and types, clocking, input wiring, limiters and
-    /// decode settings. When off, every restored preset keeps this board's own
-    /// wiring.</summary>
+    /// decode settings. When off, the device keeps its own, also for presets
+    /// that had wiring of their own.</summary>
     public bool HardwareIo { get; set; } = true;
 
-    /// <summary>The board name, the input source names and the output latency.</summary>
+    /// <summary>The board name, the input source names, the master volume, when
+    /// settings are saved, and the output latency.</summary>
     public bool DeviceSettings { get; set; } = true;
 
     public bool ControlSurfaces { get; set; } = true;
@@ -84,6 +84,18 @@ public sealed class DeviceBackupRestoreReport
 
     /// <summary>Presets removed because the backup left their slots empty.</summary>
     public List<string> PresetsRemoved { get; } = new();
+
+    /// <summary>Something could not be put back after the run.</summary>
+    public bool PutBackIncomplete { get; private set; }
+
+    /// <summary>The device went away while it was muted.</summary>
+    public bool StaysMuted { get; set; }
+
+    public void PutBackFailed(string line)
+    {
+        PutBackIncomplete = true;
+        Fail(line);
+    }
 
     private readonly CountedLines _skipped = new();
     private readonly CountedLines _failed = new();
@@ -166,24 +178,22 @@ public sealed class DeviceBackupRestoreReport
 /// <summary>How long each wait may take. A board on Wi-Fi or behind a DSPi
 /// Link hub gets more time for every round trip and notification.</summary>
 public sealed record DeviceBackupTiming(
-    TimeSpan Reload,         // a preset load or reset, until its re-read has landed
-    TimeSpan SourceSettle,   // a load's input source switch, which follows its re-read
-    TimeSpan WriteSettle,    // writes in flight before a save snapshots the state
-    TimeSpan Flash,          // a deferred flash write showing in the directory
+    TimeSpan SourceSettle,   // a load's input source or pin change, which follows its re-read
+    TimeSpan WriteSettle,    // writes in flight before a save stores the state
     TimeSpan LockRenewAfter, // hubs drop a lock after 60 s (spec 7.7)
     TimeSpan SourceLand)     // a restored preset's input source reading back active before its save
 {
     // A lock is renewed every 20 s, checked between steps and inside the
     // long ones, so even a slow step leaves a wide margin before the 60 s cap.
     // A source switch waits for the fade and the DAC mute hold (up to 500 ms)
-    // and, in with-preset IO mode, behind the pin changes applied just before.
+    // and, for a preset with wiring of its own, the pin changes before it.
     public static readonly DeviceBackupTiming Usb = new(
-        TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(1.5), TimeSpan.FromMilliseconds(150),
-        TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(4));
+        TimeSpan.FromMilliseconds(600), TimeSpan.FromMilliseconds(150),
+        TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(4));
 
     public static readonly DeviceBackupTiming Network = new(
-        TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(2.5), TimeSpan.FromMilliseconds(600),
-        TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(8));
+        TimeSpan.FromSeconds(1.5), TimeSpan.FromMilliseconds(600),
+        TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(8));
 }
 
 /// <summary>The device a restore writes to, as read when it starts.</summary>
@@ -192,41 +202,21 @@ public sealed record DeviceBackupTarget
     public int SlotCount { get; init; } = 10;
     public ushort OccupiedMask { get; init; }
     public int ActiveSlot { get; init; }
-    public byte OutputConfigMode { get; init; } = 1;
-    public byte MasterVolumeMode { get; init; }
     public byte StartupMode { get; init; }
     public byte DefaultSlot { get; init; }
-
-    // What the firmware implements (SYS.PAGE_COMMANDS).
-    public bool CanSetOutputConfigMode { get; init; } = true;
-    public bool CanSetMasterVolumeMode { get; init; } = true;
-    public bool CanSaveMasterVolume { get; init; } = true;
-    public bool CanSaveOutputConfig { get; init; } = true;
-    public bool CanSetStartup { get; init; } = true;
-    public bool CanFactoryReset { get; init; } = true;
-    public bool CanSavePresets { get; init; } = true;
-    public bool CanLoadPresets { get; init; } = true;
-    public bool CanDeletePresets { get; init; } = true;
 
     public bool IsOccupied(int slot) => slot >= 0 && slot < 16 && (OccupiedMask & (1 << slot)) != 0;
 }
 
 public enum DeviceBackupStepKind
 {
-    /// <summary>STORE.OUTPUT_CONFIG_MODE (Value).</summary>
-    OutputConfigMode,
-    /// <summary>ROUTE.MASTER_VOLUME_MODE (Value).</summary>
-    MasterVolumeMode,
-    /// <summary>The radio settings inputs depend on (Bluetooth, AirPlay),
+    /// <summary>The radio settings inputs depend on (Bluetooth, AirPlay, VBAN),
     /// before any preset selects one (DeviceBackupService.Sections.cs).</summary>
     WirelessInputs,
-    /// <summary>Independent output-config mode: the device-wide IO, applied
-    /// once from Document before the presets.</summary>
-    IndependentOutputConfig,
-    /// <summary>The independent-mode startup master volume (Db), saved with
-    /// MASTER_VOLUME_SAVE.</summary>
-    SavedMasterVolume,
-    /// <summary>Reset, apply Preset's document, save it to its slot.</summary>
+    /// <summary>The device's own inputs, outputs and pins, with its limiters and
+    /// decode settings (Hardware), before the presets that use them.</summary>
+    Hardware,
+    /// <summary>Reset the sound, apply Preset's document, save it to its slot.</summary>
     RestorePreset,
     /// <summary>Delete Slot.</summary>
     RemovePreset,
@@ -234,13 +224,9 @@ public enum DeviceBackupStepKind
     StartupSlot,
     /// <summary>Load Slot, the backup's active preset.</summary>
     LoadActivePreset,
-    /// <summary>Apply Document (the backup's unsaved state) and leave it unsaved.</summary>
+    /// <summary>Apply Document (a version 1 backup's unsaved state) and leave it unsaved.</summary>
     ApplyUnsavedChanges,
-    /// <summary>The live master volume in independent mode (Db).</summary>
-    IndependentMasterVolume,
-    /// <summary>STORE.OUTPUT_CONFIG_SAVE of the live IO.</summary>
-    SaveOutputConfig,
-    /// <summary>Board name, input source names, output latency.</summary>
+    /// <summary>Names, master volume, when settings are saved, output latency.</summary>
     DeviceSettings,
     /// <summary>Control Surfaces, control interfaces and the network part of
     /// wireless (DeviceBackupService.Sections.cs).</summary>
@@ -251,7 +237,6 @@ public sealed record DeviceBackupStep(
     DeviceBackupStepKind Kind,
     int Slot = -1,
     int Value = 0,
-    float Db = 0f,
     DeviceBackupPreset? Preset = null,
     PresetDocument? Document = null)
 {
@@ -261,7 +246,7 @@ public sealed record DeviceBackupStep(
     {
         DeviceBackupStepKind.RestorePreset => 8,
         DeviceBackupStepKind.LoadActivePreset or DeviceBackupStepKind.ApplyUnsavedChanges
-            or DeviceBackupStepKind.IndependentOutputConfig => 3,
+            or DeviceBackupStepKind.Hardware => 3,
         _ => 1,
     };
 }
@@ -271,16 +256,10 @@ public sealed record DeviceBackupStep(
 /// backup, the options and what the target device reported, and notes in the
 /// report every part it can't restore.
 ///
-/// The modes come first, since they decide what a preset save stores and
-/// what a load or reset touches; then the radio settings inputs depend on,
-/// so every input a preset selects is there. In independent output-config mode the
-/// device-wide IO is applied before the presets: loads and resets leave it
-/// alone in that mode, so it holds through them, and each preset's input
-/// source then finds its input switched on. The saved master volume goes
-/// early for the same reason: the live value it passes through is replaced by
-/// each preset (with-preset mode) or set at the end (independent mode). Then
-/// each preset, removals, the startup slot, the active preset and its unsaved
-/// changes, and the independent values that a preset load must not clobber.
+/// The radio settings come first, so that every input a preset selects is there,
+/// then the device's own wiring, which the presets run on. Then each preset,
+/// removals, the startup slot and the active preset. Loading that one may
+/// change the volume, so the device settings follow it.
 /// </summary>
 public static class DeviceBackupPlan
 {
@@ -293,96 +272,21 @@ public static class DeviceBackupPlan
         bool presets = options.Presets;
         int slots = target.SlotCount;
 
-        // ── Persistence modes ──
-        byte ioMode = target.OutputConfigMode;
-        byte volumeMode = target.MasterVolumeMode;
-        if (presets && dir?.OutputConfigMode is int om)
-        {
-            byte want = om == 1 ? (byte)1 : (byte)0;   // the firmware stores anything else as independent
-            if (want != ioMode)
-            {
-                if (target.CanSetOutputConfigMode)
-                {
-                    steps.Add(new DeviceBackupStep(DeviceBackupStepKind.OutputConfigMode, Value: want));
-                    ioMode = want;
-                }
-                else report.Skip("Output configuration mode (not supported by this firmware)");
-            }
-        }
-        if (presets && dir?.MasterVolumeMode is int mm)
-        {
-            byte want = mm == 1 ? (byte)1 : (byte)0;
-            if (want != volumeMode)
-            {
-                if (target.CanSetMasterVolumeMode)
-                {
-                    steps.Add(new DeviceBackupStep(DeviceBackupStepKind.MasterVolumeMode, Value: want));
-                    volumeMode = want;
-                }
-                else report.Skip("Master volume mode (not supported by this firmware)");
-            }
-        }
-
-        // Bluetooth and AirPlay before anything selects an input: a preset
+        // Wireless inputs before anything selects an input: a preset
         // whose input is Bluetooth must find it on, or it is saved on USB.
         if (options.Wireless && doc.Wireless != null)
             steps.Add(new DeviceBackupStep(DeviceBackupStepKind.WirelessInputs));
+        if (options.HardwareIo && doc.Hardware != null)
+            steps.Add(new DeviceBackupStep(DeviceBackupStepKind.Hardware));
 
-        // The state the device-wide values come from: what was live when the
-        // backup was taken. Every captured preset carries the same device-wide
-        // values in independent mode (a load leaves them alone), so a preset
-        // stands in when there was no unsaved state.
         var restorable = presets ? RestorablePresets(doc, target, report) : new List<DeviceBackupPreset>();
-        var activePreset = dir?.ActiveSlot is int a ? doc.Presets?.LastOrDefault(p => p.Slot == a && p.Document != null) : null;
-        var liveSource = doc.Live ?? activePreset?.Document
-                         ?? doc.Presets?.FirstOrDefault(p => p.Document != null)?.Document;
-
-        // In with-preset mode the wiring lives in each preset, so without the
-        // presets there is nothing to put it in.
-        if (options.HardwareIo && !presets && ioMode == 1 && liveSource != null)
-            report.Skip("Hardware configuration (this device stores it with each preset, so it is restored with "
-                        + "the presets; tick Presets as well to restore it)");
-
-        bool independentIo = options.HardwareIo && ioMode == 0 && liveSource != null;
-        if (independentIo)
-            steps.Add(new DeviceBackupStep(DeviceBackupStepKind.IndependentOutputConfig, Document: liveSource));
-
-        if (presets && dir?.SavedMasterVolumeDb is float saved)
-        {
-            if (target.CanSaveMasterVolume)
-                steps.Add(new DeviceBackupStep(DeviceBackupStepKind.SavedMasterVolume, Db: saved));
-            else
-                report.Skip("Saved master volume (not supported by this firmware)");
-        }
 
         // ── Presets ──
-        if (restorable.Count > 0)
-        {
-            if (!target.CanSavePresets)
-            {
-                report.Skip("Presets (saving presets is not supported by this firmware)");
-                restorable.Clear();
-            }
-            else
-            {
-                if (!target.CanFactoryReset)
-                    report.Note("This firmware cannot reset its live settings, so each preset was written over the one "
-                                + "before it; a setting the backup does not carry may have carried over.");
-                foreach (var p in OrderForSaving(restorable, target.ActiveSlot))
-                    steps.Add(new DeviceBackupStep(DeviceBackupStepKind.RestorePreset, Slot: p.Slot, Preset: p));
-            }
-        }
-
-        if (presets && options.RemovePresetsNotInBackup && doc.Presets != null && target.CanSavePresets)
-        {
+        foreach (var p in restorable)
+            steps.Add(new DeviceBackupStep(DeviceBackupStepKind.RestorePreset, Slot: p.Slot, Preset: p));
+        if (presets && options.RemovePresetsNotInBackup && doc.Presets != null)
             foreach (int slot in SlotsToRemove(doc, target))
-            {
-                if (target.CanDeletePresets)
-                    steps.Add(new DeviceBackupStep(DeviceBackupStepKind.RemovePreset, Slot: slot));
-                else
-                    report.Skip($"Removing preset {slot + 1} (not supported by this firmware)");
-            }
-        }
+                steps.Add(new DeviceBackupStep(DeviceBackupStepKind.RemovePreset, Slot: slot));
 
         // ── Directory ──
         if (presets && dir != null && (dir.StartupMode != null || dir.DefaultSlot != null))
@@ -394,12 +298,7 @@ public static class DeviceBackupPlan
             else if (def < 0 || def >= slots)
                 report.Skip($"Startup preset (slot {def + 1} is beyond this device's {slots} preset slots)");
             else if (mode != target.StartupMode || def != target.DefaultSlot)
-            {
-                if (target.CanSetStartup)
-                    steps.Add(new DeviceBackupStep(DeviceBackupStepKind.StartupSlot, Slot: def, Value: mode));
-                else
-                    report.Skip("Startup preset (not supported by this firmware)");
-            }
+                steps.Add(new DeviceBackupStep(DeviceBackupStepKind.StartupSlot, Slot: def, Value: mode));
         }
 
         bool activeLoaded = false;
@@ -407,8 +306,6 @@ public static class DeviceBackupPlan
         {
             if (active < 0 || active >= slots)
                 report.Skip($"Active preset (slot {active + 1} is beyond this device's {slots} preset slots)");
-            else if (!target.CanLoadPresets)
-                report.Skip("Active preset (loading presets is not supported by this firmware)");
             else
             {
                 steps.Add(new DeviceBackupStep(DeviceBackupStepKind.LoadActivePreset, Slot: active));
@@ -421,19 +318,6 @@ public static class DeviceBackupPlan
                 steps.Add(new DeviceBackupStep(DeviceBackupStepKind.ApplyUnsavedChanges, Document: doc.Live));
             else
                 report.Skip("Unsaved changes (the preset they belong to could not be selected)");
-        }
-
-        // ── Device-wide values a load must not clobber ──
-        if (presets && volumeMode == 0 && liveSource != null)
-            steps.Add(new DeviceBackupStep(DeviceBackupStepKind.IndependentMasterVolume, Db: liveSource.Global.MasterVolumeDb));
-
-        if (independentIo)
-        {
-            if (target.CanSaveOutputConfig)
-                steps.Add(new DeviceBackupStep(DeviceBackupStepKind.SaveOutputConfig));
-            else
-                report.Skip("Saving the output configuration (not supported by this firmware); "
-                            + "it was applied but lasts only until the device restarts");
         }
 
         if (options.DeviceSettings && doc.DeviceSettings != null)
@@ -469,56 +353,6 @@ public static class DeviceBackupPlan
             bySlot[p.Slot] = p;
         }
         return bySlot.Values.ToList();
-    }
-
-    /// <summary>
-    /// Slot order for saving. A save is confirmed by the directory showing its
-    /// slot occupied and active, which says nothing if the slot already was
-    /// both: so the device's active slot is not saved first when another slot
-    /// can go before it (after that save, another slot is the active one).
-    /// </summary>
-    internal static IEnumerable<DeviceBackupPreset> OrderForSaving(IReadOnlyList<DeviceBackupPreset> presets, int deviceActiveSlot)
-    {
-        var ordered = presets.OrderBy(p => p.Slot).ToList();
-        if (ordered.Count >= 2 && ordered[0].Slot == deviceActiveSlot)
-        {
-            var first = ordered[0];
-            ordered.RemoveAt(0);
-            ordered.Add(first);
-        }
-        return ordered;
-    }
-
-    /// <summary>
-    /// What a restored preset's "independent master volume" skip becomes.
-    /// From a backup in independent mode the master volume is restored on its
-    /// own, so the line goes (null). From one with per-preset volumes it means
-    /// those could not be restored on this device, and says so. With the mode
-    /// unknown the apply's own line stands.
-    /// </summary>
-    public static string? MasterVolumeSkip(string line, int? backupMasterVolumeMode) => backupMasterVolumeMode switch
-    {
-        0 => null,
-        1 => "Master volume (this device keeps one master volume for every preset, so the presets' own master "
-             + "volumes could not be restored)",
-        _ => line,
-    };
-
-    /// <summary>
-    /// The backup's own warnings about values a preset stores but a load does
-    /// not bring back while the device runs in independent mode: the walk can
-    /// only read what a load makes live, so every captured preset holds the
-    /// device-wide value instead. A restore does not try to bring them back.
-    /// </summary>
-    public static IEnumerable<string> DormantValueWarnings(int masterVolumeMode, int outputConfigMode, int presetCount)
-    {
-        if (presetCount <= 0) yield break;
-        if (masterVolumeMode == 0)
-            yield return "This device uses one master volume for all presets, so the master volume each preset keeps "
-                         + "for per-preset mode could not be read; every preset here holds the device's master volume.";
-        if (outputConfigMode == 0)
-            yield return "This device uses one hardware configuration for all presets, so the wiring each preset keeps "
-                         + "for per-preset mode could not be read; every preset here holds the device's hardware configuration.";
     }
 
     /// <summary>Occupied slots on the device that the backup leaves empty.

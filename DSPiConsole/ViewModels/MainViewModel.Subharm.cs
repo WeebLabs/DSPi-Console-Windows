@@ -103,7 +103,6 @@ public partial class MainViewModel
             // The GET runs behind the SET, so it reflects it.
             if (headroom) FetchSubharmHeadroom();
         });
-        CheckDirty();
     }
 
     /// <summary>A continuous subharm value during a drag: device only, clamped
@@ -209,7 +208,6 @@ public partial class MainViewModel
                 if (headroom.HasValue) SubharmHeadroomDb = headroom.Value;
             }
             finally { _subharmSuppress = false; }
-            CheckDirty();
         });
     }
 

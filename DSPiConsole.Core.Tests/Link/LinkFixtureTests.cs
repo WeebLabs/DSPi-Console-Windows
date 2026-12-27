@@ -137,12 +137,12 @@ public class LinkFixtureTests
         Assert.Equal(12, auth.Session);
         Assert.Equal(LinkRole.Control, auth.Role);
         // Spec 1.3: denied_ids carries command IDs; denied is sent empty.
-        Assert.Equal(new (ushort, LinkDirection)[] { (0x0130, LinkDirection.Set), (0x0230, LinkDirection.Set) }, auth.Policy!.DeniedCommands);
+        Assert.Equal(new (ushort, LinkDirection)[] { (0x0130, LinkDirection.Set), (0x0231, LinkDirection.Set) }, auth.Policy!.DeniedCommands);
         Assert.Empty(auth.Policy.Denied!);
 
         var devices = Ok("device_list_ok.json").DecodeBody<LinkDeviceListBody>().Devices;
         Assert.Equal("E46058388B1A2E2C", devices[0].Serial);
-        Assert.Equal(32, devices[0].WireVersion);
+        Assert.Equal(42, devices[0].WireVersion);
         Assert.Equal(new LinkDeviceProtocol(1, 0), devices[0].Protocol);
         Assert.True(devices[0].SpeaksPaged);
 
@@ -218,27 +218,29 @@ public class LinkFixtureTests
         Assert.Equal(FirmwareVersion.Parse(expect["fw"]!.GetValue<string>())!.Value with { Beta = expect["fw_beta"]!.GetValue<int>() }, version);
     }
 
-    /// <summary>The shared capture is still firmware 1.1.6's V32 blob, which
-    /// this console no longer reads: only V38 is accepted. A V38 capture
-    /// replaces it with DSPi Link 1.3 (P5 of the 1.1.7 port).</summary>
+    /// <summary>The values themselves are BulkParamsGoldenTests'.</summary>
     [Fact]
-    public void TheBulkCaptureIsTheOldFormatAndIsRefused()
+    public void TheBulkCaptureIsWhatThisConsoleReads()
     {
         var expect = Capture["bulk"]!;
-        var bulk = File.ReadAllBytes(Path.Combine(Dir("device"), "bulk_v32.bin"));
+        var bulk = File.ReadAllBytes(Path.Combine(Dir("device"), "bulk_v42.bin"));
         Assert.Equal(expect["size"]!.GetValue<int>(), bulk.Length);
         Assert.Equal(expect["wire_version"]!.GetValue<int>(), bulk[0]);
-        Assert.Equal(32, bulk[0]);
-        Assert.Null(BulkParamsParser.Parse(bulk));
+        var parsed = BulkParamsParser.Parse(bulk);
+        Assert.NotNull(parsed);
+        Assert.Equal(expect["num_channels"]!.GetValue<int>(), parsed.NumChannels);
+        Assert.Equal(expect["num_input_channels"]!.GetValue<int>(), parsed.NumInputChannels);
+        Assert.Equal(expect["num_output_channels"]!.GetValue<int>(), parsed.NumOutputChannels);
+        Assert.Equal(expect["master_volume_db"]!.GetValue<float>(), parsed.MasterVolumeDb);
     }
 
     [Fact]
-    public void TheStatusCaptureHasTheDocumentedLayout()
+    public void TheLevelsCaptureHasTheDocumentedLayout()
     {
         var expect = Capture["status"]!;
-        var status = File.ReadAllBytes(Path.Combine(Dir("device"), "status_wvalue9.bin"));
+        var status = File.ReadAllBytes(Path.Combine(Dir("device"), "levels.bin"));
         Assert.Equal(expect["size"]!.GetValue<int>(), status.Length);
-        // peaks[17] u16, cpu0 u8, cpu1 u8, clip_flags u32, active_input_channels u8.
+        // peaks[num_channels] u16, cpu0 u8, cpu1 u8, clip_flags u32, active_input_channels u8.
         int channels = Capture["bulk"]!["num_channels"]!.GetValue<int>();
         Assert.Equal(channels * 2 + 1 + 1 + 4 + 1, status.Length);
         Assert.Equal(expect["cpu0"]!.GetValue<int>(), status[channels * 2]);

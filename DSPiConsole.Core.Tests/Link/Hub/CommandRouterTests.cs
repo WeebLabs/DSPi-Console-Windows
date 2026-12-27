@@ -501,17 +501,47 @@ public class CommandRouterTests
     }
 
     /// <summary>The other SETs the firmware documents as silent leave nothing
-    /// behind either (OUTPUT.LATENCY, FX.SUBHARM_SOLO, CS.BINDING, CS.SLOT_NAME).</summary>
+    /// behind either (OUTPUT.LATENCY, FX.SUBHARM_SOLO, and on the
+    /// control-surface page all but the aux state and level).</summary>
     [Theory]
     [InlineData(0x0420)]
     [InlineData(0x082B)]
-    [InlineData(0x0A20)]
-    [InlineData(0x0A21)]
+    [InlineData(0x0A23)]   // CS.BINDING
+    [InlineData(0x0A21)]   // CS.SLOT_NAME
+    [InlineData(0x0A5A)]   // CS.AUTO_TRIGGER
+    [InlineData(0x0A70)]   // CS.DISPLAY_CONFIG
     public void SilentSetsLeaveNoAttributionBehind(ushort id)
     {
         using var router = new CommandRouter(0, new FakeHubDevice(), Policy);
         Run(router, Paged(LinkDirection.Set, id, 0, payload: new byte[1]), Local);
         Assert.Equal((ushort)0, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
+    }
+
+    /// <summary>The aux outputs do notify with a source (CS_AUX).</summary>
+    [Theory]
+    [InlineData(0x0A60)]
+    [InlineData(0x0A61)]
+    public void AuxSetsAreAttributed(ushort id)
+    {
+        using var router = new CommandRouter(0, new FakeHubDevice(), Policy);
+        Run(router, Paged(LinkDirection.Set, id, 0, payload: new byte[1]), Remote);
+        Assert.Equal(Remote.Id, router.ConsumeAttribution(TimeSpan.FromSeconds(1)));
+    }
+
+    /// <summary>A control session may write the sound as one bulk image, not the
+    /// device part of it (spec 6.3).</summary>
+    [Fact]
+    public void ABulkWriteOfTheDevicePartIsRefusedBelowAdmin()
+    {
+        var device = new FakeHubDevice();
+        using var router = new CommandRouter(0, device, Policy);
+        var control = new RouterSession(9, LinkRole.Control);
+        var sound = new byte[5692];
+        var whole = new byte[5692];
+        whole[12] = 1;
+        Assert.Equal(LinkStatus.Ok, Run(router, Paged(LinkDirection.Set, 0x0240, 0, payload: sound), control).Response.Status);
+        Assert.Equal(LinkStatus.Denied, Run(router, Paged(LinkDirection.Set, 0x0240, 0, payload: whole), control).Response.Status);
+        Assert.Equal(LinkStatus.Ok, Run(router, Paged(LinkDirection.Set, 0x0240, 0, payload: whole), Local).Response.Status);
     }
 
     [Fact]

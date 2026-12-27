@@ -29,9 +29,9 @@
     },
     {
       "file" : "cmd_response_platform.bin",
-      "hex" : "810008000000070001011709010700",
-      "note" : "RP2350, firmware 1.1.7 final (beta 0), 9 outputs",
-      "payload_hex" : "01011709010700",
+      "hex" : "810008000000070001011708010700",
+      "note" : "RP2350, firmware 1.1.7 final (beta 0), 8 outputs",
+      "payload_hex" : "01011708010700",
       "status" : 0,
       "tag" : 8,
       "type" : "cmd_response"
@@ -46,14 +46,14 @@
     {
       "file" : "notify_param_changed.bin",
       "handle" : 0,
-      "hex" : "0200030000000c0002020029100004000100000000000000",
+      "hex" : "0200030000000c0002020029941504000100000000000000",
       "origin" : 12,
       "packet" : {
         "event" : 2,
         "seq" : 41,
         "source" : 1,
         "version" : 2,
-        "wire_offset" : 16,
+        "wire_offset" : 5524,
         "wire_size" : 4
       },
       "tag" : 3,
@@ -62,8 +62,8 @@
     {
       "file" : "poll_status.bin",
       "handle" : 0,
-      "hex" : "0300640000022900000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728",
-      "payload_length" : 41,
+      "hex" : "0300640000022700000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526",
+      "payload_length" : 39,
       "slot" : 2,
       "tag" : 100,
       "type" : "poll"

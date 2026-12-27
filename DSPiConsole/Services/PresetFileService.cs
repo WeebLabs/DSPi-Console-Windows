@@ -14,13 +14,24 @@ public sealed class PresetApplyOptions
     /// channel names. Always applied — it is what a preset file is for.</summary>
     public bool AudioProcessing { get; set; } = true;
 
-    /// <summary>Master and user volume. Off by default: a document from another
+    /// <summary>The listening volume. Off by default: a document from another
     /// system would otherwise change how loud the room gets on import.</summary>
     public bool VolumeLevels { get; set; }
 
+    /// <summary>The master volume, for a device backup's preset that recalls it.</summary>
+    public bool MasterVolume { get; set; }
+
+    /// <summary>The input source.</summary>
+    public bool InputSource { get; set; } = true;
+
     /// <summary>GPIO pin assignments, clocking, ADAT and the S/PDIF & I2S input
-    /// wiring. Off by default — these describe a board, not a listening setup.</summary>
+    /// wiring, with the limiters, decode settings, LG Sound Sync and DAC mute.
+    /// Off by default: these describe a board, not a listening setup.</summary>
     public bool HardwareIo { get; set; }
+
+    /// <summary>With <see cref="HardwareIo"/>: only what a preset with wiring of
+    /// its own holds, and none of the device settings.</summary>
+    public bool OnlyPresetWiring { get; set; }
 }
 
 /// <summary>What an import actually did, so the user is told rather than
@@ -79,8 +90,6 @@ public static class PresetFileService
                 WireFormatVersion = vm.Device.WireFormatVersion,
                 InputChannelCount = vm.NumInputChannels,
                 OutputChannelCount = vm.NumOutputChannels,
-                MasterVolumeMode = vm.MasterVolumeMode,
-                OutputConfigMode = vm.OutputConfigMode,
             },
         };
 
@@ -93,6 +102,7 @@ public static class PresetFileService
         g.UserVolumeDb = vm.UserVolumeDb;
         g.InputSource = (byte)vm.ActiveInputSource;
         g.LgSoundSyncEnabled = vm.LgSoundSyncEnabled;
+        g.Recall = (int)vm.ActivePresetRecall;
         for (int pair = 0; pair < g.InputPairLinked.Length; pair++)
             g.InputPairLinked[pair] = vm.GetInputPairLinked(pair);
 
@@ -265,8 +275,8 @@ public static class PresetFileService
         // ── Physical IO ──
         var io = doc.Io;
         // Indexed by pin-output id, one per output slot. Only the ids this
-        // board has are filled; the rest stay 0, and the import skips them the
-        // same way. Files from before firmware 1.1.7 carry the removed PDM pin
+        // board has are filled; the rest stay 0, and the import skips them by
+        // the file's platform. Files from before firmware 1.1.7 carry the removed PDM pin
         // after the slots (id 2 on RP2040, 4 on RP2350); nothing reads it.
         foreach (var pinOutput in HardwarePins.AllPinOutputs(vm.Platform))
             if (pinOutput.Id >= 0 && pinOutput.Id < io.OutputPins.Length)
@@ -441,18 +451,23 @@ public static class PresetFileService
 
             await ApplyChannelsAsync(vm, byId, deviceChannels, SplitDelays(doc), report, Tick);
             ApplyMatrix(vm, doc, report, Tick);
-            await ApplyFeatureBlocksAsync(vm, doc, report);
+            await ApplyFeatureBlocksAsync(vm, doc, report, options.InputSource);
             Tick();
         }
 
-        if (options.VolumeLevels)
-            ApplyVolumes(vm, doc, report);
+        if (options.VolumeLevels) vm.UserVolumeDb = doc.Global.UserVolumeDb;
+        if (options.MasterVolume) vm.MasterVolumeDb = doc.Global.MasterVolumeDb;
 
         if (options.HardwareIo)
         {
-            await ApplyIoAsync(vm, doc, report);
-            ApplyLimiters(vm, byId, report);
-            await ApplyDecodeAsync(vm, doc, report);
+            await ApplyIoAsync(vm, doc, report, options);
+            if (!options.OnlyPresetWiring)
+            {
+                ApplyLimiters(vm, byId, report);
+                await ApplyDecodeAsync(vm, doc, report);
+                if (vm.LgSoundSyncSupported) vm.LgSoundSyncEnabled = doc.Global.LgSoundSyncEnabled;
+                else if (doc.Global.LgSoundSyncEnabled) report.Skipped.Add("LG Sound Sync (not supported by this firmware)");
+            }
             Tick();
         }
 
@@ -531,9 +546,8 @@ public static class PresetFileService
     private static bool SplitDelays(PresetDocument doc) =>
         doc.Channels.Any(c => c.OutputDelayMs != null || c.EqChannel != null);
 
-    /// <summary>Output limiters, from each output's block. They follow the
-    /// firmware's output_config_mode like the pins, so they come with the
-    /// hardware option. Applied gang-safely (see ApplyLimiterSettings).</summary>
+    /// <summary>Output limiters, from each output's block. They are device
+    /// settings, so they come with the hardware option. Applied gang-safely (see ApplyLimiterSettings).</summary>
     private static void ApplyLimiters(MainViewModel vm, Dictionary<int, PresetChannelBlock> byId, PresetApplyReport report)
     {
         var targets = new Dictionary<int, LimiterOutputSettings>();
@@ -715,7 +729,8 @@ public static class PresetFileService
         }
     }
 
-    private static async Task ApplyFeatureBlocksAsync(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
+    private static async Task ApplyFeatureBlocksAsync(
+        MainViewModel vm, PresetDocument doc, PresetApplyReport report, bool selectInput)
     {
         // Preamps, bypass, input source. (PEQ link is applied earlier — see
         // ApplyAsync — because it changes what a per-channel write does.)
@@ -726,7 +741,7 @@ public static class PresetFileService
 
         vm.Bypass = g.Bypass;
 
-        if (vm.InputSourceSupported)
+        if (selectInput && vm.InputSourceSupported)
         {
             // Without the hardware IO step the input blocks stay as they are,
             // and the device refuses a source whose block is off.
@@ -740,15 +755,10 @@ public static class PresetFileService
                 report.Skipped.Add($"Input source {vm.InputSourceTitle((byte)source)} (its input is switched off on this device; "
                                    + "apply Hardware IO too, or turn it on in Settings)");
         }
-        else if (g.InputSource != (byte)InputSource.Usb)
+        else if (selectInput && g.InputSource != (byte)InputSource.Usb)
         {
             report.Skipped.Add("Input source (not supported by this firmware)");
         }
-
-        if (vm.LgSoundSyncSupported)
-            vm.LgSoundSyncEnabled = g.LgSoundSyncEnabled;
-        else if (g.LgSoundSyncEnabled)
-            report.Skipped.Add("LG Sound Sync (not supported by this firmware)");
 
         // Loudness
         vm.LoudnessRefSPL = doc.Loudness.RefSpl;
@@ -891,26 +901,7 @@ public static class PresetFileService
         }
     }
 
-    /// <summary>The skip <see cref="ApplyVolumes"/> reports in independent
-    /// master-volume mode. A backup restore sets that volume itself, so it
-    /// drops this line rather than repeat it for every preset.</summary>
-    internal const string IndependentMasterVolumeSkip = "Master volume (device is in independent master-volume mode)";
-
-    private static void ApplyVolumes(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
-    {
-        // Master volume is only per-preset when the device says so; in
-        // independent mode it is device-global and saved separately, so
-        // overwriting it from a file would fight the user's own setting.
-        if (vm.MasterVolumeMode == 1)
-            vm.MasterVolumeDb = doc.Global.MasterVolumeDb;
-        else
-            report.Skipped.Add(IndependentMasterVolumeSkip);
-
-        vm.UserVolumeDb = doc.Global.UserVolumeDb;
-    }
-
-    /// <summary>AC-3 / DTS decode settings. Like the limiters they follow
-    /// output_config_mode, so they apply with the hardware IO.</summary>
+    /// <summary>AC-3 / DTS decode settings, device settings like the limiters.</summary>
     private static async Task ApplyDecodeAsync(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
     {
         if (doc.Decode is not { } block) return;
@@ -926,28 +917,29 @@ public static class PresetFileService
         await vm.SetDecodeConfigAsync(config);
     }
 
-    private static async Task ApplyIoAsync(MainViewModel vm, PresetDocument doc, PresetApplyReport report)
+    private static async Task ApplyIoAsync(
+        MainViewModel vm, PresetDocument doc, PresetApplyReport report, PresetApplyOptions options)
     {
         var io = doc.Io;
+        var source = options.InputSource ? (InputSource)doc.Global.InputSource : vm.ActiveInputSource;
         var rejections = new List<string>();
 
         // Every pin/clock setter issues a blocking control transfer. They
         // marshal their own change notifications, and the Hardware settings
         // page calls them from a background task for exactly this reason:
         // running the block on the UI thread would freeze the window.
-        await Task.Run(() => ApplyIoPins(vm, io, doc.Global.InputSource, rejections));
+        await Task.Run(() => ApplyIoPins(vm, io, doc.Meta.Platform, (byte)source, rejections));
         report.Skipped.AddRange(rejections);
 
         // The audio step skipped a source whose input block was off; the blocks
         // are as the file wants them now, so select it after all.
-        var source = (InputSource)doc.Global.InputSource;
         if (vm.InputSourceSupported && vm.ActiveInputSource != source && vm.InputSourceSelectable(source))
         {
             await vm.SetInputSourceAsync(source);
             report.Skipped.RemoveAll(s => s.StartsWith("Input source ", StringComparison.Ordinal));
         }
 
-        if (io.DacHwMute is { } dm)
+        if (!options.OnlyPresetWiring && io.DacHwMute is { } dm)
         {
             if (vm.DacHwMuteSupported)
             {
@@ -968,28 +960,25 @@ public static class PresetFileService
     }
 
     /// <summary>
-    /// The GPIO, clocking and input-wiring writes. Synchronous and blocking —
-    /// call it from a background task. Refusals are collected rather than
-    /// thrown: the setters answer with a <see cref="PinConfigResult"/>.
-    /// </summary>
-    /// <summary>
     /// The file's hardware IO as a target for <see cref="PinIOApply"/>, which
     /// releases, stores, moves and starts in the order firmware 1.1.7 accepts
     /// (a function holds its pins only while it is on, so the old fixed order
     /// was refused part-way). Fields this board lacks stay null and are
-    /// reported. After the Mac's PresetDocumentTransfer.
+    /// reported. Blocks, so call it from a background task.
     /// </summary>
-    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, byte inputSource, List<string> rejections)
+    private static void ApplyIoPins(MainViewModel vm, PresetIoBlock io, string? platform, byte inputSource, List<string> rejections)
     {
         var current = vm.CurrentPinIOConfig();
         var target = new PinIOConfig();
         int slots = current.SlotTypes!.Length;
+        // The arrays are as long as the largest board needs. A file from an
+        // RP2040 has 0, or the old PDM pin, past its own outputs.
+        int fileSlots = MainViewModel.OutputsForPlatform(platform).Count is > 0 and var outputs ? outputs / 2 : slots;
 
         target.SlotTypes = Enumerable.Range(0, slots)
-            .Select(s => s < io.OutputSlotTypes.Length ? io.OutputSlotTypes[s] : current.SlotTypes[s]).ToArray();
-        // Only the pin outputs this board actually has.
+            .Select(s => s < Math.Min(fileSlots, io.OutputSlotTypes.Length) ? io.OutputSlotTypes[s] : current.SlotTypes[s]).ToArray();
         target.OutputPins = Enumerable.Range(0, slots)
-            .Select(s => s < io.OutputPins.Length ? io.OutputPins[s] : current.OutputPins![s]).ToArray();
+            .Select(s => s < Math.Min(fileSlots, io.OutputPins.Length) ? io.OutputPins[s] : current.OutputPins![s]).ToArray();
 
         if (current.OutputPinsR is { } curR && io.OutputPinsR is { } pinsR)
             target.OutputPinsR = Enumerable.Range(0, slots).Select(s => s < pinsR.Length ? pinsR[s] : curR[s]).ToArray();
@@ -1055,14 +1044,4 @@ public static class PresetFileService
         rejections.AddRange(problems);
         rejections.AddRange(notes);
     }
-
-    private static string DescribePinResult(byte status) => status switch
-    {
-        PinConfigResult.InvalidPin => "invalid pin",
-        PinConfigResult.PinInUse => "pin already in use",
-        PinConfigResult.InvalidOutput => "invalid output",
-        PinConfigResult.OutputActive => "output is active",
-        PinConfigResult.InvalidParam => "invalid value",
-        _ => $"status 0x{status:X2}",
-    };
 }

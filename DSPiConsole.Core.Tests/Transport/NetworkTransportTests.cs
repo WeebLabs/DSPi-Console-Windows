@@ -260,13 +260,13 @@ public class NetworkTransportTests : IDisposable
     {
         await using var hub = new FakeLinkHub();
         using var t = await Connected(hub, Hello(8, "cmd", "notify", "poll", "snapshot"));
-        var blob = new byte[6136];
-        BitConverter.GetBytes((ushort)6136).CopyTo(blob, 6);
+        var blob = new byte[5692];
+        BitConverter.GetBytes((ushort)5692).CopyTo(blob, 6);
         var read = Task.Run(t.ReadBulkParams);
         var req = await hub.ExpectAsync<LinkDeviceSnapshotRequest>();
         Assert.Equal(3, req.Handle);
         await hub.SendAsync(LinkOk.WithBody(req.Id, new LinkSnapshotBody(3, 32, 10, Convert.ToBase64String(blob))));
-        Assert.Equal(6136, (await read)!.Length);
+        Assert.Equal(5692, (await read)!.Length);
     }
 
     /// <summary>Without a snapshot: one STORE.ALL_PARAMS for the whole blob,
@@ -280,10 +280,10 @@ public class NetworkTransportTests : IDisposable
         var req = await hub.ExpectAsync<LinkCmdRequest>();
         Assert.Equal((0x40, (ushort)0x0202), (req.BRequest, req.WIndex));
         Assert.Equal(BulkRead.SingleShotLength, req.WLength);
-        var blob = new byte[6136];
-        BitConverter.GetBytes((ushort)6136).CopyTo(blob, 6);
+        var blob = new byte[5692];
+        BitConverter.GetBytes((ushort)5692).CopyTo(blob, 6);
         await hub.SendAsync(new LinkCmdResponse(req.Tag, LinkStatus.Ok, blob));
-        Assert.Equal(6136, (await read)!.Length);
+        Assert.Equal(5692, (await read)!.Length);
     }
 
     [Fact]
@@ -294,7 +294,7 @@ public class NetworkTransportTests : IDisposable
         var read = Task.Run(t.ReadBulkParams);
         var req = await hub.ExpectAsync<LinkCmdRequest>();
         var blob = new byte[132]; // a bridge's truncated GET
-        BitConverter.GetBytes((ushort)6136).CopyTo(blob, 6);
+        BitConverter.GetBytes((ushort)5692).CopyTo(blob, 6);
         await hub.SendAsync(new LinkCmdResponse(req.Tag, LinkStatus.Ok, blob));
         Assert.Null(await read);
     }

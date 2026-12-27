@@ -380,7 +380,7 @@ public sealed class LinkAuthStore
                 ClearFailuresLocked(peer);
                 var raw = RandomNumberGenerator.GetBytes(TokenBytes);
                 var client = new LinkPairedClient(_state.NextCid++, CleanClientName(clientName), requestedRole,
-                                                  now, null, HashHex(raw));
+                                                  now, now, HashHex(raw));   // pairing signs it in
                 _state.Clients.Add(client);
                 SaveLocked();
                 PostChangedLocked();

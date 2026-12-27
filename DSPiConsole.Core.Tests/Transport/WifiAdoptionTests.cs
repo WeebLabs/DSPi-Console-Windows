@@ -151,7 +151,6 @@ public sealed class WifiAdoptionTests : IDisposable
         private LinkStatus Apply(ushort id, ushort value, byte[] b)
         {
             if (id == VC.RADIO.WIFI_SSID.Id) _staged = b;
-            else if (id == VC.RADIO.WIFI_COUNTRY.Id) _pendingReads = 2;
             else if (id == VC.RADIO.WIFI_COMMIT.Id)
             {
                 _pendingReads = 2; _landing = true;
@@ -257,17 +256,16 @@ public sealed class WifiAdoptionTests : IDisposable
 
         var pass = NewPassphrase();
         var stages = new List<WifiJoinStage>();
-        var joined = d.JoinWifi("ExampleNet", pass, WifiSecurity.Wpa2, "gb", _tokens.HasToken, stages.Add);
+        var joined = d.JoinWifi("ExampleNet", pass, WifiSecurity.Wpa2, _tokens.HasToken, stages.Add);
         Assert.Equal("192.0.2.10", joined.IpAddress);
         Assert.Equal("ExampleNet", joined.Ssid);
         Assert.Equal(-50, joined.Rssi);
         Assert.Equal(6, joined.Channel);
-        Assert.Equal(new[] { WifiJoinStage.SettingCountry, WifiJoinStage.SendingNetwork, WifiJoinStage.Saving,
+        Assert.Equal(new[] { WifiJoinStage.SendingNetwork, WifiJoinStage.Saving,
             WifiJoinStage.Connecting, WifiJoinStage.WaitingForAddress }, stages);
 
-        Assert.Equal(new[] { VC.RADIO.WIFI_COUNTRY.Id, VC.RADIO.WIFI_SSID.Id, VC.RADIO.WIFI_PASSPHRASE.Id,
+        Assert.Equal(new[] { VC.RADIO.WIFI_SSID.Id, VC.RADIO.WIFI_PASSPHRASE.Id,
             VC.RADIO.WIFI_PASSPHRASE.Id, VC.RADIO.WIFI_COMMIT.Id }, _fake.Sets.Select(s => s.Command));
-        Assert.Equal("GB"u8.ToArray(), _fake.SetsOf(VC.RADIO.WIFI_COUNTRY).Single().Data);
         Assert.Equal("ExampleNet"u8.ToArray(), _fake.SetsOf(VC.RADIO.WIFI_SSID).Single().Data);
         var halves = _fake.SetsOf(VC.RADIO.WIFI_PASSPHRASE).ToList();
         Assert.Equal(new ushort[] { 0, 1 }, halves.Select(h => h.Value));
@@ -345,7 +343,7 @@ public sealed class WifiAdoptionTests : IDisposable
     public void ForgetNetworkAndJoinSwitch()
     {
         var d = Device();
-        d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken);
+        d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken);
         var forgot = d.ForgetWifiNetwork(_tokens.HasToken);
         Assert.Equal(new byte[] { 0 }, _fake.SetsOf(VC.RADIO.WIFI_FORGET).Single().Data);
         Assert.Null(forgot.Ssid);
@@ -365,7 +363,7 @@ public sealed class WifiAdoptionTests : IDisposable
         _fake.JoinOutcome = FakeRadio.Outcome.Fails;
         _fake.FailReason = reason;
         var pass = NewPassphrase();
-        var e = Assert.Throws<WirelessException>(() => Device().JoinWifi("ExampleNet", pass, WifiSecurity.Wpa2, null, _tokens.HasToken));
+        var e = Assert.Throws<WirelessException>(() => Device().JoinWifi("ExampleNet", pass, WifiSecurity.Wpa2, _tokens.HasToken));
         Assert.Equal(WirelessErrorKind.WrongPassphrase, e.Failure.Kind);
         Assert.DoesNotContain(pass, e.ToString());
         Assert.DoesNotContain(pass, e.Failure.ToString());
@@ -377,7 +375,7 @@ public sealed class WifiAdoptionTests : IDisposable
         _fake.JoinOutcome = FakeRadio.Outcome.Retries;
         _fake.FailReason = 1;
         Assert.Equal(WirelessErrorKind.NetworkNotFound,
-            Fails(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken)));
+            Fails(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken)));
     }
 
     [Fact]
@@ -397,7 +395,7 @@ public sealed class WifiAdoptionTests : IDisposable
         _fake.Preset(state: 4, attempts: 9, joins: 1, ssid: "OldNet");
         _fake.JoinOutcome = FakeRadio.Outcome.Joins;
         _fake.FirstTryReason = 1;
-        var joined = Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken);
+        var joined = Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken);
         Assert.Equal("192.0.2.10", joined.IpAddress);
     }
 
@@ -407,7 +405,7 @@ public sealed class WifiAdoptionTests : IDisposable
         _fake.WifiEnable = false;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Assert.Equal(WirelessErrorKind.WifiOff,
-            Fails(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken)));
+            Fails(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken)));
         Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(900));   // well inside the 1 s join timeout
     }
 
@@ -416,7 +414,7 @@ public sealed class WifiAdoptionTests : IDisposable
     {
         _fake.Preset(state: 3, attempts: 0, joins: 4, ssid: "ExampleNet");
         _fake.SameRecordAsStored = true;
-        var joined = Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken);
+        var joined = Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken);
         Assert.Equal("192.0.2.10", joined.IpAddress);
     }
 
@@ -425,7 +423,7 @@ public sealed class WifiAdoptionTests : IDisposable
     {
         _fake.JoinOutcome = FakeRadio.Outcome.Fails;
         _fake.FailReason = 8;
-        var e = Assert.Throws<WirelessException>(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken));
+        var e = Assert.Throws<WirelessException>(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken));
         Assert.Equal(new WirelessFailure(WirelessErrorKind.JoinFailed, WifiJoinReason.BadConfig), e.Failure);
     }
 
@@ -434,17 +432,16 @@ public sealed class WifiAdoptionTests : IDisposable
     {
         _fake.JoinOutcome = FakeRadio.Outcome.JoinsNoAddress;
         Assert.Equal(WirelessErrorKind.NoAddress,
-            Fails(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken)));
+            Fails(() => Device().JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken)));
     }
 
     [Fact]
     public void InvalidInputWritesNothing()
     {
         var d = Device();
-        Assert.Equal(WirelessErrorKind.InvalidSsid, Fails(() => d.JoinWifi("", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken)));
-        Assert.Equal(WirelessErrorKind.InvalidPassphrase, Fails(() => d.JoinWifi("ExampleNet", "short", WifiSecurity.Wpa2, null, _tokens.HasToken)));
-        Assert.Equal(WirelessErrorKind.InvalidPassphrase, Fails(() => d.JoinWifi("ExampleNet", "", WifiSecurity.Wpa3, null, _tokens.HasToken)));
-        Assert.Equal(WirelessErrorKind.InvalidCountry, Fails(() => d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, "G1", _tokens.HasToken)));
+        Assert.Equal(WirelessErrorKind.InvalidSsid, Fails(() => d.JoinWifi("", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken)));
+        Assert.Equal(WirelessErrorKind.InvalidPassphrase, Fails(() => d.JoinWifi("ExampleNet", "short", WifiSecurity.Wpa2, _tokens.HasToken)));
+        Assert.Equal(WirelessErrorKind.InvalidPassphrase, Fails(() => d.JoinWifi("ExampleNet", "", WifiSecurity.Wpa3, _tokens.HasToken)));
         Assert.Equal(WirelessErrorKind.InvalidPort, Fails(() => d.ProvisionWifiControl(_tokens, _records, 80, false)));
         Assert.Empty(_fake.Sets);
     }
@@ -453,7 +450,7 @@ public sealed class WifiAdoptionTests : IDisposable
     public void OpenNetworkSendsNoPassphrase()
     {
         var d = Device();
-        d.JoinWifi("ExampleNet", "ignored-for-open", WifiSecurity.Open, null, _tokens.HasToken);
+        d.JoinWifi("ExampleNet", "ignored-for-open", WifiSecurity.Open, _tokens.HasToken);
         Assert.Empty(_fake.SetsOf(VC.RADIO.WIFI_PASSPHRASE));
         Assert.Equal(new byte[] { 1 }, _fake.SetsOf(VC.RADIO.WIFI_COMMIT).Single().Data);
     }
@@ -463,7 +460,7 @@ public sealed class WifiAdoptionTests : IDisposable
     {
         // The firmware's stage starts from the stored record: Automatic with no
         // key would reuse the previous network's key.
-        Device().JoinWifi("Cafe", "", WifiSecurity.Auto, null, _tokens.HasToken);
+        Device().JoinWifi("Cafe", "", WifiSecurity.Auto, _tokens.HasToken);
         Assert.Empty(_fake.SetsOf(VC.RADIO.WIFI_PASSPHRASE));
         Assert.Equal(new byte[] { 1 }, _fake.SetsOf(VC.RADIO.WIFI_COMMIT).Single().Data);
     }
@@ -476,7 +473,7 @@ public sealed class WifiAdoptionTests : IDisposable
         _fake.RadioFitted = false;
         var d = Device();
         Assert.Equal(WirelessErrorKind.RadioAbsent, Fails(() => d.ReadRadioSnapshot(_tokens.HasToken)));
-        Assert.Equal(WirelessErrorKind.RadioAbsent, Fails(() => d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken)));
+        Assert.Equal(WirelessErrorKind.RadioAbsent, Fails(() => d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken)));
         Assert.Empty(_fake.Sets);
     }
 
@@ -553,7 +550,7 @@ public sealed class WifiAdoptionTests : IDisposable
         _fake.Bonds = 2;
         _fake.BtConfig = 0x07;
         var d = Device();
-        d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, null, _tokens.HasToken);
+        d.JoinWifi("ExampleNet", NewPassphrase(), WifiSecurity.Auto, _tokens.HasToken);
         d.ProvisionWifiControl(_tokens, _records, null, false);
         Assert.True(_tokens.HasToken(Serial));
         Assert.NotNull(_records.RecordFor(Serial));

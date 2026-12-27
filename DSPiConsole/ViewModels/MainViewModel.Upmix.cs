@@ -74,7 +74,6 @@ public partial class MainViewModel
         var next = (UpmixProfile[])_upmixProfiles.Clone();
         next[profile] = p;
         PublishUpmixProfiles(next);
-        CheckDirty();
     }
 
     private void PublishUpmixProfiles(UpmixProfile[] next)

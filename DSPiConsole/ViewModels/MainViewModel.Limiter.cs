@@ -14,9 +14,7 @@ namespace DSPiConsole.ViewModels;
 /// settings. <see cref="LimiterGang"/> mirrors that, because the app's own
 /// writes are never echoed back to it.
 /// <para>
-/// The settings follow output_config_mode like the output pins: with-preset
-/// they are part of the preset, independent they are device-wide and saved by
-/// Save Output Config. So they live in the snapshot's IO block.
+/// They are device settings, which the device always stores in silence.
 /// </para>
 /// </summary>
 public partial class MainViewModel
@@ -43,27 +41,6 @@ public partial class MainViewModel
     private int LimiterOutputCount => Math.Min(_device.NumOutputChannels, _limiter.Length);
 
     private bool IsLimiterOutput(int output) => output >= 0 && output < LimiterOutputCount;
-
-    /// <summary>Puts the limiter back to the last saved baseline, for Discard
-    /// in independent mode. True when anything had changed.</summary>
-    internal bool RevertLimiterTo(IReadOnlyList<LimiterOutputSettings> saved)
-    {
-        if (!LimiterSupported || saved.Count == 0) return false;
-        var targets = new Dictionary<int, LimiterOutputSettings>();
-        for (int k = 0; k < Math.Min(saved.Count, LimiterOutputCount); k++)
-            if (_limiter[k] != saved[k]) targets[k] = saved[k];
-        if (targets.Count == 0) return false;
-        // Every output takes part, so a group re-forms around its saved leader.
-        for (int k = 0; k < Math.Min(saved.Count, LimiterOutputCount); k++) targets[k] = saved[k];
-        ApplyLimiterSettings(targets);
-        return true;
-    }
-
-    private void LimiterEdited()
-    {
-        LimiterStateChanged();
-        CheckDirty();
-    }
 
     private void LimiterStateChanged()
     {
@@ -130,7 +107,7 @@ public partial class MainViewModel
         if (!IsLimiterOutput(output)) return;
         LimiterGang.Edit(output, _limiter, LimiterOutputCount, o => o with { Enabled = enabled });
         DeviceWrite(() => _device.SetLimiterParam(output, LimiterParam.Enabled, enabled ? 1 : 0));
-        LimiterEdited();
+        LimiterStateChanged();
     }
 
     public void SetLimiterThreshold(int output, float db)
@@ -139,7 +116,7 @@ public partial class MainViewModel
         float v = LimiterLimits.ClampThreshold(db);
         LimiterGang.Edit(output, _limiter, LimiterOutputCount, o => o with { ThresholdDb = v });
         DeviceWrite(() => _device.SetLimiterParam(output, LimiterParam.ThresholdDb, v));
-        LimiterEdited();
+        LimiterStateChanged();
     }
 
     public void SetLimiterRelease(int output, float ms)
@@ -148,7 +125,7 @@ public partial class MainViewModel
         float v = LimiterLimits.ClampRelease(ms);
         LimiterGang.Edit(output, _limiter, LimiterOutputCount, o => o with { ReleaseMs = v });
         DeviceWrite(() => _device.SetLimiterParam(output, LimiterParam.ReleaseMs, v));
-        LimiterEdited();
+        LimiterStateChanged();
     }
 
     /// <summary>Joining a group adopts the settings of its lowest-numbered
@@ -160,7 +137,7 @@ public partial class MainViewModel
         int g = LimiterLimits.ClampLinkGroup(group);
         LimiterGang.SetGroup(output, g, _limiter, LimiterOutputCount);
         DeviceWrite(() => _device.SetLimiterParam(output, LimiterParam.LinkGroup, g));
-        LimiterEdited();
+        LimiterStateChanged();
     }
 
     /// <summary>
@@ -203,7 +180,7 @@ public partial class MainViewModel
             _device.SetLimiterParam(LimiterParam.AllOutputs, LimiterParam.ReleaseMs, src.ReleaseMs);
             _device.SetLimiterParam(LimiterParam.AllOutputs, LimiterParam.Enabled, src.Enabled ? 1 : 0);
         });
-        LimiterEdited();
+        LimiterStateChanged();
     }
 
     /// <summary>Sets every output's link group, one SET each in ascending order,
@@ -221,7 +198,7 @@ public partial class MainViewModel
         if (!LimiterSupported) return;
         for (int k = 0; k < LimiterOutputCount; k++) _limiter[k] = _limiter[k] with { Enabled = enabled };
         DeviceWrite(() => _device.SetLimiterParam(LimiterParam.AllOutputs, LimiterParam.Enabled, enabled ? 1 : 0));
-        LimiterEdited();
+        LimiterStateChanged();
     }
 
     /// <summary>Seed limiter state from a bulk read. The firmware stores raw
@@ -278,7 +255,7 @@ public partial class MainViewModel
             LimiterSupported = true;
             for (int k = 0; k < count; k++)
                 if (read[k] is { } r) _limiter[k] = r;
-            LimiterEdited();
+            LimiterStateChanged();
         });
     }
 }

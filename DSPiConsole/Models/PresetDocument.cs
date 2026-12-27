@@ -43,8 +43,8 @@ public sealed class PresetDocument
     /// <summary>Null when the source device had no spatializer (pre-V36).</summary>
     public PresetSpatialBlock? Spatial { get; set; }
 
-    /// <summary>AC-3 / DTS decode settings; null before V37. They follow
-    /// output_config_mode on the device, so they apply with the hardware IO.</summary>
+    /// <summary>AC-3 / DTS decode settings; null before V37. A device setting,
+    /// so they apply with the hardware IO.</summary>
     public PresetDecodeBlock? Decode { get; set; }
 
     public List<PresetChannelBlock> Channels { get; set; } = new();
@@ -67,12 +67,6 @@ public sealed class PresetDocumentMeta
     public int WireFormatVersion { get; set; }
     public int InputChannelCount { get; set; }
     public int OutputChannelCount { get; set; }
-
-    /// <summary>The source device's persistence modes (0 = independent, 1 = with
-    /// preset) for master volume and the output configuration. Informational,
-    /// as on the macOS Console; null in files from before they were written.</summary>
-    public int? MasterVolumeMode { get; set; }
-    public int? OutputConfigMode { get; set; }
 }
 
 public sealed class PresetGlobalBlock
@@ -82,11 +76,11 @@ public sealed class PresetGlobalBlock
 
     public bool Bypass { get; set; }
 
-    /// <summary>Master volume. Per-preset only when the device's master-volume
-    /// mode says so; otherwise it is device-global and left alone on import.</summary>
+    /// <summary>Master volume. A device setting, so an import leaves it alone;
+    /// a device backup restores it to a preset that recalls it.</summary>
     public float MasterVolumeDb { get; set; }
 
-    /// <summary>The user/listening volume the firmware restores with a preset.</summary>
+    /// <summary>The listening volume.</summary>
     public float UserVolumeDb { get; set; }
 
     /// <summary>Wire InputSource value (0=USB, 1=S/PDIF, 2=I2S, 3=ADAT, ...).
@@ -94,7 +88,12 @@ public sealed class PresetGlobalBlock
     /// settings and not with the IO block.</summary>
     public byte InputSource { get; set; }
 
+    /// <summary>A device setting, so it applies with the hardware IO.</summary>
     public bool LgSoundSyncEnabled { get; set; }
+
+    /// <summary>What the preset brings back besides its sound (PresetRecall
+    /// bits). Null in files from before firmware 1.1.7.</summary>
+    public int? Recall { get; set; }
 
     /// <summary>Per-input-pair PEQ link state (pairs 0..3). App-side only — the
     /// firmware has no notion of it, but losing it on import would be surprising.</summary>
@@ -291,7 +290,7 @@ public sealed class PresetChannelBlock
 
     /// <summary>This output's limiter (V32+). Absent on inputs and when the
     /// source device had none, which leaves the device's alone. Applied with
-    /// the hardware option, since the firmware keeps it with the wiring.</summary>
+    /// the hardware option, since it is a device setting.</summary>
     public PresetLimiterBlock? Limiter { get; set; }
 
     public List<PresetBandBlock> Eq { get; set; } = new();
@@ -434,8 +433,7 @@ public sealed class PresetDecodeBlock
 
 /// <summary>
 /// Physical IO: GPIO assignments, clocking, and the optical/serial input wiring.
-/// Kept in its own block because it describes a board, not a listening setup —
-/// the same split the firmware makes with output_config_mode.
+/// Kept in its own block because it describes a board, not a listening setup.
 /// </summary>
 public sealed class PresetIoBlock
 {

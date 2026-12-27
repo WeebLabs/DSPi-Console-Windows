@@ -206,7 +206,7 @@ public partial class MainViewModel
         var names = Enumerable.Repeat("", DeviceNameText.SourceSlots).ToArray();
         bool supported = false;
         // Bluetooth's slot exists only on radio builds; a build without it skips the read.
-        bool bluetooth = _device.Implements(VC.RADIO.BT_CONFIG, get: true);
+        bool bluetooth = _device.Implements(VC.RADIO.WL_SOURCES, get: true);
         for (int source = 0; source <= DeviceNameText.MaxSourceId; source++)
         {
             if (source == (int)InputSource.Bluetooth && !bluetooth) continue;

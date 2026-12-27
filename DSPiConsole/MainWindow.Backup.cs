@@ -70,105 +70,66 @@ public sealed partial class MainWindow
         if (!await ConfirmDeviceBackupAsync()) return;
 
         // Where to save comes first, so a cancelled picker costs nothing.
-        var picker = new FileSavePicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.SuggestedFileName = SuggestedBackupFileName();
-        picker.FileTypeChoices.Add("DSPi Device Backup", new List<string> { DeviceBackupService.FileExtension });
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        if (await PickFileToSaveAsync(SuggestedBackupFileName(), "DSPi Device Backup", DeviceBackupService.FileExtension) is not { } file) return;
 
-        var file = await picker.PickSaveFileAsync();
-        if (file == null) return;
-
-        // The picker can leave an empty file behind for a new name. Only a
-        // finished backup is written; anything else takes the empty file away.
-        bool placeholder = await IsEmptyFileAsync(file);
-        bool written = false;
-        async Task DiscardPlaceholderAsync()
+        using var cts = new CancellationTokenSource();
+        DeviceBackupDocument doc;
+        string? putBackProblem = null;
+        try
         {
-            if (!placeholder || written) return;
-            placeholder = false;
-            try
-            {
-                if (await IsEmptyFileAsync(file)) await file.DeleteAsync(StorageDeleteOption.PermanentDelete);
-            }
-            catch
-            {
-                // Best effort: an empty file left behind holds nothing.
-            }
+            doc = await RunDeviceBackupWithProgressAsync(
+                "Backing Up Device", "Cancelling, putting the device back...", cts,
+                (progress, ct) => DeviceBackupService.CaptureAsync(ViewModel, progress, ct));
+        }
+        catch (DeviceBackupNotStartedException ex)
+        {
+            await ShowDeviceBackupMessageAsync("Information", $"The backup did not start: {ex.Message} Nothing was changed.");
+            return;
+        }
+        catch (DeviceBackupException ex) when (ex.Document != null)
+        {
+            // Every preset was read; only the put-back failed. Still worth keeping.
+            doc = ex.Document;
+            putBackProblem = ex.Message;
+        }
+        catch (DeviceBackupException ex) when (ex.LockRefused)
+        {
+            await ShowDeviceBackupMessageAsync("Information",
+                $"{Usb.Transport.LinkLockNotice.LastRefusal}. Nothing was backed up{Usb.Transport.LinkLockNotice.RetryHint}.");
+            return;
+        }
+        catch (DeviceBackupException ex)
+        {
+            await ShowDeviceBackupMessageAsync("Error", ex.Message);
+            return;
+        }
+        catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
+        {
+            // The service adds what could not be put back, if anything.
+            const string plain = "The backup was cancelled.";
+            string extra = ex.Message.StartsWith(plain + " ", StringComparison.Ordinal)
+                ? $"\n\n{ex.Message[(plain.Length + 1)..]}"
+                : "";
+            await ShowDeviceBackupMessageAsync("Information", $"Backup cancelled, nothing was saved.{extra}");
+            return;
+        }
+        catch (Exception ex)
+        {
+            await ShowDeviceBackupMessageAsync("Error", $"The backup could not be completed: {ex.Message}");
+            return;
         }
 
         try
         {
-            using var cts = new CancellationTokenSource();
-            DeviceBackupDocument doc;
-            string? putBackProblem = null;
-            try
-            {
-                doc = await RunDeviceBackupWithProgressAsync(
-                    "Backing Up Device", "Cancelling, putting the device back...", cts,
-                    (progress, ct) => DeviceBackupService.CaptureAsync(ViewModel, progress, ct));
-            }
-            catch (DeviceBackupNotStartedException ex)
-            {
-                await DiscardPlaceholderAsync();
-                await ShowDeviceBackupMessageAsync("Information", $"The backup did not start: {ex.Message} Nothing was changed.");
-                return;
-            }
-            catch (DeviceBackupException ex) when (ex.Document != null)
-            {
-                // Every preset was read; only the put-back failed. Still worth keeping.
-                doc = ex.Document;
-                putBackProblem = ex.Message;
-            }
-            catch (DeviceBackupException ex) when (ex.LockRefused)
-            {
-                await DiscardPlaceholderAsync();
-                await ShowDeviceBackupMessageAsync("Information",
-                    $"{Usb.Transport.LinkLockNotice.LastRefusal}. Nothing was backed up{Usb.Transport.LinkLockNotice.RetryHint}.");
-                return;
-            }
-            catch (DeviceBackupException ex)
-            {
-                await DiscardPlaceholderAsync();
-                await ShowDeviceBackupMessageAsync("Error", ex.Message);
-                return;
-            }
-            catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
-            {
-                await DiscardPlaceholderAsync();
-                // The service adds what could not be put back, if anything.
-                const string plain = "The backup was cancelled.";
-                string extra = ex.Message.StartsWith(plain + " ", StringComparison.Ordinal)
-                    ? $"\n\n{ex.Message[(plain.Length + 1)..]}"
-                    : "";
-                await ShowDeviceBackupMessageAsync("Information", $"Backup cancelled, nothing was saved.{extra}");
-                return;
-            }
-            catch (Exception ex)
-            {
-                await DiscardPlaceholderAsync();
-                await ShowDeviceBackupMessageAsync("Error", $"The backup could not be completed: {ex.Message}");
-                return;
-            }
-
-            try
-            {
-                await FileIO.WriteTextAsync(file, DeviceBackupService.Serialize(doc));
-                written = true;
-            }
-            catch (Exception ex)
-            {
-                await DiscardPlaceholderAsync();
-                await ShowDeviceBackupMessageAsync("Error", $"Failed to write file: {ex.Message}");
-                return;
-            }
-
-            await ShowDeviceBackupSavedAsync(doc, file.Name, putBackProblem);
+            await File.WriteAllTextAsync(file, DeviceBackupService.Serialize(doc));
         }
-        finally
+        catch (Exception ex)
         {
-            await DiscardPlaceholderAsync();
+            await ShowDeviceBackupMessageAsync("Error", $"Failed to write file: {ex.Message}");
+            return;
         }
+
+        await ShowDeviceBackupSavedAsync(doc, Path.GetFileName(file), putBackProblem);
     }
 
     /// <summary>Before anything touches the device: what the backup does to
@@ -189,7 +150,7 @@ public sealed partial class MainWindow
         Paragraph("To read the stored presets, the device switches to each one in turn for a moment, so the "
                   + "sound will change briefly while the backup runs. Pause playback or turn the amplifier "
                   + "down first.");
-        Paragraph("When it finishes, the preset you are on and any unsaved changes are put back.");
+        Paragraph("When it finishes, the device is back on the preset it is on now.");
         Paragraph("Not included: the Wi-Fi password and Bluetooth pairings, which cannot be read from the device.",
                   secondary: true);
 
@@ -215,9 +176,7 @@ public sealed partial class MainWindow
 
         int presets = doc.Presets?.Count ?? 0;
         string count = presets == 1 ? "1 stored preset" : $"{presets} stored presets";
-        sections.Add(doc.Live != null
-            ? $"{count} backed up, and the unsaved changes you had."
-            : $"{count} backed up.");
+        sections.Add($"{count} backed up.");
 
         var warnings = doc.Meta.Warnings ?? new List<string>();
         if (warnings.Count > 0)
@@ -258,19 +217,12 @@ public sealed partial class MainWindow
             return;
         }
 
-        var picker = new FileOpenPicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.FileTypeFilter.Add(DeviceBackupService.FileExtension);
-        picker.FileTypeFilter.Add(".json");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-
-        var file = await picker.PickSingleFileAsync();
-        if (file == null) return;
+        if (await PickFileToOpenAsync("DSPi Device Backups", DeviceBackupService.FileExtension, ".json") is not { } file) return;
 
         DeviceBackupDocument doc;
         try
         {
-            var json = await FileIO.ReadTextAsync(file);
+            var json = await File.ReadAllTextAsync(file);
             doc = DeviceBackupService.Deserialize(json);
         }
         catch (Exception ex)
@@ -349,6 +301,16 @@ public sealed partial class MainWindow
                    + "The sound will change while it runs, so pause playback or turn the amplifier down first.",
         });
 
+        await ViewModel.SettleUnsavedStateAsync();
+        if (ViewModel.PresetsDirty || ViewModel.HasAutomaticChanges)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = "The current sound has unsaved changes. Restoring presets or the hardware configuration loses them.",
+            });
+        }
+
         // A backup from newer firmware or another board still restores; say
         // up front that some of it won't, rather than only in the result.
         // Only when both sides are known: Platform is "" until the device
@@ -384,8 +346,8 @@ public sealed partial class MainWindow
             : presetCount == 1 ? "Presets (1 preset)"
             : presetCount == 0 ? "Presets (no stored presets)"
             : $"Presets ({presetCount} presets)";
-        // The presets option also carries the startup slot, the persistence
-        // modes and the unsaved changes, so it is offered when any of those is in.
+        // The presets option also carries the startup slot and an older
+        // file's unsaved changes, so it is offered when any of those is in.
         bool presetsAvailable = doc.Presets != null || doc.Directory != null || doc.Live != null;
         var presetsCheck = Option(presetLabel, presetsAvailable);
 
@@ -394,9 +356,9 @@ public sealed partial class MainWindow
         var removeCheck = Option("Remove presets that are not in the backup", removeAvailable);
         removeCheck.Margin = new Thickness(28, 0, 0, 0);
 
-        bool hardwareAvailable = doc.Live != null || doc.Presets?.Any(p => p.Document != null) == true;
-        var hardwareCheck = Option("Hardware configuration (pins, clocks, inputs and outputs)", hardwareAvailable);
-        var deviceCheck = Option("Device settings (device and input names, output latency)", doc.DeviceSettings != null);
+        bool hardwareAvailable = doc.Hardware != null;
+        var hardwareCheck = Option("Hardware configuration (pins, clocks, inputs, outputs and limiters)", hardwareAvailable);
+        var deviceCheck = Option("Device settings (names, startup volume, saving and output latency)", doc.DeviceSettings != null);
         var surfacesCheck = Option("Control Surfaces", doc.ControlSurfaces != null);
         var interfacesCheck = Option("Control interfaces (UART / I2C)", doc.ControlInterfaces != null);
         var wirelessCheck = Option("Wireless settings", doc.Wireless != null);
@@ -464,13 +426,17 @@ public sealed partial class MainWindow
         if (report.Cancelled && !report.WroteAnything)
             sections.Add("The restore was cancelled before anything was written. The device is as it was.");
         else if (report.Cancelled)
-            sections.Add("The restore was cancelled. The device now holds a mix of restored and previous settings. "
-                         + "Restore again to finish, or load a stored preset to get back to a known state.");
+            sections.Add((report.PutBackIncomplete
+                              ? "The restore was cancelled, but not everything could be put back. "
+                              : "The restore was cancelled. The device's own settings are back as they were. ")
+                         + PresetsKept(report));
         else if (report.AbortReason != null && !report.WroteAnything)
             sections.Add($"{report.AbortReason}\n\nNothing had been written to the device yet.");
         else if (report.AbortReason != null)
-            sections.Add($"{report.AbortReason}\n\nThe device may now hold a mix of restored and previous settings. "
-                         + "Reconnect and restore again to finish.");
+            sections.Add($"{report.AbortReason}\n\n"
+                         + (report.PutBackIncomplete ? "Not everything could be put back. " : "The device goes back to its own earlier settings. ")
+                         + PresetsKept(report)
+                         + (report.StaysMuted ? $"\n\n{DeviceBackupService.StaysMutedText}" : ""));
         else if (report.Completed)
             sections.Add("Device backup restored.");
 
@@ -497,6 +463,12 @@ public sealed partial class MainWindow
         else
             await ShowDeviceBackupDetailsAsync(clean ? "Success" : "Information", text);
     }
+
+    /// <summary>A preset is stored as it is restored, so an early end keeps those.</summary>
+    private static string PresetsKept(DeviceBackupRestoreReport report) =>
+        report.PresetsRestored.Count + report.PresetsRemoved.Count == 0
+            ? "No preset had been changed yet."
+            : "The presets already restored or removed stay that way. Restore again to finish.";
 
     // ── Shared ──
 
@@ -657,7 +629,7 @@ public sealed partial class MainWindow
         try
         {
             if (!IsContentDialogOpen())
-                await ShowErrorDialog($"Something went wrong: {ex.Message}");
+                await ShowErrorDialog($"Something went wrong: {DescribeError(ex)}");
         }
         catch
         {
@@ -667,18 +639,6 @@ public sealed partial class MainWindow
 
     private static string BulletList(string heading, IEnumerable<string> lines) =>
         heading + "\n" + string.Join("\n", lines.Select(l => "• " + l));
-
-    private static async Task<bool> IsEmptyFileAsync(StorageFile file)
-    {
-        try
-        {
-            return (await file.GetBasicPropertiesAsync()).Size == 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 
     /// <summary>"DSPi Backup Living Room 2026-12-10": the board's name, or the
     /// tail of its serial when it has none, made safe for a file name.</summary>

@@ -66,11 +66,6 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
     /// <summary>Columns in the breakdown.</summary>
     private const int BreakdownColumns = 4;
 
-    /// <summary>How wide a feature's name may get before it ellipsizes. The
-    /// columns divide <see cref="MapWidth"/> between them, so this is sized to
-    /// what is left of one after the chip and its gap — a name that ran past it
-    /// would push the block wider than the map and out over its card's edge.</summary>
-    private const double BreakdownLabelMaxWidth = 90;
 
     /// <summary>One hue per role, from the macOS build so a chip means the same
     /// thing on both, except Other. Chosen by construction rather than by eye:
@@ -349,10 +344,15 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
     /// indicator would only cost width.</summary>
     private static FrameworkElement BuildAssignmentCell(PinAssignment row)
     {
-        var panel = new StackPanel
+        // A grid, so that a name gets all the room its column has.
+        var panel = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
+            ColumnSpacing = 10,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+            },
             // Hit-testable across the whole cell, not just where a glyph lands.
             Background = new SolidColorBrush(Colors.Transparent),
         };
@@ -382,8 +382,8 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = BreakdownLabelMaxWidth,
         };
+        Grid.SetColumn(label, 1);
         ToolTipService.SetToolTip(label, row.Active ? row.Label : $"{row.Label}: stored pin, held only while it is on");
         panel.Children.Add(label);
         MakeClickable(panel, row);

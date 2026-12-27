@@ -6,7 +6,8 @@ using DSPiConsole.Usb;
 namespace DSPiConsole.ViewModels;
 
 /// <summary>
-/// Captures a snapshot of all DSP state for change detection.
+/// The sound as a preset stores it, for the list of unsaved changes. The device
+/// itself says whether there are any.
 /// </summary>
 public class PresetSnapshot
 {
@@ -15,11 +16,6 @@ public class PresetSnapshot
     // Preamps of wire inputs 2..7 (RP2350 multichannel inputs).
     public float[] InputPreampExt = new float[6];
     public float MasterVolumeDb;
-    // V15+ preset slot persists audio_state.volume as user_vol_index. Captured
-    // unconditionally — unlike MasterVolumeDb, user volume isn't gated by a
-    // mode flag, the firmware always restores it on preset load (if the slot
-    // is V15+; pre-V15 slots leave it untouched, which is correct legacy
-    // behavior, but new slots written by current firmware always include it).
     public float UserVolumeDb;
     public bool Bypass;
 
@@ -61,62 +57,12 @@ public class PresetSnapshot
 
     public Dictionary<int, string> ChannelNames = new();
 
-    public Dictionary<int, byte> OutputPins = new();
-    public byte[] OutputSlotTypes = new byte[4];
-    public byte[] OutputPinsR = new byte[4];
-    public byte[] PwmLevels = new byte[4];
+    /// <summary>What the preset brings back besides its sound. Input, volumes
+    /// and wiring are in the preset only with their bit.</summary>
+    public PresetRecall Recall;
+    public PinIOConfig? OwnWiring;
 
-    public byte I2SBckPin;
-    public bool MckEnabled;
-    public byte MckPin;
-    public int MckMultiplier;
-
-    // Input source (V7+ wire format, V13+ slot data) — saved with each preset.
     public InputSource InputSource;
-
-    // SPDIF RX pin: V13+ slots persist it alongside the output pins.
-    // Tracked the same way as OutputPins — captured unconditionally; the
-    // directory's output_config_mode flag only controls whether preset_load
-    // applies it (with-preset) or leaves the live IO untouched (independent).
-    public byte SpdifRxPin;
-
-    // I2S input data pin + master rate (V12+ wire, V17+ slot). Same IO-block
-    // treatment as SpdifRxPin — gated on output_config_mode in the diff.
-    public byte I2sRxPin;
-    public uint I2sInputRateHz;
-
-    // Multiple SPDIF inputs + multichannel I2S input (IO block). Ext SPDIF pins
-    // for inputs 1..3, the 3-bit SPDIF enable mask, I2S channel count, and the
-    // per-pair I2S data pins for pairs 1..3.
-    public byte[] SpdifRxPinsExt = new byte[3];
-    public byte SpdifEnabledExt;
-    public bool SpdifRxEnabled = true;
-    public int SpdifRxCount = 1;
-    public bool I2sInputEnabled;
-    public int I2sInputChannels;
-    public byte[] I2sRxPinsExt = new byte[3];
-
-    // ADAT bulk optical output (V17+, RP2350). Enable + data pin — IO block,
-    // same output_config_mode gating as the SPDIF/I2S input pins.
-    public bool AdatEnabled;
-    public byte AdatPin;
-
-    // ADAT optical input (V24+, RP2350). Enable + RX pin + clock mode (0=master,
-    // 1=slave). IO block, same output_config_mode gating as the other input pins.
-    public bool AdatInputEnabled;
-    public byte AdatInputPin;
-    public byte AdatInputClockMode;
-
-    // I2S clock master/slave mode + clock-pin unified/split + slave-pair BCK.
-    public byte I2sClockMode;      // 0=master, 1=slave
-    public byte I2sClockPinMode;   // 0=unified, 1=split
-    public byte I2sBckPinSlave;
-
-    // LG Sound Sync enable (V8+ preset slot field). Only the user-writable
-    // `enabled` flag is preset state; runtime fields (present, volume, muted)
-    // are diagnostic and not captured. Tracks via REQ_SET/GET_LG_SOUND_SYNC
-    // (0xE6/0xE7) when the toggle moves and is honored on bulk SET.
-    public bool LgSoundSyncEnabled;
 
     // Stereo upmixer (slot V34): all 14 fields round-trip with the preset.
     // Null when the firmware has no upmixer (pre-V25 / RP2040).
@@ -171,12 +117,6 @@ public class PresetSnapshot
     public float TubeXfmrResHz;
     public float TubeMixPct;
     public float TubeTrimDb;
-
-    // Output limiter (V32), one entry per wire output slot. Follows
-    // output_config_mode like the pins, so it is part of the IO block.
-    public LimiterOutputSettings[] Limiter = Array.Empty<LimiterOutputSettings>();
-    /// <summary>AC-3 / DTS decode settings; follow output_config_mode like the limiter.</summary>
-    public DecodeConfig DecodeConfig = DecodeConfig.Defaults;
 
     /// <summary>
     /// Capture a snapshot from the current ViewModel state.
@@ -263,58 +203,13 @@ public class PresetSnapshot
                 snap.ChannelNames[id] = name;
         }
 
-        // Pin assignments (per pin-output id) and output slot types
-        for (int id = 0; id < 5; id++)
-            snap.OutputPins[id] = vm.GetOutputPinValue(id);
-        for (int s = 0; s < snap.OutputSlotTypes.Length; s++)
+        snap.Recall = vm.ActivePresetRecall;
+        if (vm.ActivePresetRecall.HasFlag(PresetRecall.Wiring))
         {
-            snap.OutputSlotTypes[s] = (byte)vm.GetOutputSlotType(s);
-            snap.OutputPinsR[s] = vm.GetOutputPinR(s);
-            snap.PwmLevels[s] = vm.GetPwmLevel(s);
+            snap.OwnWiring = vm.CurrentPinIOConfig();
+            snap.OwnWiring.InputSource = null;
         }
-
-        // I2S hardware config
-        snap.I2SBckPin = vm.I2SBckPin;
-        snap.MckEnabled = vm.MckEnabled;
-        snap.MckPin = vm.MckPin;
-        snap.MckMultiplier = vm.MckMultiplier;
-
-        // Input source (preset state on V7+/V13+ firmware; harmless USB default otherwise)
         snap.InputSource = vm.ActiveInputSource;
-
-        // SPDIF RX pin (V13+ slot data — persists alongside output_pins)
-        snap.SpdifRxPin = vm.SpdifRxPin;
-
-        // I2S input data pin + master rate (V17+ slot data — IO block)
-        snap.I2sRxPin = vm.I2sRxPin;
-        snap.I2sInputRateHz = vm.I2sInputRateHz;
-
-        // Multiple SPDIF inputs + multichannel I2S input (IO block)
-        for (int i = 0; i < snap.SpdifRxPinsExt.Length; i++)
-        {
-            snap.SpdifRxPinsExt[i] = vm.SpdifRxPinAt(i + 1);
-            if (vm.SpdifInputEnabled(i + 1)) snap.SpdifEnabledExt |= (byte)(1 << i);
-        }
-        snap.SpdifRxEnabled = vm.SpdifRxEnabled;
-        snap.SpdifRxCount = vm.SpdifEnabledCount;
-        snap.I2sInputEnabled = vm.I2sInputEnabled;
-        snap.I2sInputChannels = vm.I2sInputChannels;
-        snap.I2sRxPinsExt[0] = vm.I2sRxPinAt(1);
-        snap.I2sRxPinsExt[1] = vm.I2sRxPinAt(2);
-        snap.I2sRxPinsExt[2] = vm.I2sRxPinAt(3);
-
-        // ADAT bulk output (V17+ slot data — IO block)
-        snap.AdatEnabled = vm.AdatEnabled;
-        snap.AdatPin = vm.AdatPin;
-        snap.AdatInputEnabled = vm.AdatInputEnabled;
-        snap.AdatInputPin = vm.AdatInputPin;
-        snap.AdatInputClockMode = vm.AdatInputClockMode;
-        snap.I2sClockMode = vm.I2sClockMode;
-        snap.I2sClockPinMode = vm.I2sClockPinMode;
-        snap.I2sBckPinSlave = vm.I2sBckPinSlave;
-
-        // LG Sound Sync enable flag (V8+ preset slot field)
-        snap.LgSoundSyncEnabled = vm.LgSoundSyncEnabled;
 
         // Stereo upmixer (slot V34)
         if (vm.UpmixSupported)
@@ -366,47 +261,7 @@ public class PresetSnapshot
         snap.TubeMixPct = vm.TubeMixPct;
         snap.TubeTrimDb = vm.TubeTrimDb;
 
-        snap.Limiter = vm.LimiterOutputs.ToArray();
-        snap.DecodeConfig = vm.DecodeConfig;
-
         return snap;
-    }
-
-    /// <summary>
-    /// Copy just the physical IO-block fields from <paramref name="src"/> into
-    /// this snapshot. Used to advance the output-config baseline after a
-    /// "Save Output Config" without disturbing the preset (non-IO) baseline.
-    /// </summary>
-    public void CopyIoBlockFrom(PresetSnapshot src)
-    {
-        OutputPins = new Dictionary<int, byte>(src.OutputPins);
-        OutputSlotTypes = (byte[])src.OutputSlotTypes.Clone();
-        OutputPinsR = (byte[])src.OutputPinsR.Clone();
-        PwmLevels = (byte[])src.PwmLevels.Clone();
-        I2SBckPin = src.I2SBckPin;
-        MckEnabled = src.MckEnabled;
-        MckPin = src.MckPin;
-        MckMultiplier = src.MckMultiplier;
-        SpdifRxPin = src.SpdifRxPin;
-        I2sRxPin = src.I2sRxPin;
-        I2sInputRateHz = src.I2sInputRateHz;
-        SpdifRxPinsExt = (byte[])src.SpdifRxPinsExt.Clone();
-        SpdifEnabledExt = src.SpdifEnabledExt;
-        SpdifRxEnabled = src.SpdifRxEnabled;
-        SpdifRxCount = src.SpdifRxCount;
-        I2sInputEnabled = src.I2sInputEnabled;
-        I2sInputChannels = src.I2sInputChannels;
-        I2sRxPinsExt = (byte[])src.I2sRxPinsExt.Clone();
-        AdatEnabled = src.AdatEnabled;
-        AdatPin = src.AdatPin;
-        AdatInputEnabled = src.AdatInputEnabled;
-        AdatInputPin = src.AdatInputPin;
-        AdatInputClockMode = src.AdatInputClockMode;
-        I2sClockMode = src.I2sClockMode;
-        I2sClockPinMode = src.I2sClockPinMode;
-        I2sBckPinSlave = src.I2sBckPinSlave;
-        Limiter = (LimiterOutputSettings[])src.Limiter.Clone();
-        DecodeConfig = src.DecodeConfig;
     }
 }
 
@@ -478,22 +333,13 @@ public static class PresetDiff
         for (int i = 0; i < Math.Min(old.InputPreampExt.Length, cur.InputPreampExt.Length); i++)
             if (Math.Abs(old.InputPreampExt[i] - cur.InputPreampExt[i]) > 0.05f)
                 changes.Add($"Input {i + 3} preamp: {FormatDb(old.InputPreampExt[i])} → {FormatDb(cur.InputPreampExt[i])}");
-        // Master volume only participates in preset dirty state when the firmware
-        // is configured to store it with each preset. In independent mode it is
-        // managed separately via "Save Master Volume".
-        if (vm.MasterVolumeMode == 1 &&
-            Math.Abs(old.MasterVolumeDb - cur.MasterVolumeDb) > 0.05f)
-        {
-            string FormatMv(float v) => v <= -127.5f ? "mute" : FormatDb(v);
+        // The volumes and the input are in the preset only if it recalls them.
+        string FormatMv(float v) => v <= -127.5f ? "mute" : FormatDb(v);
+        if (cur.Recall.HasFlag(PresetRecall.MasterVolume) && Math.Abs(old.MasterVolumeDb - cur.MasterVolumeDb) > 0.05f)
             changes.Add($"Master volume: {FormatMv(old.MasterVolumeDb)} → {FormatMv(cur.MasterVolumeDb)}");
-        }
-        // User volume is unconditionally per-preset on V15+ firmware. 0.5 dB
-        // threshold (vs. 0.05 elsewhere) absorbs the firmware's int-dB
-        // quantization — the slot stores vol_index in whole-dB steps, so a
-        // saved -12.0 reloads as exactly -12.0; we only care about real
-        // user-driven moves, not sub-dB ripples from notification echoes.
-        if (Math.Abs(old.UserVolumeDb - cur.UserVolumeDb) > 0.5f)
-            changes.Add($"User volume: {FormatDb(old.UserVolumeDb)} → {FormatDb(cur.UserVolumeDb)}");
+        // The device stores whole decibels.
+        if (cur.Recall.HasFlag(PresetRecall.ListeningVolume) && Math.Abs(old.UserVolumeDb - cur.UserVolumeDb) > 0.5f)
+            changes.Add($"Listening volume: {FormatDb(old.UserVolumeDb)} → {FormatDb(cur.UserVolumeDb)}");
         if (old.Bypass != cur.Bypass)
             changes.Add($"Master EQ bypass: {(old.Bypass ? "on" : "off")} \u2192 {(cur.Bypass ? "on" : "off")}");
 
@@ -726,152 +572,45 @@ public static class PresetDiff
                 changes.Add($"{oldName} \u2192 {curName}");
         }
 
-        // Physical IO block (output pins/types, I2S MCK/BCK, SPDIF/I2S RX pins,
-        // SPDIF instances, I2S channel count). Participates in preset dirty only
-        // in with-preset mode; in independent mode it's device-global and saved
-        // via "Save Output Config" (surfaced separately as OutputConfigDirty).
-        if (vm.OutputConfigMode == 1)
-            changes.AddRange(IoBlockDiff(old, cur, vm));
-
-        // Input source (USB / SPDIF / I2S) is NOT part of the IO block — it stays
-        // per-preset in both modes, as it's a listening choice not wiring.
-        if (old.InputSource != cur.InputSource)
+        if (cur.Recall.HasFlag(PresetRecall.Input) && old.InputSource != cur.InputSource)
         {
             // The user's source names where set (firmware 1.1.6), else the built-in labels.
             changes.Add($"Input source: {vm.InputSourceTitle(old.InputSource)} → {vm.InputSourceTitle(cur.InputSource)}");
         }
-
-        // LG Sound Sync
-        if (old.LgSoundSyncEnabled != cur.LgSoundSyncEnabled)
-            changes.Add($"LG Sound Sync: {(cur.LgSoundSyncEnabled ? "enabled" : "disabled")}");
+        if (old.Recall != cur.Recall)
+            changes.Add("Preset options changed");
+        if (old.OwnWiring is { } was && cur.OwnWiring is { } now && !was.Equals(now))
+            changes.Add("Inputs, outputs and pins of this preset changed");
 
         return changes;
     }
 
-    /// <summary>One changed physical-IO field: a stable key (for tracker
-    /// dedup), a human label, and the before/after display strings.</summary>
-    public readonly record struct IoChange(string Key, string Label, string Old, string New);
-
-    /// <summary>
-    /// Per-field diff of the physical IO block — the fields whose persistence
-    /// follows output_config_mode. One entry per changed field (not aggregated)
-    /// so callers can surface an accurate device-level change count. Keys are
-    /// prefixed "io." and are stable per field.
-    /// </summary>
-    public static List<IoChange> IoBlockChanges(PresetSnapshot old, PresetSnapshot cur, MainViewModel vm)
+    /// <summary>The group a changed value belongs to, by its place in the bulk
+    /// image. Null for a device setting.</summary>
+    public static string? GroupAt(int offset)
     {
-        var changes = new List<IoChange>();
-
-        // Output GPIO pin assignments (one entry per pin-output slot)
-        foreach (var key in old.OutputPins.Keys)
+        if (offset >= BulkParamsParser.OffsetPreset) return null;
+        string? group = null;
+        foreach (var (start, name) in Groups)
         {
-            byte oldPin = old.OutputPins[key];
-            byte curPin = cur.OutputPins.TryGetValue(key, out var cp) ? cp : (byte)0;
-            if (oldPin != curPin)
-                changes.Add(new($"io.pin.{key}", $"Output {key + 1} GPIO", $"GPIO {oldPin}", $"GPIO {curPin}"));
+            if (start > offset) break;
+            group = name;
         }
-
-        // Output slot types (S/PDIF, I2S, PWM), PWM right pins and quality
-        for (int s = 0; s < old.OutputSlotTypes.Length; s++)
-        {
-            if (old.OutputSlotTypes[s] != cur.OutputSlotTypes[s])
-                changes.Add(new($"io.slot.{s}", $"Output {s + 1} type",
-                    MainViewModel.OutputTypeName((OutputSlotType)old.OutputSlotTypes[s]),
-                    MainViewModel.OutputTypeName((OutputSlotType)cur.OutputSlotTypes[s])));
-            if (old.OutputPinsR[s] != cur.OutputPinsR[s])
-                changes.Add(new($"io.pin-r.{s}", $"Output {s + 1} PWM right pin", $"GPIO {old.OutputPinsR[s]}", $"GPIO {cur.OutputPinsR[s]}"));
-            if (old.PwmLevels[s] != cur.PwmLevels[s])
-                changes.Add(new($"io.pwm.{s}", $"Output {s + 1} PWM quality",
-                    MainViewModel.PwmLevelName(old.PwmLevels[s]), MainViewModel.PwmLevelName(cur.PwmLevels[s])));
-        }
-
-        // I2S output clock config
-        if (old.I2SBckPin != cur.I2SBckPin)
-            changes.Add(new("io.bck", "I2S BCK pin", $"GPIO {old.I2SBckPin}", $"GPIO {cur.I2SBckPin}"));
-        if (old.MckEnabled != cur.MckEnabled)
-            changes.Add(new("io.mck-en", "MCK", old.MckEnabled ? "enabled" : "disabled", cur.MckEnabled ? "enabled" : "disabled"));
-        if (old.MckPin != cur.MckPin)
-            changes.Add(new("io.mck-pin", "MCK pin", $"GPIO {old.MckPin}", $"GPIO {cur.MckPin}"));
-        if (old.MckMultiplier != cur.MckMultiplier)
-            changes.Add(new("io.mck-mult", "MCK multiplier", $"{old.MckMultiplier}x", $"{cur.MckMultiplier}x"));
-        if (old.I2sClockMode != cur.I2sClockMode)
-            changes.Add(new("io.i2s-clock", "I2S clock", old.I2sClockMode == 1 ? "slave" : "master", cur.I2sClockMode == 1 ? "slave" : "master"));
-        if (old.I2sClockPinMode != cur.I2sClockPinMode)
-            changes.Add(new("io.i2s-clock-pins", "I2S clock pins", old.I2sClockPinMode == 1 ? "split" : "unified", cur.I2sClockPinMode == 1 ? "split" : "unified"));
-        if (old.I2sBckPinSlave != cur.I2sBckPinSlave)
-            changes.Add(new("io.bck-slave", "I2S slave BCK pin", $"GPIO {old.I2sBckPinSlave}", $"GPIO {cur.I2sBckPinSlave}"));
-
-        // S/PDIF RX pins + instance enable
-        if (old.SpdifRxPin != cur.SpdifRxPin)
-            changes.Add(new("io.spdif-rx.0", "S/PDIF RX pin", $"GPIO {old.SpdifRxPin}", $"GPIO {cur.SpdifRxPin}"));
-        if (old.SpdifRxCount != cur.SpdifRxCount)
-            changes.Add(new("io.spdif-inst", "S/PDIF inputs", $"{old.SpdifRxCount}", $"{cur.SpdifRxCount}"));
-        if (old.SpdifRxEnabled != cur.SpdifRxEnabled)
-            changes.Add(new("io.spdif-on", "S/PDIF input", old.SpdifRxEnabled ? "on" : "off", cur.SpdifRxEnabled ? "on" : "off"));
-        if (old.I2sInputEnabled != cur.I2sInputEnabled)
-            changes.Add(new("io.i2s-on", "I2S input", old.I2sInputEnabled ? "on" : "off", cur.I2sInputEnabled ? "on" : "off"));
-        for (int i = 0; i < Math.Min(old.SpdifRxPinsExt.Length, cur.SpdifRxPinsExt.Length); i++)
-            if (old.SpdifRxPinsExt[i] != cur.SpdifRxPinsExt[i])
-                changes.Add(new($"io.spdif-rx.{i + 1}", $"S/PDIF {i + 2} RX pin", $"GPIO {old.SpdifRxPinsExt[i]}", $"GPIO {cur.SpdifRxPinsExt[i]}"));
-
-        // I2S input: data pins, channel count, master rate
-        if (old.I2sRxPin != cur.I2sRxPin)
-            changes.Add(new("io.i2s-rx.0", "I2S RX pin", $"GPIO {old.I2sRxPin}", $"GPIO {cur.I2sRxPin}"));
-        if (old.I2sInputChannels != cur.I2sInputChannels)
-            changes.Add(new("io.i2s-ch", "I2S input channels", $"{old.I2sInputChannels}", $"{cur.I2sInputChannels}"));
-        for (int i = 0; i < 3; i++)
-            if (old.I2sRxPinsExt[i] != cur.I2sRxPinsExt[i])
-                changes.Add(new($"io.i2s-rx.{i + 1}", $"I2S Serial Data {i + 2} pin", $"GPIO {old.I2sRxPinsExt[i]}", $"GPIO {cur.I2sRxPinsExt[i]}"));
-        if (old.I2sInputRateHz != cur.I2sInputRateHz)
-            changes.Add(new("io.i2s-rate", "I2S sample rate", $"{old.I2sInputRateHz / 1000.0:0.#} kHz", $"{cur.I2sInputRateHz / 1000.0:0.#} kHz"));
-
-        // ADAT bulk output
-        if (old.AdatEnabled != cur.AdatEnabled)
-            changes.Add(new("io.adat-en", "ADAT output", old.AdatEnabled ? "enabled" : "disabled", cur.AdatEnabled ? "enabled" : "disabled"));
-        if (old.AdatPin != cur.AdatPin)
-            changes.Add(new("io.adat-pin", "ADAT pin", $"GPIO {old.AdatPin}", $"GPIO {cur.AdatPin}"));
-
-        // Output limiter, per output
-        var limiterOutputs = vm.ActiveOutputs;
-        for (int o = 0; o < Math.Min(old.Limiter.Length, cur.Limiter.Length) && o < limiterOutputs.Count; o++)
-        {
-            var (a, b) = (old.Limiter[o], cur.Limiter[o]);
-            if (a == b) continue;
-            string Describe(LimiterOutputSettings s) =>
-                (s.Enabled ? $"on, {s.ThresholdDb:0.#} dB, {s.ReleaseMs:0} ms" : "off")
-                + (s.LinkGroup != 0 ? $", {LimiterLimits.LinkGroupName(s.LinkGroup).ToLowerInvariant()}" : "");
-            changes.Add(new($"io.limiter.{o}", $"{vm.GetChannelName(limiterOutputs[o])} limiter", Describe(a), Describe(b)));
-        }
-
-        // AC-3 / DTS decode settings: output_config_mode, as the limiter above.
-        if (vm.DecodeConfigSupported && old.DecodeConfig != cur.DecodeConfig)
-        {
-            var (o, c) = (old.DecodeConfig, cur.DecodeConfig);
-            if (o.Enabled != c.Enabled)
-                changes.Add(new("io.decode-en", "AC-3 / DTS decoding", o.Enabled ? "on" : "off", c.Enabled ? "on" : "off"));
-            if (o.DrcMode != c.DrcMode)
-                changes.Add(new("io.decode-drc", "AC-3 dynamic range control", BitstreamDecode.DrcName(o.DrcMode), BitstreamDecode.DrcName(c.DrcMode)));
-            if (o.DialnormMode != c.DialnormMode)
-                changes.Add(new("io.decode-dialnorm", "Dialogue normalisation",
-                    o.DialnormMode == BitstreamDecode.DialnormApply ? "apply" : "ignore",
-                    c.DialnormMode == BitstreamDecode.DialnormApply ? "apply" : "ignore"));
-        }
-
-        // ADAT optical input
-        if (old.AdatInputEnabled != cur.AdatInputEnabled)
-            changes.Add(new("io.adat-in-en", "ADAT input", old.AdatInputEnabled ? "enabled" : "disabled", cur.AdatInputEnabled ? "enabled" : "disabled"));
-        if (old.AdatInputPin != cur.AdatInputPin)
-            changes.Add(new("io.adat-in-pin", "ADAT input pin", $"GPIO {old.AdatInputPin}", $"GPIO {cur.AdatInputPin}"));
-        if (old.AdatInputClockMode != cur.AdatInputClockMode)
-            changes.Add(new("io.adat-in-clock", "ADAT input clock", old.AdatInputClockMode == 1 ? "slave" : "master", cur.AdatInputClockMode == 1 ? "slave" : "master"));
-
-        return changes;
+        return group;
     }
 
-    /// <summary>IO-block diff as human-readable summary lines (for the preset
-    /// change summary). Derived from <see cref="IoBlockChanges"/>.</summary>
-    public static List<string> IoBlockDiff(PresetSnapshot old, PresetSnapshot cur, MainViewModel vm) =>
-        IoBlockChanges(old, cur, vm).ConvertAll(c => $"{c.Label}: {c.Old} → {c.New}");
+    private static readonly (int Start, string Name)[] Groups =
+    {
+        (BulkParamsParser.OffsetBypass, "EQ bypass"), (BulkParamsParser.OffsetLoudness, "loudness"),
+        (BulkParamsParser.OffsetCrossfeed, "crossfeed"), (BulkParamsParser.OffsetCrosspoints, "the mixer"),
+        (BulkParamsParser.OffsetOutputs, "output levels"), (BulkParamsParser.OffsetDelays, "delays"),
+        (BulkParamsParser.OffsetPreamp, "input levels"), (BulkParamsParser.OffsetEq, "filters"),
+        (BulkParamsParser.OffsetCrossover, "crossovers"), (BulkParamsParser.OffsetChannelNames, "channel names"),
+        (BulkParamsParser.OffsetLeveller, "the volume leveller"), (BulkParamsParser.OffsetPsybass, "psychoacoustic bass"),
+        (BulkParamsParser.OffsetSubharm, "the subharmonic synthesizer"), (BulkParamsParser.OffsetTube, "the tube modeller"),
+        (BulkParamsParser.OffsetSpatial, "the spatializer"), (BulkParamsParser.OffsetUpmix, "the upmixer"),
+        (BulkParamsParser.OffsetLinks, "channel links"), (BulkParamsParser.OffsetTone, "tone"),
+    };
 
     /// <summary>
     /// Format a list of changes as a bullet-point summary string.

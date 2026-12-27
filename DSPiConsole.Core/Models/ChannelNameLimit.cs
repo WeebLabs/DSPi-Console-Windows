@@ -13,9 +13,12 @@ public static class ChannelNameLimit
 
     /// <summary>Longest prefix of <paramref name="name"/> whose UTF-8 encoding
     /// fits in <see cref="MaxBytes"/>, never splitting a character.</summary>
-    public static string Fit(string name)
+    public static string Fit(string name) => Fit(name, MaxBytes);
+
+    /// <summary>As <see cref="Fit(string)"/>, for a field of another size.</summary>
+    public static string Fit(string name, int maxBytes)
     {
-        if (Encoding.UTF8.GetByteCount(name) <= MaxBytes) return name;
+        if (Encoding.UTF8.GetByteCount(name) <= maxBytes) return name;
         var sb = new StringBuilder();
         int bytes = 0;
         var e = System.Globalization.StringInfo.GetTextElementEnumerator(name);
@@ -23,7 +26,7 @@ public static class ChannelNameLimit
         {
             string element = e.GetTextElement();
             int n = Encoding.UTF8.GetByteCount(element);
-            if (bytes + n > MaxBytes) break;
+            if (bytes + n > maxBytes) break;
             sb.Append(element);
             bytes += n;
         }

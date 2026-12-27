@@ -29,6 +29,10 @@ public static class Program
             SynchronizationContext.SetSynchronizationContext(context);
             new App();
         });
+        // The main window's Closed has put everything away. A normal return would
+        // still let Windows call back into .NET after its runtime has shut down,
+        // which ends the process as a crash.
+        TerminateProcess(GetCurrentProcess(), 0);
         return 0;
     }
 
@@ -80,6 +84,8 @@ public static class Program
         Services.BackgroundMode.Shared.RestoreFromAnyThread();
     }
 
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] private static extern bool TerminateProcess(IntPtr process, uint exitCode);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint processId);
     [DllImport("Microsoft.ui.xaml.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

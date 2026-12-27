@@ -341,7 +341,7 @@ public sealed class LinkHub : IDisposable
     /// hub itself (null) for adoption (spec 7.4).</summary>
     private void WriteBoardName(string ascii, ushort? sessionId, Action<LinkStatus> completion)
     {
-        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Set, unchecked((byte)DeviceName), 0, (ushort)((DeviceName & 0xFF00) | 2),
+        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Set, unchecked((byte)LinkCommandIds.SysDeviceName), 0, (ushort)((LinkCommandIds.SysDeviceName & 0xFF00) | 2),
             payload: Models.DeviceNameText.Encode(ascii));
         if (sessionId is { } id)
         {
@@ -356,11 +356,6 @@ public sealed class LinkHub : IDisposable
         router.Submit(request, InternalSession, r => completion(r.Response.Status));
     }
 
-    /// <summary>SYS.DEVICE_NAME (0x0124): command 0x24 on page 1.</summary>
-    private const ushort DeviceName = 0x0124;
-    /// <summary>STORE.ALL_PARAMS (0x0240): command 0x40 on page 2.</summary>
-    private const ushort AllParams = 0x0240;
-
     // ── Snapshot (spec 7.5) ──
 
     /// <summary>Reads the bulk blob through the router as the hub's own
@@ -370,7 +365,7 @@ public sealed class LinkHub : IDisposable
         // Only clients read it: with none, the local UI isn't made to wait
         // behind a whole-blob read nobody will use.
         if (RemoteSessionCount == 0 || CurrentRouter is not { } router) return;
-        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, unchecked((byte)AllParams), 0, (ushort)((AllParams & 0xFF00) | 2), ushort.MaxValue);
+        var request = new LinkCmdRequest(0, CurrentHandle, LinkDirection.Get, unchecked((byte)LinkCommandIds.StoreAllParams), 0, (ushort)((LinkCommandIds.StoreAllParams & 0xFF00) | 2), ushort.MaxValue);
         // Changes landing while the (chunked) read runs are replayed onto it;
         // only an invalidation in between throws it away.
         var started = _snapshot.BeginRead();
@@ -428,7 +423,7 @@ public sealed class LinkHub : IDisposable
             return;
         }
         var started = _snapshot.BeginRead();
-        var request = new LinkCmdRequest(0, handle, LinkDirection.Get, unchecked((byte)AllParams), 0, (ushort)((AllParams & 0xFF00) | 2), ushort.MaxValue);
+        var request = new LinkCmdRequest(0, handle, LinkDirection.Get, unchecked((byte)LinkCommandIds.StoreAllParams), 0, (ushort)((LinkCommandIds.StoreAllParams & 0xFF00) | 2), ushort.MaxValue);
         Submit(request, sessionId, response =>
         {
             if (response.Status != LinkStatus.Ok || response.Payload.Length == 0)

@@ -275,7 +275,7 @@ public class PagedProtocolTests
     {
         var (device, fake) = Make(state);
         Assert.Equal(expected, device.Get(VC.SYS.PLATFORM, 0, 7, out _));
-        Assert.Equal(expected, device.Set(VC.STORE.FACTORY_RESET));
+        Assert.Equal(expected, device.Set(VC.STORE.RESET_SOUND));
         Assert.Null(device.GetBytes(VC.SYS.PLATFORM));
         Assert.False(device.LoadCommands());
         Assert.Empty(fake.Sent);

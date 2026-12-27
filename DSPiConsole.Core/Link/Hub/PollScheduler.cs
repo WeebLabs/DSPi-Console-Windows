@@ -402,7 +402,7 @@ public sealed class PollScheduler : IDisposable
         ushort id = spec.CommandId;
         return (spec.WIndex >> 8) != 0
             && spec.Len != 0
-            && id is not (0x0240 or 0x0241)
+            && id is not (LinkCommandIds.StoreAllParams or LinkCommandIds.StoreAllParamsChunk)
             && _policy.Classify(id, LinkDirection.Get) == LinkCommandClass.Read
             && _policy.IsAllowed(role, id, LinkDirection.Get);
     }

@@ -37,6 +37,8 @@ public partial class MainViewModel
             Task.Run(RefreshUsbInputChannelCount);
         };
 
+        _device.AutomaticChangeNotified += (_, offset) => _dispatcher.TryEnqueue(() => NoteAutomaticChange(offset));
+
         HookCsAuxNotifications();
 
         _device.StatusEventNotified += (_, eventId) =>
@@ -58,103 +60,94 @@ public partial class MainViewModel
     private void OnGenericParamChanged(ParamChangedNotification n)
     {
         int off = n.Offset;
+        bool In(int start, int size) => off >= start && off < start + size;
 
         // ── Feature blocks: reuse the tested Fetch* readers (off the notify thread).
-        // Loudness (global +5..+15, but not +4 bypass).
-        if (off >= BulkParamsParser.OffsetGlobal + 5 && off < BulkParamsParser.OffsetCrossfeed)
-        { Task.Run(FetchLoudness); return; }
-        if (off >= BulkParamsParser.OffsetCrossfeed && off < BulkParamsParser.OffsetLegacy)
-        { Task.Run(FetchCrossfeed); return; }
-        // The tail sections are matched from the last one down: each range is
-        // open-ended, so an earlier one would swallow every later section.
-        // Profile 0's upmixer extension lives in upmix2.
-        if (off >= BulkParamsParser.OffsetDecode)
+        if (In(BulkParamsParser.OffsetLoudness, 12)) Task.Run(FetchLoudness);
+        else if (In(BulkParamsParser.OffsetCrossfeed, 16)) Task.Run(FetchCrossfeed);
+        else if (In(BulkParamsParser.OffsetPsybass, 24)) Task.Run(FetchPsybass);
+        else if (In(BulkParamsParser.OffsetSubharm, BulkParamsParser.SubharmSize)) Task.Run(FetchSubharm);
+        else if (In(BulkParamsParser.OffsetTube, BulkParamsParser.TubeSize)) Task.Run(FetchTube);
+        else if (In(BulkParamsParser.OffsetSpatial, BulkParamsParser.SpatialSize)) Task.Run(FetchSpatial);
+        else if (In(BulkParamsParser.OffsetUpmix, BulkParamsParser.UpmixConfigSize + BulkParamsParser.Upmix2Size)) Task.Run(FetchUpmix);
+        else if (In(BulkParamsParser.OffsetLgSoundSync, 16)) Task.Run(FetchLgSoundSync);
+        else if (In(BulkParamsParser.OffsetDacHwMute, 16)) Task.Run(FetchDacHwMute);
+        else if (In(BulkParamsParser.OffsetLimiter, BulkParamsParser.LimiterSize)) Task.Run(FetchLimiter);
+        else if (In(BulkParamsParser.OffsetDecode, 3))
         {
-            if (n.Payload is [var raw, ..]) ApplyNotifiedDecodeParam(off, raw);
+            if (n.Payload is [var raw, ..]) ApplyNotifiedDecodeParam(off - BulkParamsParser.OffsetDecode, raw);
+        }
+        else if (off == BulkParamsParser.OffsetPreset + 3)
+        {
+            if (n.Payload is [var recall, ..])
+                _dispatcher.TryEnqueue(() => ActivePresetRecall = (PresetRecall)recall & PresetRecall.All);
+        }
+        else if (In(BulkParamsParser.OffsetWiring, BulkParamsParser.WiringSize))
+            OnWiringChanged(off - BulkParamsParser.OffsetWiring, n.Payload);
+        // Scalars and the matrix apply in place on the UI thread, without a device write.
+        else _dispatcher.TryEnqueue(() => ApplyScalarParam(n));
+    }
+
+    /// <summary>One field of the wiring record, or all of it. The input source
+    /// is a section of its own, with a typed notification.</summary>
+    private void OnWiringChanged(int field, byte[] payload)
+    {
+        if (payload.Length >= BulkParamsParser.WiringSize)
+        {
+            Task.Run(() => FetchAll());
             return;
         }
-        if (off >= BulkParamsParser.OffsetSpatial)
-        { Task.Run(FetchSpatial); return; }
-        if (off >= BulkParamsParser.OffsetUpmix2)
-        { Task.Run(FetchUpmix); return; }
-        if (off >= BulkParamsParser.OffsetLimiter)
-        { Task.Run(FetchLimiter); return; }
-        if (off >= BulkParamsParser.OffsetTube)
-        { Task.Run(FetchTube); return; }
-        if (off >= BulkParamsParser.OffsetSubharm)
-        { Task.Run(FetchSubharm); return; }
-        if (off >= BulkParamsParser.OffsetUpmix)
-        { Task.Run(FetchUpmix); return; }
-        if (off >= BulkParamsParser.OffsetPsybass)
-        { Task.Run(FetchPsybass); return; }
-        if (off >= BulkParamsParser.OffsetDacHwMute && off < BulkParamsParser.OffsetCrossover)
-        { Task.Run(FetchDacHwMute); return; }
-        if (off >= BulkParamsParser.OffsetLgSoundSync && off < BulkParamsParser.OffsetUserVolume)
-        { Task.Run(FetchLgSoundSync); return; }
-        if (off >= BulkParamsParser.OffsetAdat && off < BulkParamsParser.OffsetPsybass)
-        { Task.Run(FetchAdatConfig); return; }
-
-        // I2S output-config block (BCK/MCK/clock-pin/slave-BCK).
-        if (off >= BulkParamsParser.OffsetI2S && off < BulkParamsParser.OffsetLeveller)
+        switch (field)
         {
-            // The slot types lead the block; the device reverts a PWM type it
-            // can no longer run.
-            // The payload is the type the slot will run: a GET straight after
-            // returns the live type until the main loop applies it (after the
-            // DAC mute hold), so take the payload rather than re-reading.
-            if (off < BulkParamsParser.OffsetI2S + 4)
-            {
-                ApplyNotifiedSlotTypes(off - BulkParamsParser.OffsetI2S, n.Payload);
+            // The device reverts a PWM type it can no longer run. The payload is
+            // the type the slot will run: a GET straight after returns the live
+            // type until the main loop applies it (after the DAC mute hold).
+            case >= BulkParamsParser.Wiring.OutputTypes and < BulkParamsParser.Wiring.BckPin:
+                ApplyNotifiedSlotTypes(field - BulkParamsParser.Wiring.OutputTypes, payload);
                 RefetchOutputSlots(readTypes: false);
-                return;
-            }
-            Task.Run(() =>
-            {
-                FetchI2SBckPin(); FetchMckEnable(); FetchMckPin(); FetchMckMultiplier();
-                FetchI2sClockConfig();
-            });
-            return;
+                break;
+            // A left-pin SET may move the right pin to its partner, so any of
+            // them re-reads every slot.
+            case < BulkParamsParser.Wiring.OutputTypes:
+            case >= BulkParamsParser.Wiring.OutputPinsR and < BulkParamsParser.Wiring.OutputBlock:
+                RefetchOutputSlots();
+                break;
+            case >= BulkParamsParser.Wiring.BckPin and < BulkParamsParser.Wiring.SpdifRxPin:
+            case >= BulkParamsParser.Wiring.I2sClockMode and <= BulkParamsParser.Wiring.BckPinSlave:
+                Task.Run(() =>
+                {
+                    FetchI2SBckPin(); FetchMckEnable(); FetchMckPin(); FetchMckMultiplier();
+                    FetchI2sClockConfig();
+                });
+                break;
+            case BulkParamsParser.Wiring.I2sInputRateP1:
+                Task.Run(FetchI2sInputRate);
+                break;
+            case BulkParamsParser.Wiring.I2sRxPin:
+            case >= BulkParamsParser.Wiring.I2sInputChannels and < BulkParamsParser.Wiring.AdatEnabled:
+                Task.Run(FetchI2sInputConfig);
+                break;
+            case BulkParamsParser.Wiring.AdatEnabled or BulkParamsParser.Wiring.AdatPin:
+                Task.Run(FetchAdatConfig);
+                break;
+            case BulkParamsParser.Wiring.InputBlocks:
+                Task.Run(() => { FetchSpdifInputConfig(); FetchI2sInputConfig(); });
+                break;
+            case BulkParamsParser.Wiring.SpdifRxPin or BulkParamsParser.Wiring.SpdifRxPin4:
+            case >= BulkParamsParser.Wiring.SpdifRxPinExt and < BulkParamsParser.Wiring.I2sClockMode:
+                Task.Run(FetchSpdifInputConfig);
+                break;
+            case >= BulkParamsParser.Wiring.AdatInputPin and <= BulkParamsParser.Wiring.AdatInputClockMode:
+                Task.Run(FetchAdatInputConfig);
+                break;
         }
-
-        // Output slot pins: data (left) pins, PWM right pins, PWM levels. A
-        // left-pin SET may move the right pin to its partner, so any of them
-        // re-reads every slot.
-        if (off > BulkParamsParser.OffsetPinConfig && off < BulkParamsParser.OffsetEq)
-        {
-            RefetchOutputSlots();
-            return;
-        }
-
-        // Input-config block. Input source is handled by the typed
-        // InputSourceNotified; the rest map to their existing fetchers.
-        if (off >= BulkParamsParser.OffsetInputCfg && off < BulkParamsParser.OffsetLgSoundSync)
-        {
-            int sub = off - BulkParamsParser.OffsetInputCfg;
-            // After the pin arrays: S/PDIF block count, I2S clock mode, ADAT
-            // pin, the input block switches, ADAT clock mode.
-            const int tail = BulkParamsParser.InputCfgTailOffset;
-            if (sub == tail + 1) Task.Run(FetchI2sClockConfig);             // i2s clock mode
-            else if (sub == tail + 3) Task.Run(() => { FetchSpdifInputConfig(); FetchI2sInputConfig(); FetchAdatInputConfig(); }); // block switches
-            else if (sub == tail + 2 || sub == tail + 4) Task.Run(FetchAdatInputConfig);
-            else if (sub == 1 || (sub >= 8 && sub <= tail)) Task.Run(FetchSpdifInputConfig);
-            else switch (sub)
-            {
-                case 2: case 4: case 5: case 6: case 7: Task.Run(FetchI2sInputConfig); break; // I2S pins/channels
-                case 3: Task.Run(FetchI2sInputRate); break;                // I2S input rate
-                // sub 0 (input_source) never reaches here (typed handler catches it).
-            }
-            return;
-        }
-
-        // ── Scalars / matrix applied in place (no device write) on the UI thread. ──
-        _dispatcher.TryEnqueue(() => ApplyScalarParam(n));
+        RefreshPinMap(force: true);
     }
 
     private void ApplyScalarParam(ParamChangedNotification n)
     {
         int off = n.Offset;
         var p = n.Payload;
-        bool changed = true;
 
         // Master volume.
         if (off == BulkParamsParser.OffsetMasterVol && p.Length >= 4)
@@ -162,30 +155,28 @@ public partial class MainViewModel
             _masterVolumeDb = BitConverter.ToSingle(p, 0);
             OnPropertyChanged(nameof(MasterVolumeDb));
         }
-        // Global bypass (offset global+4).
-        else if (off == BulkParamsParser.OffsetGlobal + 4 && p.Length >= 1)
+        else if (off == BulkParamsParser.OffsetBypass && p.Length >= 1)
         {
             _bypass = p[0] != 0;
             OnPropertyChanged(nameof(Bypass));
             BypassChanged?.Invoke(this, EventArgs.Empty);
         }
         // Per-input preamp (first two inputs shown as L/R).
-        else if (off >= BulkParamsParser.OffsetPreamp && off < BulkParamsParser.OffsetMasterVol && p.Length >= 4)
+        else if (off >= BulkParamsParser.OffsetPreamp && off < BulkParamsParser.OffsetEq && p.Length >= 4)
         {
             int ch = (off - BulkParamsParser.OffsetPreamp) / 4;
             float v = BitConverter.ToSingle(p, 0);
             if (ch == 0) { _inputPreampLDb = v; OnPropertyChanged(nameof(InputPreampLDb)); }
             else if (ch == 1) { _inputPreampRDb = v; OnPropertyChanged(nameof(InputPreampRDb)); }
             else if (ch < 8) { _inputPreampExtDb[ch - 2] = v; InputPreampExtChanged?.Invoke(ch); }
-            else changed = false;
         }
         // Volume leveller (per-field).
-        else if (off >= BulkParamsParser.OffsetLeveller && off < BulkParamsParser.OffsetPreamp)
+        else if (off >= BulkParamsParser.OffsetLeveller && off < BulkParamsParser.OffsetPsybass)
         {
             ApplyLevellerField(off - BulkParamsParser.OffsetLeveller, p);
         }
         // Output channels: enabled / mute / gain / delay per output slot.
-        else if (off >= BulkParamsParser.OffsetOutputs && off < BulkParamsParser.OffsetPinConfig)
+        else if (off >= BulkParamsParser.OffsetOutputs && off < BulkParamsParser.OffsetDelays)
         {
             ApplyOutputField(off - BulkParamsParser.OffsetOutputs, p);
         }
@@ -204,27 +195,23 @@ public partial class MainViewModel
                 _matrixGain[inp, outp] = BitConverter.ToSingle(p, 4);
                 MatrixRouteChanged?.Invoke(inp, outp);
             }
-            else changed = false;
         }
         // Per-channel delays. On an output this is the output delay itself (the
         // firmware's output-delay SET writes both and reports both); on an
         // input it is that input's own delay.
-        else if (off >= BulkParamsParser.OffsetDelays && off < BulkParamsParser.OffsetCrosspoints && p.Length >= 4)
+        else if (off >= BulkParamsParser.OffsetDelays && off < BulkParamsParser.OffsetPreamp && p.Length >= 4)
         {
             int wireCh = (off - BulkParamsParser.OffsetDelays) / 4;
             int appId = ChannelMap.WireToApp(wireCh, NumInputChannels);
             float ms = BitConverter.ToSingle(p, 0);
-            if (appId < 0) changed = false;
-            else if (IsInputChannelId(appId)) ApplyNotifiedInputChannelDelay(appId, ms);
+            if (appId < 0) return;
+            if (IsInputChannelId(appId)) ApplyNotifiedInputChannelDelay(appId, ms);
             else
             {
                 _channelDelays[appId] = ms;
                 if (appId >= 2 && appId <= ChannelMap.LastOutputId) MatrixOutputDelayChanged?.Invoke(appId - 2);
             }
         }
-        else changed = false;
-
-        if (changed) CheckDirty();
     }
 
     private void ApplyLevellerField(int sub, byte[] p)

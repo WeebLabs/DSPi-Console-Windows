@@ -68,26 +68,6 @@ public sealed class CommandRouter : IDisposable
     /// MEAS.RTA_BANDS, RTA_BINS and RTA_BANDS_ALL, matched by full command ID.</summary>
     public static IReadOnlySet<ushort> RtaWatchCommands { get; } = new HashSet<ushort> { RtaWire.Bands, RtaWire.Bins, RtaWire.BandsAll };
 
-    /// <summary>The commands the firmware flags BULK (STORE.ALL_PARAMS,
-    /// ALL_PARAMS_CHUNK, MEAS.RTA_BANDS_ALL): they get the bulk timeout.</summary>
-    private static readonly HashSet<ushort> BulkCommands = new() { 0x0240, 0x0241, RtaWire.BandsAll };
-
-    /// <summary>SETs the firmware documents as never sending a notification,
-    /// so they are not writers for attribution: their entry would only sit in
-    /// the queue and claim the next session's notification. The analyser's
-    /// start, stop and reset; OUTPUT.LATENCY (commands.md 8.5);
-    /// FX.SUBHARM_SOLO, which has no wire offset; CS.BINDING and CS.SLOT_NAME
-    /// (control_surfaces_spec). A same-value write sends none either, which
-    /// the attribution window absorbs.</summary>
-    private static readonly HashSet<ushort> NonNotifyingSets = new()
-    {
-        RtaWire.Start, RtaWire.Stop, RtaWire.ResetAverages,
-        0x0420, // OUTPUT.LATENCY
-        0x082B, // FX.SUBHARM_SOLO
-        0x0A20, // CS.BINDING
-        0x0A21, // CS.SLOT_NAME
-    };
-
     /// <summary>The 16-bit command ID a request addresses (spec 8.2).</summary>
     public static ushort CommandId(LinkCmdRequest request) => request.CommandId;
 
@@ -134,9 +114,10 @@ public sealed class CommandRouter : IDisposable
             Count(result.Response.Status, System.Diagnostics.Stopwatch.GetElapsedTime(started));
             answer(result);
         };
-        // 1. Role, by command ID and direction (spec 6.3). Fails safe: an
-        // unclassified command is config, admin only.
-        if (!_policy.IsAllowed(session.Role, request.CommandId, request.Direction))
+        // 1. Role, by command ID and direction, and for a bulk write by what
+        // it carries (spec 6.3). Fails safe: an unclassified command is
+        // config, admin only.
+        if (!_policy.IsAllowed(session.Role, request))
         {
             Answer(Reject(request, LinkStatus.Denied));
             return;
@@ -217,7 +198,7 @@ public sealed class CommandRouter : IDisposable
         // queue reaches this command fails it rather than sending it to the
         // board that replaced the one it was meant for.
         ulong generation = _device.Generation;
-        var timeout = BulkCommands.Contains(CommandId(request)) ? BulkTimeout : CommandTimeout;
+        var timeout = LinkCommandIds.Bulk.Contains(CommandId(request)) ? BulkTimeout : CommandTimeout;
 
         void Work()
         {
@@ -279,11 +260,13 @@ public sealed class CommandRouter : IDisposable
             return new RoutedResult(new LinkCmdResponse(request.Tag, LinkStatus.Ok, Array.Empty<byte>()), 0);
 
         // Every SET that notifies is a write for attribution (a GET never
-        // changes anything in 1.1.7).
+        // changes anything in 1.1.7). A silent one's entry would only sit in
+        // the queue and claim the next session's notification. A same-value
+        // write sends none either, which the attribution window absorbs.
         ulong? token = null;
         WriterEntry? previous = null;
         ushort code = request.CommandId;
-        bool isWrite = request.Direction == LinkDirection.Set && !NonNotifyingSets.Contains(code);
+        bool isWrite = request.Direction == LinkDirection.Set && !LinkCommandIds.IsSilentSet(code);
         if (isWrite)
         {
             uint param = ParameterKey(request);

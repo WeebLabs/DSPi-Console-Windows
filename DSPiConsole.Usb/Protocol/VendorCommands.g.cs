@@ -24,7 +24,7 @@ public static class VC
     public static class SYS
     {
         public const byte Page = 0x01;
-        public const int Revision = 2;
+        public const int Revision = 3;
         /// <summary>Protocol magic, version, page count and transfer limits. GET.</summary>
         public static readonly VendorCommand PROTOCOL_INFO = new(0x0110);
         /// <summary>Page number and revision of every implemented page. GET.</summary>
@@ -45,6 +45,8 @@ public static class VC
         public static readonly VendorCommand CORE1_MODE = new(0x0123);
         /// <summary>Board name, NUL padded; a SET keeps at most 31 bytes. GET and SET.</summary>
         public static readonly VendorCommand DEVICE_NAME = new(0x0124);
+        /// <summary>LED mode: 0 blink at 1 Hz, 1 solid, 2 off (else VC_ERR_VALUE); one setting for every board type. GET and SET.</summary>
+        public static readonly VendorCommand LED = new(0x0125);
         /// <summary>Reboot into the USB bootloader after the reply has gone out. SET.</summary>
         public static readonly VendorCommand ENTER_BOOTLOADER = new(0x0130);
         /// <summary>clk_sys Hz, sample rate Hz, core mV, temperature cdeg, CPU loads. GET.</summary>
@@ -65,32 +67,44 @@ public static class VC
         public static readonly VendorCommand PIN_CLAIMS = new(0x0151);
     }
 
-    /// <summary>Preset slots, directory, startup, IO config persistence, factory reset, bulk parameters.</summary>
+    /// <summary>Preset slots, startup, saving, sound reset, bulk parameters.</summary>
     public static class STORE
     {
         public const byte Page = 0x02;
-        public const int Revision = 1;
+        public const int Revision = 3;
         /// <summary>Save the live state to a slot and make it active. SET.</summary>
         public static readonly VendorCommand PRESET_SAVE = new(0x0210);
-        /// <summary>Load a slot; an empty slot loads factory defaults. SET.</summary>
+        /// <summary>Load a slot; an empty slot loads the defaults. SET.</summary>
         public static readonly VendorCommand PRESET_LOAD = new(0x0211);
-        /// <summary>Erase a slot. SET.</summary>
+        /// <summary>Empty a slot; PRESET_UNDO brings it back. SET.</summary>
         public static readonly VendorCommand PRESET_DELETE = new(0x0212);
         /// <summary>Slot name, NUL padded; a SET keeps at most 31 bytes. GET and SET.</summary>
         public static readonly VendorCommand PRESET_NAME = new(0x0213);
         /// <summary>Active slot. GET.</summary>
         public static readonly VendorCommand PRESET_ACTIVE = new(0x0214);
-        /// <summary>Occupied mask u16, startup mode, default slot, last active, IO config mode, master volume mode. GET.</summary>
+        /// <summary>Occupied mask u16, startup mode, startup slot, active slot. GET.</summary>
         public static readonly VendorCommand DIRECTORY = new(0x0215);
-        /// <summary>Startup mode and default slot. GET and SET.</summary>
+        /// <summary>Preset at power on: u8 mode (0 fixed slot, 1 last used), u8 slot for mode 0. GET and SET.</summary>
         public static readonly VendorCommand STARTUP = new(0x0216);
-        /// <summary>IO config persistence: 0 independent, 1 with preset; other values store 0. GET and SET.</summary>
-        public static readonly VendorCommand OUTPUT_CONFIG_MODE = new(0x0220);
-        /// <summary>Persist the live IO config to the device-wide block. SET.</summary>
-        public static readonly VendorCommand OUTPUT_CONFIG_SAVE = new(0x0221);
-        /// <summary>Reset the live state to factory defaults; stored presets and radio settings are kept and no flash is written. SET.</summary>
-        public static readonly VendorCommand FACTORY_RESET = new(0x0230);
-        /// <summary>WireBulkParams V38; a SET must be the whole struct. GET and SET.</summary>
+        /// <summary>GET: what can be undone, u8 kind (0 nothing, 1 a save, 2 a delete), u8 slot. SET: undo it; VC_ERR_STATE when there is nothing. GET and SET.</summary>
+        public static readonly VendorCommand PRESET_UNDO = new(0x0217);
+        /// <summary>What the live preset stores besides the sound: 1 input, 2 listening volume, 4 master volume, 8 its own wiring. GET and SET.</summary>
+        public static readonly VendorCommand PRESET_RECALL = new(0x0218);
+        /// <summary>When device settings are saved: u8 mode (0 after a delay, 1 when silent), u8 seconds 1 to 60. GET and SET.</summary>
+        public static readonly VendorCommand SAVE_POLICY = new(0x0220);
+        /// <summary>u16 flags, u8 last result, u8 seconds until the save (0xFF: silence), u32 saves, u32 pending records, 4 reserved. GET.</summary>
+        public static readonly VendorCommand SAVE_STATE = new(0x0221);
+        /// <summary>Save everything pending without waiting; VC_ERR_STATE during a hold. SET.</summary>
+        public static readonly VendorCommand SAVE_NOW = new(0x0222);
+        /// <summary>0 ends the hold and saves, 1 holds every save for 10 s, 2 ends it and puts the stored settings back. SET.</summary>
+        public static readonly VendorCommand SAVE_HOLD = new(0x0223);
+        /// <summary>GET: u16 limiter outputs, u8 others (1 latency, 2 LG Sound Sync, 4 automation arm), u8 1 when an automation made any. SET: 1 keep, 2 undo. GET and SET.</summary>
+        public static readonly VendorCommand TEMPORARY = new(0x0224);
+        /// <summary>Reset the live sound to its defaults; nothing is stored until PRESET_SAVE. SET.</summary>
+        public static readonly VendorCommand RESET_SOUND = new(0x0230);
+        /// <summary>Erase and restart: u8 what (1 presets, 2 device settings, 4 wireless settings), u32 0x45524153 to confirm. SET.</summary>
+        public static readonly VendorCommand ERASE = new(0x0231);
+        /// <summary>WireBulkParams V42; a SET must be the whole struct and applies the device sections only with header flag bit 0. GET and SET.</summary>
         public static readonly VendorCommand ALL_PARAMS = new(0x0240);
         /// <summary>WireBulkParams in pieces at a byte offset; offset 0 opens the session and SET chunks must follow in order. GET and SET.</summary>
         public static readonly VendorCommand ALL_PARAMS_CHUNK = new(0x0241);
@@ -100,13 +114,15 @@ public static class VC
     public static class INPUT
     {
         public const byte Page = 0x03;
-        public const int Revision = 2;
+        public const int Revision = 3;
         /// <summary>Active input source; a SET switches source on the main loop. GET and SET.</summary>
         public static readonly VendorCommand SOURCE = new(0x0310);
         /// <summary>Active source, active channels, measured S/PDIF rate in mHz, VCXO trim in ppm x100. GET.</summary>
         public static readonly VendorCommand STATUS = new(0x0311);
         /// <summary>User name of one input source; a leading NUL clears it. GET and SET.</summary>
         public static readonly VendorCommand SOURCE_NAME = new(0x0312);
+        /// <summary>u16 valid mask (bit n: this board can ever offer source n; ADAT only on RP2350, Bluetooth and AirPlay only with a radio fitted), u16 selectable mask (bit n: a SET of SOURCE to n is accepted now; always inside valid). Little-endian. GET.</summary>
+        public static readonly VendorCommand SOURCES = new(0x0313);
         /// <summary>S/PDIF receiver status packet. GET.</summary>
         public static readonly VendorCommand SPDIF_RX_STATUS = new(0x0320);
         /// <summary>S/PDIF channel status bytes. GET.</summary>
@@ -151,12 +167,12 @@ public static class VC
         public static readonly VendorCommand DECODE_CONFIG = new(0x0360);
     }
 
-    /// <summary>Output type, pins and PWM level, output latency, ADAT TX, DAC hardware mute.</summary>
+    /// <summary>Output type, pins and PWM level, slots in use, output latency, ADAT TX, DAC hardware mute.</summary>
     public static class OUTPUT
     {
         public const byte Page = 0x04;
-        public const int Revision = 1;
-        /// <summary>Type of one output slot, 0 S/PDIF, 1 I2S or 2 PWM. GET and SET.</summary>
+        public const int Revision = 2;
+        /// <summary>Chosen type of one output slot, 0 S/PDIF, 1 I2S or 2 PWM; a slot not in use only stores it. GET and SET.</summary>
         public static readonly VendorCommand TYPE = new(0x0410);
         /// <summary>GPIO of one pin output (PWM: left); 0xFF restores its default; the right pin follows if the pair breaks. GET and SET.</summary>
         public static readonly VendorCommand PIN = new(0x0411);
@@ -168,6 +184,10 @@ public static class VC
         public static readonly VendorCommand PWM_PIN_AVAIL = new(0x0414);
         /// <summary>PWM quality level of one slot, 0 Low, 1 Medium, 2 High; stored for every type. GET and SET.</summary>
         public static readonly VendorCommand PWM_LEVEL = new(0x0415);
+        /// <summary>How many output slots are in use, from slot 0 up; the others stop and free their pins but keep their settings. GET and SET.</summary>
+        public static readonly VendorCommand SLOT_COUNT = new(0x0416);
+        /// <summary>Main output switch; off frees every main output pin and keeps the settings. GET and SET. Build: <c>PICO_RP2350</c>.</summary>
+        public static readonly VendorCommand ENABLE = new(0x0417);
         /// <summary>Requested output latency option ID; NOT_PWM options are refused while a slot is PWM. GET and SET.</summary>
         public static readonly VendorCommand LATENCY = new(0x0420);
         /// <summary>Requested and effective latency, ring target, batch, pending flag, option count. GET.</summary>
@@ -194,7 +214,7 @@ public static class VC
     public static class ROUTE
     {
         public const byte Page = 0x05;
-        public const int Revision = 1;
+        public const int Revision = 2;
         /// <summary>One crosspoint: u8 enabled, u8 phase invert, u16 reserved, f32 gain dB. GET and SET.</summary>
         public static readonly VendorCommand MATRIX_ROUTE = new(0x0510);
         /// <summary>Output enable, non-zero enables. GET and SET.</summary>
@@ -215,12 +235,8 @@ public static class VC
         public static readonly VendorCommand PREAMP = new(0x0540);
         /// <summary>Master volume ceiling, f32 dB, clamped to -128..0 (-128 mutes). GET and SET.</summary>
         public static readonly VendorCommand MASTER_VOLUME = new(0x0550);
-        /// <summary>0 independent, 1 per preset; other values store 0. GET and SET.</summary>
-        public static readonly VendorCommand MASTER_VOLUME_MODE = new(0x0551);
-        /// <summary>Save the live master volume as the independent value. SET.</summary>
-        public static readonly VendorCommand MASTER_VOLUME_SAVE = new(0x0552);
-        /// <summary>Saved independent master volume, f32 dB. GET.</summary>
-        public static readonly VendorCommand MASTER_VOLUME_SAVED = new(0x0553);
+        /// <summary>Master volume at power on: u8 mode (0 last used, 1 fixed), f32 dB for the fixed level. GET and SET.</summary>
+        public static readonly VendorCommand STARTUP_VOLUME = new(0x0551);
         /// <summary>User volume, f32 dB, clamped to -60..0, 1/256 dB steps. GET and SET.</summary>
         public static readonly VendorCommand USER_VOLUME = new(0x0560);
         /// <summary>User mute, non-zero mutes. GET and SET.</summary>
@@ -240,11 +256,11 @@ public static class VC
         public static readonly VendorCommand EQ_BYPASS = new(0x0612);
     }
 
-    /// <summary>Limiter, leveller, loudness.</summary>
+    /// <summary>Limiter, leveller, loudness, tone.</summary>
     public static class DYN
     {
         public const byte Page = 0x07;
-        public const int Revision = 1;
+        public const int Revision = 4;
         /// <summary>Limiter enable as f32 (non-zero enables); linked outputs follow. GET and SET.</summary>
         public static readonly VendorCommand LIMITER_ENABLE = new(0x0710);
         /// <summary>Limiter threshold, f32 dB, clamped to -30..0. GET and SET.</summary>
@@ -279,6 +295,20 @@ public static class VC
         public static readonly VendorCommand LOUDNESS_INTENSITY = new(0x0732);
         /// <summary>Loudness output mask, u16. GET and SET.</summary>
         public static readonly VendorCommand LOUDNESS_MASK = new(0x0733);
+        /// <summary>Loudness treble shelf, non-zero enables; zero leaves the bass shelf only. GET and SET.</summary>
+        public static readonly VendorCommand LOUDNESS_TREBLE = new(0x0734);
+        /// <summary>Tone controls enable, non-zero enables; the change glides. GET and SET.</summary>
+        public static readonly VendorCommand TONE_ENABLE = new(0x0740);
+        /// <summary>Bass at 20 Hz, f32 dB, clamped to -12..12. GET and SET.</summary>
+        public static readonly VendorCommand TONE_BASS = new(0x0741);
+        /// <summary>Treble at 20 kHz, f32 dB, clamped to -12..12. GET and SET.</summary>
+        public static readonly VendorCommand TONE_TREBLE = new(0x0742);
+        /// <summary>Tilt, f32 dB: + raises 20 kHz and lowers 20 Hz by this much; clamped to -12..12. GET and SET.</summary>
+        public static readonly VendorCommand TONE_TILT = new(0x0743);
+        /// <summary>Tone output mask, u16, bit n = output n. GET and SET.</summary>
+        public static readonly VendorCommand TONE_MASK = new(0x0744);
+        /// <summary>Tone curves: 0 Standard, 1 Quad 33 (Bass, Treble), 2 Quad 34 (Bass as Lift and Step -9..9, Tilt -3..3); other values are VC_ERR_VALUE. GET and SET.</summary>
+        public static readonly VendorCommand TONE_MODE = new(0x0745);
     }
 
     /// <summary>Crossfeed, subharmonic synth, psychoacoustic bass, tube, upmixer, spatializer.</summary>
@@ -487,45 +517,45 @@ public static class VC
     public static class CS
     {
         public const byte Page = 0x0A;
-        public const int Revision = 1;
+        public const int Revision = 4;
         /// <summary>Capability header and component type table. GET.</summary>
         public static readonly VendorCommand CAPS = new(0x0A10);
         /// <summary>Descriptor of one noun. GET.</summary>
         public static readonly VendorCommand NOUN_DESC = new(0x0A11);
         /// <summary>Last deferred result, dirty flag, per-slot and IR status. GET.</summary>
         public static readonly VendorCommand STATUS = new(0x0A12);
-        /// <summary>Group and macro limits, validity and the running macro. GET.</summary>
+        /// <summary>Macro limits, validity and the running macro. GET.</summary>
         public static readonly VendorCommand EXT_STATUS = new(0x0A13);
-        /// <summary>Persist the whole live configuration. SET.</summary>
-        public static readonly VendorCommand SAVE = new(0x0A18);
-        /// <summary>Discard the live preview and re-apply the stored configuration. SET.</summary>
-        public static readonly VendorCommand REVERT = new(0x0A19);
-        /// <summary>One binding, live preview. GET and SET.</summary>
-        public static readonly VendorCommand BINDING = new(0x0A20);
         /// <summary>Slot name, NUL padded; a single NUL clears it. GET and SET.</summary>
         public static readonly VendorCommand SLOT_NAME = new(0x0A21);
         /// <summary>Pins a binding of one type in one slot could take: status, flags, generation, masks, shareable. GET.</summary>
         public static readonly VendorCommand BINDING_PIN_AVAIL = new(0x0A22);
-        /// <summary>One IR command, live preview. GET and SET.</summary>
-        public static readonly VendorCommand IR_CMD = new(0x0A30);
+        /// <summary>One binding. GET and SET.</summary>
+        public static readonly VendorCommand BINDING = new(0x0A23);
         /// <summary>Learn state, protocol and the last learned code. GET.</summary>
         public static readonly VendorCommand IR_LEARN_STATUS = new(0x0A31);
         /// <summary>Arm IR learn on the live receiver. SET.</summary>
         public static readonly VendorCommand IR_LEARN_ARM = new(0x0A32);
         /// <summary>Cancel IR learn. SET.</summary>
         public static readonly VendorCommand IR_LEARN_CANCEL = new(0x0A33);
-        /// <summary>One target group, live preview. GET and SET.</summary>
-        public static readonly VendorCommand GROUP = new(0x0A40);
-        /// <summary>Whole macro: header and every step. GET.</summary>
-        public static readonly VendorCommand MACRO = new(0x0A50);
+        /// <summary>One IR command. GET and SET.</summary>
+        public static readonly VendorCommand IR_CMD = new(0x0A34);
         /// <summary>Macro name and step count. GET and SET.</summary>
         public static readonly VendorCommand MACRO_HEADER = new(0x0A51);
+        /// <summary>Whole macro: header and every step. GET.</summary>
+        public static readonly VendorCommand MACRO = new(0x0A53);
         /// <summary>One macro step, address (step &lt;&lt; 8) | macro. GET and SET.</summary>
-        public static readonly VendorCommand MACRO_STEP = new(0x0A52);
+        public static readonly VendorCommand MACRO_STEP = new(0x0A54);
         /// <summary>Run a macro; an empty macro is a no-op. SET.</summary>
         public static readonly VendorCommand MACRO_FIRE = new(0x0A58);
         /// <summary>Stop the running macro. SET.</summary>
         public static readonly VendorCommand MACRO_CANCEL = new(0x0A59);
+        /// <summary>Events and conditions that fire one macro; all zero clears. GET and SET.</summary>
+        public static readonly VendorCommand AUTO_TRIGGER = new(0x0A5A);
+        /// <summary>Automation limits, queue, breaker trips, validity and run counts. GET.</summary>
+        public static readonly VendorCommand AUTO_STATUS = new(0x0A5B);
+        /// <summary>Arm switch: 0 off, 1 on, 2 on and clear breaker trips. GET and SET.</summary>
+        public static readonly VendorCommand AUTO_ARM = new(0x0A5C);
         /// <summary>Aux output on or off. GET and SET.</summary>
         public static readonly VendorCommand AUX_STATE = new(0x0A60);
         /// <summary>Aux PWM level, 8.8 percent, clamped to 100. GET and SET.</summary>
@@ -536,10 +566,10 @@ public static class VC
         public static readonly VendorCommand DISPLAY_CONFIG = new(0x0A70);
         /// <summary>Display page count and model count. GET.</summary>
         public static readonly VendorCommand DISPLAY_CAPS = new(0x0A71);
-        /// <summary>One display page; all zero is empty. GET and SET.</summary>
-        public static readonly VendorCommand DISPLAY_PAGE = new(0x0A72);
         /// <summary>Link state, shown page, live model and I2C NAK count. GET.</summary>
         public static readonly VendorCommand DISPLAY_STATUS = new(0x0A73);
+        /// <summary>One display page with its label; all zero is empty. GET and SET.</summary>
+        public static readonly VendorCommand DISPLAY_PAGE = new(0x0A74);
     }
 
     /// <summary>UART and I2C control transports.</summary>
@@ -588,7 +618,7 @@ public static class VC
     public static class RADIO
     {
         public const byte Page = 0x0D;
-        public const int Revision = 1;
+        public const int Revision = 4;
         /// <summary>u8 state, error, failing step, step; u32 boot ms; u16 chip id; u8 rev, flags; u8[6] MAC; u16 boots, ups, failure detail (position &lt;&lt; 8 | -bus result); i32 ioctl status; u32 ms up. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand STATUS = new(0x0D10);
         /// <summary>Radio firmware 'ver' string, NUL padded. GET. Build: <c>DSPI_RADIO</c>.</summary>
@@ -603,11 +633,11 @@ public static class VC
         public static readonly VendorCommand WIFI_SSID = new(0x0D20);
         /// <summary>SET only: passphrase bytes, wValue half 0 (bytes 0 to 31, starts over) or 1 (bytes 32 to 63); 64 hex digits become a PMK. SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand WIFI_PASSPHRASE = new(0x0D21);
-        /// <summary>GET: char[2] stored, char[2] in use, u8 flags (1 radio refused the stored code, 2 write queued), 0. SET: two letters A to Z; restarts the radio. GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>GET only, the country is fixed in the firmware: char[2] the code asked for, char[2] the code in use as the radio reports it, u8 flags (1 the radio refused the fixed code, XX in use; 2 a radio settings write is queued), 0. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand WIFI_COUNTRY = new(0x0D22);
         /// <summary>SET u8 security (0 auto, 1 open, 2 WPA2, 3 WPA3, 4 WPA2/WPA3): store the staged network and join. SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand WIFI_COMMIT = new(0x0D23);
-        /// <summary>SET u8 scope: 0 the Wi-Fi network, 1 every radio setting (country, enables, bonds), 2 every Bluetooth pairing and nothing else (a connected phone is dropped; no write when none is stored or queued); other values VC_ERR_VALUE. SET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>SET u8 scope: 0 the Wi-Fi network, 1 every radio setting (enables, bonds), 2 every Bluetooth pairing and nothing else (a connected phone is dropped; no write when none is stored or queued); other values VC_ERR_VALUE. SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand WIFI_FORGET = new(0x0D24);
         /// <summary>u8 state, reason, security, flags; i8 RSSI; u8 channel; u8[6] BSSID; u16 attempts, joins, losses; u8 auth failures, ioctl in flight; u32 last join ms; i32 last status; u32 ms in state, ms to next attempt; u8 last event, status; u16 event reason. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand WIFI_STATUS = new(0x0D25);
@@ -621,32 +651,59 @@ public static class VC
         public static readonly VendorCommand NET_STATUS = new(0x0D30);
         /// <summary>u8 state (0 off, 1 joining group, 2 probing, 3 announcing, 4 on, 5 goodbye), flags (1 UDP control on, 2 groups in the radio's list, 4 list change in flight, 8 address held), renames, IGMP reports owed; char[16] host label, NUL padded (.local omitted); u16 SRV port; u8 answers owed (bits), legacy answers owed; u8[4] advertised IP; u32 ms to the next timed step; u16 queries, answered, responses, legacy replies, known-answer omissions, rate-limit holds, probes, conflicts, malformed, IGMP queries, IGMP reports, sends lost. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand MDNS_STATUS = new(0x0D31);
-        /// <summary>GET u8 stored enable bits (1 UDP, 2 BLE, 4 open mode: no token check), flags (1 token provisioned, 2 write queued, 4 UDP live, 8 open mode live); u16 stored port (0 default), port in use; u8 queued bits, 0. SET u8 enable bits, u8 0, u16 port (0 default, else 1024 or above). GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>GET u8 stored enable bits (1 UDP, 2 BLE, 4 open mode: no token check), flags (1 token provisioned, 2 write queued, 4 UDP live, 8 open mode live, 16 BLE live); u16 stored port (0 default), port in use; u8 queued bits, 0. SET u8 enable bits, u8 0, u16 port (0 default, else 1024 or above). GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand CTRL_CONFIG = new(0x0D40);
         /// <summary>SET only: the 8-byte wireless control token; all zero removes it. Never readable. SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand CTRL_TOKEN = new(0x0D41);
         /// <summary>u8 flags (1 UDP on, 2 token provisioned, 4 peer registered, 8 address bound), wire version; u16 port; u8[4] peer IP; u16 peer port, peer ms left; u16 datagrams, dispatched, malformed, bad token, rate limited, disabled, deduplicated, busy, replies lost, notifications, DISCOVER replies, worst dispatch us, its command ID, notifications dropped. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand CTRL_STATUS = new(0x0D42);
-        /// <summary>GET u8 stored enable (0 or 1), flags (1 write queued, 2 receiver on), queued enable, 0. SET u8 0 or 1: store the AirPlay enable; the receiver follows once it is written. GET and SET. Build: <c>defined(DSPI_RADIO_AIRPLAY)</c>.</summary>
-        public static readonly VendorCommand AIRPLAY_CONFIG = new(0x0D43);
-        /// <summary>u8 flags (1 on, 2 working memory leased, 4 large-frame buffer lent, 8 session key ready, 16 advertised, 32 on but the input in use leaves no memory), session state (0 idle, 1 connected, 2 announced, 3 set up, 4 recording), last error, 0; u8[4] peer IP; u32 RTP packets, bytes, sequence gaps; u16 reordered, largest datagram; u32 longest arrival gap us; u16[6] arrival gaps under 10, 20, 50, 100, 200 ms and longer; u32 worst lateness us, last signature us, last key unwrap us, connect us (first request to RECORD); u16 key proofs good, bad, requests, bad requests, sessions, flushes, control-port packets, timing-port packets, foreign datagrams; i16 volume (0.01 dB); u32 body bytes discarded; u16 worst background step us, second connections refused, lease bytes, lease offset; u32 ms since the last audio packet (0xFFFFFFFF none). Little-endian. GET. Build: <c>defined(DSPI_RADIO_AIRPLAY)</c>.</summary>
+        /// <summary>u8 flags (1 on, 2 working memory leased, 4 large-frame buffer lent, 8 session key ready, 16 advertised, 32 on but AirPlay is not the input: not leased or advertised, 64 a Bluetooth stream plays: new AirPlay streams get RTSP 453), session state (0 idle, 1 connected, 2 announced, 3 set up, 4 recording), last error (8 refused while Bluetooth streamed), streams refused while Bluetooth streamed (ANNOUNCE, SETUP or RECORD answered 453; saturates at 255); u8[4] peer IP; u32 RTP packets, bytes, sequence gaps; u16 reordered, largest datagram; u32 longest arrival gap us; u16[6] arrival gaps under 10, 20, 50, 100, 200 ms and longer; u32 worst lateness us (gap, gaps and lateness: since 5 s after each stream start, kept across sessions until cleared or the lease ends), last signature us, last key unwrap us, connect us (first request to RECORD); u16 key proofs good, bad, requests, bad requests, sessions, flushes, control-port packets, timing-port packets, foreign datagrams; i16 volume (0.01 dB); u32 body bytes discarded; u16 worst background step us, second connections refused, arena bytes, codec decoder bytes lent to the jitter ring (0 none: AirPlay is not the input, or the arena-only ring); u32 ms since the last audio packet (0xFFFFFFFF none). From 92: u8 input flags (1 the input, 2 locked, 4 a stream plays, 8 the announced ALAC format accepted, 16 selectable, 32 a stream plays and its first 5 s are not yet over: arrival statistics held off), playout state (0 idle, 1 timing, 2 running, 3 fading to a resync, 4 held for the prefill); u16 frames staged; i32 clock trim ppm x100, mean timing error of the last second us (+ early); u32 resyncs, pulls the stage could not cover, frames the outputs skipped, packets the decoder refused, packets taken too late; u32 playout units, their total us; u16 worst unit us, worst pull us, lowest stage fill (frames), clock windows closed, stage capacity (frames), playout offset in the arena (0xFFFF: its own block); u16[5] worst playout unit us by kind (take a packet, decode, stage output, stage silence, give a packet up); u16 timeline steps set aside since the last sync us (earlier arrivals found: the playout keeps its place, so the clock trim sees clock only). From 93 zero unless AirPlay is the input with a lease. 16-bit counts saturate at 65535. Little-endian. GET. Build: <c>defined(DSPI_RADIO_AIRPLAY)</c>.</summary>
         public static readonly VendorCommand AIRPLAY_STATUS = new(0x0D44);
-        /// <summary>GET wValue 0 this session, 1 every session: u8 flags (1 leased, 2 ring on, 4 playing, 8 timeline locked, 16 key ready), wValue, u16 counter count; u16 ring bytes, latency ms in use, latency ms set (0 default), default ms, ring bytes now, packets now; u16[5] worst unit us (RSA, begin, reply part, consumer, AES); u16 0; i32 sender clock 0.01 ppm; i32[5] maxima then i32[5] minima (underrun packets, ring bytes, ring packets, sync lead us, sender latency frames); u32 counters (count above); u32 background us and steps since the last clear; u16 steps past 100 us, 0. SET u8 bits (1 clear every AirPlay counter, 2 set the latency), u16 latency ms (0 default, else 20 to 2000) when bit 2. Little-endian. GET and SET. Build: <c>defined(DSPI_RADIO_AIRPLAY)</c>.</summary>
+        /// <summary>GET wValue 0 this session, 1 every session: u8 flags (1 leased, 2 ring on, 4 playing, 8 timeline locked, 16 key ready), wValue, u16 counter count; u16 ring bytes in use (arena plus any lent codec decoder bytes), latency ms in use, latency ms set (0 default), default ms, ring bytes now, packets now; u16[5] worst unit us (RSA, begin, reply part, playout, AES); u16 0; i32 sender clock 0.01 ppm; i32[5] maxima then i32[5] minima (underrun packets, ring bytes, ring packets, sync lead us, sender latency frames); u32 counters (count above; the hypothetical depth counters, 25 to 38, since 5 s after each stream start); u32 background us, steps and steps past 100 us since the last clear. SET u8 bits (1 clear every AirPlay counter, 2 set the latency), u16 latency ms (0 default, else 20 to 2000) when bit 2. Little-endian. GET and SET. Build: <c>defined(DSPI_RADIO_AIRPLAY)</c>.</summary>
         public static readonly VendorCommand AIRPLAY_STREAM = new(0x0D45);
-        /// <summary>u8 flags (1 held, 2 open mode live, 4 holder anonymous, 8 control-taken notice owed), 0; u16 holder ms left; u8[4] holder IP; u16 holder port; u8[8] holder client ID; char[24] holder name, NUL padded; u16 claims, takeovers, reclaims, IN_USE answers, releases, lapses, control-taken notices sent. GET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>u8 flags (1 held, 2 open mode live, 4 holder anonymous, 8 control-taken notice owed, 16 holder on BLE: IP and port 0), 0; u16 holder ms left; u8[4] holder IP; u16 holder port; u8[8] holder client ID; char[24] holder name, NUL padded; u16 claims, takeovers, reclaims, IN_USE answers, releases, lapses, control-taken notices sent. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand CTRL_HOLDER = new(0x0D46);
-        /// <summary>SET (UDP holder only, else VC_ERR_BLOCKED): u16 interval ms (0 ends it, else clamped to 33 to 5000), u16 section mask (bit n = section id n, 1 to 8; section 2 is sent only while the analyser runs), u16 RTA channel mask, u16 slow mask (sections sent every slow divider-th push), u8 slow divider (0 = 1), u8 0. GET: u8 flags (1 subscribed, 2 second part owed), why the last subscription ended (0 none, 1 unsubscribed, 2 BYE, 3 holder changed, 4 holder lapsed, 5 control config, 6 token, 7 radio restart, 8 address lost); u16 interval ms, section mask in effect, RTA channel mask, slow mask; u8 slow divider, subscription epoch (+1 each time a subscription starts from off; header byte 12 of every push); u16 next sequence, datagrams sent, pushes skipped, sections cut, worst build us, last build us. GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>SET (the UDP or BLE holder only, else VC_ERR_BLOCKED): u16 interval ms (0 ends it, else clamped to 33 to 5000; 250 to 5000 for a BLE holder), u16 section mask (bit n = section id n, 1 to 8; section 2 is sent only while the analyser runs), u16 RTA channel mask, u16 slow mask (sections sent every slow divider-th push), u8 slow divider (0 = 1), u8 0. GET: u8 flags (1 subscribed, 2 second part owed), why the last subscription ended (0 none, 1 unsubscribed, 2 BYE, 3 holder changed, 4 holder lapsed, 5 control config, 6 token, 7 radio restart, 8 address lost); u16 interval ms, section mask in effect, RTA channel mask, slow mask; u8 slow divider, subscription epoch (+1 each time a subscription starts from off; header byte 12 of every push); u16 next sequence, datagrams sent, pushes skipped, sections cut, worst build us, last build us. GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand TELEMETRY = new(0x0D47);
+        /// <summary>u8 flags (1 BLE control on, 2 Bluetooth host running, 4 advertising, 8 central connected, 16 reply notifications on, 32 address stored, 64 the holder is on BLE, 128 advertising halted by a controller error), advertising steps done (1 address, 2 parameters, 4 data, 8 scan response, 16 on, 32 slow interval), message state (0 idle, 1 gathering a request, 2 request waiting, 3 sending), LE packets free; u8[6] own random static address, u8[6] central address (both MSB first); u8 central address type, LE buffers usable; u16 ATT MTU, LE data length TX octets (0 before a change), LE ACL buffer bytes, counter count; u16[13] counters: connections, disconnects, centrals refused, ATT PDUs in, ATT errors sent, requests in, messages out, fragments dropped, outputs preempted by a request, responses dropped, messages lost (notifications off), advertising command errors, SMP refusals. GET. Build: <c>DSPI_RADIO</c>.</summary>
+        public static readonly VendorCommand BLE_STATUS = new(0x0D48);
+        /// <summary>GET u8 row count (3), row size (4), flags (1 a radio settings write is queued), rows with a write of their own queued (bit n for row n); then a row per source, index 0 Bluetooth, 1 AirPlay, 2 VBAN: u8 settings in effect (the queued value while a write waits, else stored), settings stored (bits 1 enabled, 2 discoverable, 4 connectable, 8 auto switch: reachable or advertised whatever the input, and a sender starting a stream takes the input, which returns when the stream ends; discoverable and connectable apply only while Bluetooth is the input unless auto switch is set; AirPlay and VBAN use 1 and 8, and VBAN's auto switch takes only the stream named in RADIO.VBAN_NAME), capabilities (1 built in this image, 2 has auto switch, 4 has discoverable and connectable, 8 an input on this platform), live (1 the input, 2 reachable or advertised now (VBAN: listening on UDP 6980), 4 a stream plays, 8 a return is armed: the auto switch moved the input here, 16 an AirPlay session or a VBAN auto switch waits for the input switch). A row not built reads zero. SET u8 source index, u8 settings: stored, then applied once written. VC_ERR_UNSUPPORTED for a source not built (VBAN and AirPlay without DSPI_AIRPLAY; VBAN also on RP2040), VC_ERR_VALUE for bits the source lacks, VC_ERR_STATE to turn off the source that is the input or the pending input. A bond write queued: RADIO.BT_AUDIO_STATUS flag 128. GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
+        public static readonly VendorCommand WL_SOURCES = new(0x0D49);
+        /// <summary>GET u8 flags (1 on, 2 auto switch, 4 the input, 8 locked, 16 a stream is locked: a packet within 2 s, 32 its first 5 s are not over: gap statistics held off, 64 large-frame buffer lent, 128 codec decoder block lent to the ring), playout state (0 idle, 1 timing, 2 running, 3 fading to a resync, 4 held for the prefill), channels, VBAN format byte; u8[4] sender IP; u16 sender port, samples per packet; char[16] stream name, NUL padded; u32 stream rate Hz; u16 latency ms in use, most latency the ring holds ms; u32 ring frames, frames held ahead of the output; u32 packets, bytes, frame counters lost, packets late, reordered, duplicates, packets of another sender, packets refused (valid VBAN audio but not 16-bit stereo PCM at 44.1 or 48 kHz), not VBAN audio or malformed, packets past the ring (each resyncs); u32 longest arrival gap us; u16[6] arrival gaps under 10, 20, 50, 100, 200 ms and longer (gap and gaps since 5 s after each stream start); u32 underruns (runs of missing frames inside a stream; silence before its first frame and after its last is not counted), frames played as silence for them, reader placements (a stream start through the input handshake makes 2), frames the outputs skipped; i32 clock trim ppm x100, depth error of the last clock window us (+ deeper than the target); u16 clock windows used, streams started; u32 ms since the last packet (0xFFFFFFFF none). From 132, always: u8 auto switch flags (1 a return is armed, 2 a switch requested and no stream yet), the input a return goes to plus one (0 none). Bytes 1 to 131 are zero unless VBAN is the input; counters clear when it is selected. 16-bit counts saturate. SET u8 1 clears the counters. Little-endian. GET and SET. Build: <c>defined(DSPI_RADIO_VBAN)</c>.</summary>
+        public static readonly VendorCommand VBAN_STATUS = new(0x0D4A);
+        /// <summary>The VBAN stream name VBAN's auto switch takes (an empty name takes none). GET u8 flags (1 write queued), 0; char[16] in effect (the queued name while a write waits, else stored), char[16] stored; NUL padded. SET 1 to 16 bytes, stored NUL padded; a leading NUL stores the empty name. GET and SET. Build: <c>defined(DSPI_RADIO_VBAN)</c>.</summary>
+        public static readonly VendorCommand VBAN_NAME = new(0x0D4B);
         /// <summary>u8 state, error, failing step, step; u8[6] BD_ADDR read back (MSB first); u8 HCI ver, LMP ver; u16 HCI rev, manufacturer, LMP subver, ACL len, ACL num, LE len; u8 LE num, SCO len; u16 SCO num; u8[8] features, LE features; u16 patch ms, start ms; u32 power-on to ready ms; u16 HW errors, ring faults, starts, readies, failure detail, opcode; u32 events, commands, ring base; u16 worst start ms, ring drops; u32 worst poll us; u16 patch end to firmware ready ms, HCI init ms, interrupt wakes, bus errors. Timing fields are zero outside bench builds. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand BT_STATUS = new(0x0D50);
-        /// <summary>u8 flags (1 on, 2 host running, 4 controller ready, 8 phone connected, 16 link encrypted, 32 streaming, 64 on but withheld while AirPlay holds its lease, 128 bond write queued), host state (0 idle, 1 configuring, 2 ready), last error (radio/bt_host.h BT_HE_*; 9 AVRCP: detail the PDU ID rejected, 255 not implemented, 254 fragmented, opcode the AV/C opcode), its detail; u16 its opcode; u8 scan wanted, scan written (1 discoverable, 2 connectable; 255 not yet); u8[6] phone address (MSB first; while not connected, the last phone, or the bonded phone a reconnect is paging); u8 last disconnect reason, encryption key size; u8 AVDTP state (low 4 bits: 0 idle, 1 configured, 2 open, 3 streaming) with delay reporting flags (16 the phone configured delay reporting, 32 a report sent, 64 the phone accepted the last report, 128 it rejected it), L2CAP channels open (low 4 bits) with AVRCP flags (16 AVCTP open, 32 the phone is registered for volume changes, 64 the phone has set the volume on this link, 128 a volume reply waits for queue room); u8[4] SBC configuration (A2DP codec element); u8[3] SBC header bytes 1 to 3 of the newest frame; u8 bonds stored; u16 frames decoded, bad frames (low 16 bits), output peak of the last second (PCM16); u32 media packets, bytes, sequence gaps, SBC frames, payload errors, longest arrival gap us, worst lateness us; u16 reordered, smallest packet, largest packet, stream starts; u16[6] arrival gaps under 10, 20, 50, 100, 200 ms and longer; u16[7] packets later than 20, 40, 60, 100, 150, 200, 300 ms; u16[7] runs of them; u32 ring records in, records out, chunks; u16 records dropped, counter count; u16[20] counters (radio/bt_host.h BT_N_*); u16 media packets the sequence check discarded (old, or a jump not yet confirmed), sequence restarts taken inside a stream (saturates at 255). From 168, zero unless Bluetooth is the input: u8 playout state (0 idle, 1 filling, 2 playing, 3 underrun, 4 refilling), flags (1 selected, 2 locked, 4 bench injector, 8 draining after a suspend); u16 fill now, lowest, highest (SBC frames; lowest and highest since the stream started playing), ring capacity (frames), playout depth ms, fill now ms x10, clock reference ms x10; u32 underruns, underrun total ms, late frames dropped, overflow drops, frames trimmed, frames received, frames decoded, bad frames; i32 clock trim ppm x100; u16 decode and delivery CPU per mille of the last second, worst decode slice us, worst delivery us, filtered fill ms x10; u32 stream rate Hz, silence played ms; u16 clock estimator windows closed while playing, windows it used, deliveries that waited for decode, deliveries that decoded inline (low 16 bits); bench builds, else 0: u32 decode slices, steps; u16 slices past 100 us (low 16 bits), worst step us. GET. Build: <c>DSPI_RADIO</c>.</summary>
+        /// <summary>u8 flags (1 on, 2 host running, 4 controller ready, 8 phone connected, 16 link encrypted, 32 streaming, 64 on and an AirPlay stream plays: AVDTP Start is refused, 128 bond write queued), host state (0 idle, 1 configuring, 2 ready), last error (radio/bt_host.h BT_HE_*; 9 AVRCP: detail the PDU ID rejected, 255 not implemented, 254 fragmented, opcode the AV/C opcode), its detail; u16 its opcode; u8 scan wanted, scan written (1 discoverable, 2 connectable; 255 not yet); u8[6] phone address (MSB first; while not connected, the last phone, or the bonded phone a reconnect is paging); u8 last disconnect reason, encryption key size; u8 AVDTP state (low 4 bits: 0 idle, 1 configured, 2 open, 3 streaming) with delay reporting flags (16 the phone configured delay reporting, 32 a report sent, 64 the phone accepted the last report, 128 it rejected it), L2CAP channels open (low 4 bits) with AVRCP flags (16 AVCTP open, 32 the phone is registered for volume changes, 64 the phone has set the volume on this link, 128 a volume reply waits for queue room); u8[4] SBC configuration (A2DP codec element); u8[3] SBC header bytes 1 to 3 of the newest frame; u8 bonds stored; u16 frames decoded, bad frames (low 16 bits), output peak of the last second (PCM16); u32 media packets, bytes, sequence gaps, SBC frames, payload errors, longest arrival gap us, worst lateness us; u16 reordered, smallest packet, largest packet, stream starts; u16[6] arrival gaps under 10, 20, 50, 100, 200 ms and longer; u16[7] packets later than 20, 40, 60, 100, 150, 200, 300 ms; u16[7] runs of them; u32 ring records in, records out, chunks; u16 records dropped, counter count; u16[20] counters (radio/bt_host.h BT_N_*); u16 media packets the sequence check discarded (old, or a jump not yet confirmed); u8 sequence restarts taken inside a stream (saturates at 255); i8 the phone's link signal in dBm (vendor Read Raw RSSI 0xFC48; -128 no reading). From 168, zero unless Bluetooth is the input: u8 playout state (0 idle, 1 filling, 2 playing, 3 underrun, 4 refilling), flags (1 selected, 2 locked, 4 bench injector, 8 draining after a suspend); u16 fill now, lowest, highest (SBC frames; lowest and highest since the stream started playing), ring capacity (frames), playout depth ms, fill now ms x10, clock reference ms x10; u32 underruns, underrun total ms, late frames dropped, overflow drops, frames trimmed, frames received, frames decoded, bad frames; i32 clock trim ppm x100; u16 decode and delivery CPU per mille of the last second, worst decode slice us, worst delivery us, filtered fill ms x10; u32 stream rate Hz, silence played ms; u16 clock estimator windows closed while playing, windows it used, deliveries that waited for decode, deliveries that decoded inline (low 16 bits); bench builds, else 0: u32 decode slices, steps; u16 slices past 100 us (low 16 bits), worst step us. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand BT_AUDIO_STATUS = new(0x0D54);
-        /// <summary>GET u8 stored config (1 audio sink on, 2 discoverable, 4 connectable, 8 auto switch: reachable whatever the input, and a phone starting a stream switches the input to Bluetooth; clear, discoverable and connectable apply only while Bluetooth is the input), flags (1 write queued, 2 bond write queued), queued config, 0. SET u8 config: stored, then applied once written. GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
-        public static readonly VendorCommand BT_CONFIG = new(0x0D55);
         /// <summary>SET u8 action, a press and release sent to the phone (1 play, 2 pause, 3 stop, 4 next track, 5 previous track, 6 play/pause toggle: pause while streaming unless the phone accepted a pause or stop on this stream; else VC_ERR_VALUE). VC_ERR_STATE without an AVRCP channel, VC_ERR_BUSY while the send queue lacks room for both packets. GET u8 flags (1 AVRCP channel open, 2 a toggle would send pause, 4 the phone configured delay reporting, 8 a report sent, 16 the phone accepted the last report, 32 it rejected it), last action sent, the phone's answer to the last press (0 none yet, 8 not implemented, 9 accepted, 10 rejected, 15 interim), presses sent (wraps); u16 delay last reported (0.1 ms), delay now (0.1 ms; what a report would carry). GET and SET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand BT_REMOTE = new(0x0D56);
         /// <summary>u8 flags (1 AVRCP channel open, 2 the phone is registered for track changes, 4 for play status changes, 8 it refused track changes, 16 it refused play status, 32 play status known, 64 playing: a toggle would send pause, 128 a track text request waits for its answer), play status as the phone reported it (0 stopped, 1 playing, 2 paused, 3 seeking forward, 4 seeking back, 255 error or none reported), text change count (+1 each time any of the text changes, wraps), progress flags (1 the position advances: add the time since this reply to interpolate, 2 the length came from the track attributes rather than the play status, 4 a play status request waits for its answer, 8 the phone gives no position: no periodic requests, 16 the phone is registered for position changes, 32 it refused them: play status requests every 10.5 s while playing instead); char[64] title, char[48] artist, char[48] album: UTF-8, NUL padded, each cut at a character boundary to fit with its NUL; all empty without a phone or before it answers; u32 track length ms, u32 position ms at this reply (clamped to the length), each 0xFFFFFFFF unknown. GET. Build: <c>DSPI_RADIO</c>.</summary>
         public static readonly VendorCommand BT_NOW_PLAYING = new(0x0D57);
+        /// <summary>u8 flags (1 AAC endpoint offered, 2 setting write queued, 4 decoder tables loaded, 8 AAC holds the codec decoder memory), configured codec (0 SBC, 1 AAC, 2 aptX HD and 3 aptX in DSPI_BT_APTX builds, 255 none); u8[6] AAC configuration (A2DP codec element, zero unless the stream is AAC); u32 payload bit/s, mean of the last second (0 after 2 s without AAC media); u32 elements started, element headers refused (malformed, another configuration, over 1,600 B), packets dropped as the rest of a lost element, marker bits on an unfinished element. From 28, zero unless Bluetooth is the input and the stream is AAC: u32 discontinuities decoded across, elements dropped for want of ring; u16 ring bytes, ring bytes in use, stage samples, samples of the current frame still to stage, table bytes loaded, table bytes. GET. Build: <c>defined(DSPI_RADIO) &amp;&amp; defined(DSPI_BT_AAC)</c>.</summary>
+        public static readonly VendorCommand BT_AAC_STATUS = new(0x0D58);
+        /// <summary>GET u8 stored enable (1 the AAC endpoint is offered, the default; 0 hidden, SBC only), flags (1 write queued), queued enable, 0. SET u8 0 or 1: stored, then applied once written; a stream already configured keeps its codec until the next configuration. GET and SET. Build: <c>defined(DSPI_RADIO) &amp;&amp; defined(DSPI_BT_AAC)</c>.</summary>
+        public static readonly VendorCommand BT_AAC_CONFIG = new(0x0D59);
+        /// <summary>GET u8 stored enable (1 the aptX HD and aptX endpoints are offered, the default; 0 both hidden), flags (1 write queued), queued enable, 0. SET u8 0 or 1: stored, then applied once written; a stream already configured keeps its codec until the next configuration. GET and SET. Build: <c>defined(DSPI_RADIO) &amp;&amp; defined(DSPI_BT_APTX)</c>.</summary>
+        public static readonly VendorCommand BT_APTX_CONFIG = new(0x0D5A);
+        /// <summary>u8 flags (1 aptX HD and aptX endpoints offered, 2 setting write queued, 4 decoder kernel and tables loaded, 8 aptX holds the codec decoder memory, 16 finding the sync index, 32 muted or ramping up after a decoder restart), configured codec (0 SBC, 1 AAC, 2 aptX HD, 3 aptX, 255 none), aptX configuration byte (A2DP codec element byte 10, either variant: 32 44.1 kHz, 16 48 kHz, plus 2 stereo; 0 unless the stream is aptX HD or aptX), aptX streams refused the decoder memory and played as silence (since boot, saturates at 255); u32 payload bit/s, mean of the last second (0 unless the stream is aptX HD or aptX). From 8, zero unless Bluetooth is the input and the stream is aptX HD or aptX: u16 decoder restarts (saturate), sync indexes found (saturate); u32 blocks played as silence for loss, sync parity failures; u16 ring bytes, ring bytes in use, stage samples, blocks still muted, kernel and table bytes loaded, kernel and table bytes. GET. Build: <c>defined(DSPI_RADIO) &amp;&amp; defined(DSPI_BT_APTX)</c>.</summary>
+        public static readonly VendorCommand BT_APTX_STATUS = new(0x0D5B);
+    }
+
+    /// <summary>Channel links and single-channel moves within a link.</summary>
+    public static class LINK
+    {
+        public const byte Page = 0x0E;
+        public const int Revision = 1;
+        /// <summary>One link, wValue 0-11: u16 channels, u8 settings, u8 keep differences, u16 EQ bands, u16 zero, 16-byte name; no channels clears it, VC_ERR_STATE when another link holds a setting. GET and SET.</summary>
+        public static readonly VendorCommand ENTRY = new(0x0E10);
+        /// <summary>Copy the identical settings of link wValue from channel u8 to its other channels. SET.</summary>
+        public static readonly VendorCommand MATCH = new(0x0E11);
+        /// <summary>Trim or gain of one channel, f32 dB, leaving its link behind; VC_ERR_STATE when the link holds gain identical. GET and SET.</summary>
+        public static readonly VendorCommand CHANNEL_GAIN = new(0x0E20);
+        /// <summary>Delay of one output, f32 ms, leaving its link behind; VC_ERR_STATE when the link holds delay identical. GET and SET.</summary>
+        public static readonly VendorCommand CHANNEL_DELAY = new(0x0E21);
     }
 
     /// <summary>Bench and diagnostic commands with no stability promise.</summary>
@@ -696,6 +753,20 @@ public static class VC
         public static readonly VendorCommand DTS_PROF_RESET = new(0xF064);
         /// <summary>Exception number wValue, +0x100 for the bench copy: u32 handler cycles, u32 count, inside decode windows. GET. Build: <c>DSPI_AC3_BENCH</c>.</summary>
         public static readonly VendorCommand DTS_PROF_IRQ = new(0xF065);
+        /// <summary>SET u8 passes over the embedded frames (0 means 1) claims codec_dec and starts the run; refused while S/PDIF holds codec_dec or the capture arena. GET AacBenchResult (152 B): u8 state (0 idle, 1 loading tables, 2 decoding, 3 done, 4 aborted), every checksum matched, passes, passes done; u8 vectors, stages; u16 pairs per output call; u32 clk_sys Hz, failed frames, decoder calls, job steps, wall us; u16 worst step us, most calls in a frame; u32 table bytes, table copy cycles, worst copy chunk cycles, XIP accesses / 1024, XIP misses, profiler laps, cycles per lap; u16 largest record, frame of the longest call; u32[6] longest call cycles by kind (LATM, element, spectrum, TNS, IMDCT, output); per vector x2: u32 frames, checksum, expected, u64 cycles, u32 most and fewest cycles of a frame, sum of each frame's fewest. GET and SET. Build: <c>DSPI_AAC_BENCH</c>.</summary>
+        public static readonly VendorCommand AAC_BENCH = new(0xF066);
+        /// <summary>Stage wValue (radio/aac_prof.h order): u64 cycles over all passes, u32 most in one frame, u32 frames that used it. GET. Build: <c>DSPI_AAC_BENCH</c>.</summary>
+        public static readonly VendorCommand AAC_BENCH_STAGE = new(0xF067);
+        /// <summary>Fewest cycles of each frame across passes, 64 frames from frame 64 x wValue (vectors in order, 0xFFFFFFFF never decoded). GET. Build: <c>DSPI_AAC_BENCH</c>.</summary>
+        public static readonly VendorCommand AAC_BENCH_FRAMES = new(0xF068);
+        /// <summary>SET u8 passes (0 means 1), u8 blocks per timed call (0 means 2, at most 110), u8 kernel code, state and table offsets past a 32-byte boundary (even, multiple of 4, multiple of 4; below 32), u8 flags (1, 4, 8: kernel copies, tables, state in the second buffers in SRAM0 to 3; 2 read a flash kernel through XIP before each call), u32 variant mask (0 means all); missing trailing bytes are 0. Starts the run. GET AptxBenchResult (76 B): u8 state (0 idle, 1 running, 2 done), every digest matched and every copy fitted, passes, passes done; u8 variants, vectors, HD vector mask, blocks per call; u32 clk_sys Hz, wall us, job steps, worst step us, empty timed region cycles, decoder state bytes; u32[2] blocks per vector, u32[2] expected digests, u32[2] table bytes per vector; u8 code, state and table offsets, flags; u32 variant mask; u32 kernel, state and table addresses. GET and SET. Build: <c>DSPI_APTX_BENCH</c>.</summary>
+        public static readonly VendorCommand APTX_BENCH = new(0xF069);
+        /// <summary>Run wValue = variant x 2 + vector (vectors: HD, plain): u64 cycles, u32 blocks, fastest and slowest unit in cycles per block, first block of the slowest unit, digest, parity failures, XIP accesses, XIP misses; u32 kernel bytes of the variant; 12 B variant name. GET. Build: <c>DSPI_APTX_BENCH</c>.</summary>
+        public static readonly VendorCommand APTX_BENCH_RUN = new(0xF06A);
+        /// <summary>Cortex-M33 timing probe wValue (aptx_micro.S), run from RAM with interrupts off, fewest of 5: u32 cycles, bodies run, instructions per body, probe count. GET. Build: <c>DSPI_APTX_BENCH</c>.</summary>
+        public static readonly VendorCommand APTX_MICRO = new(0xF06B);
+        /// <summary>Block-time histogram of run wValue: u32[64] block counts in 64-cycle bins of each unit's cycles per block, the last holding every longer one. GET. Build: <c>DSPI_APTX_BENCH</c>.</summary>
+        public static readonly VendorCommand APTX_BENCH_HIST = new(0xF06C);
         /// <summary>SET u8 fn (1 F1, 2 F2), u16 hold ms: one stalled read across passes. GET u8 state, fn, u16 ms, u32 runs, mismatches, pattern fails, errors, held us, quiesced. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
         public static readonly VendorCommand RADIO_BUS_PAUSE = new(0xF070);
         /// <summary>SET restarts the radio with a chip RAM readback. GET u8 state, match, u16 0, u32 blob CRC, read CRC, first mismatch, bytes. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
@@ -724,12 +795,28 @@ public static class VC
         public static readonly VendorCommand USB_EP0_STATE = new(0xF07D);
         /// <summary>SET u8 mode (0 stop: the queue plays out as after a suspend; 1 start at 44.1 kHz; 2 start at 48 kHz; 3 and 4 the same in an iPhone's measured pattern of 8-frame packets, jitter and stall unused), u8 jitter ms (each packet late by up to this), i16 sender clock ppm, u16 stall ms (every 10 s the packets of this long are held, then sent at once). Needs Bluetooth as the input. GET u8 mode, jitter ms; i16 ppm; u16 stall ms, 0; u32 packets sent, packet period ns. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
         public static readonly VendorCommand BT_INJECT = new(0xF07E);
-        /// <summary>GET wValue first bucket: u32 us since the last clear, main-loop passes since it, clk_sys Hz; u8 buckets (41), bytes per bucket (10), flags (1 bench HCI capture built in, 2 Bluetooth live, 4 injector running), first bucket in this reply; then up to 24 buckets from it, each u32 calls, u32 total us, u16 worst us, in this order: wireless poll, its polls that started no bus transaction, radio service, waited gSPI transactions elsewhere, in the Bluetooth link step, in the interrupt check, elsewhere in the radio service, Bluetooth link step, HCI receive, frame ring store, HCI send build, HCI capture, clock estimate, servo, delivery, injector, decode-ahead slices, pull and copy, pipeline, SBC frame begin, block unpack, block synthesis, decode inside the pull, then the wireless poll regions: bench bookkeeping, settings and TCP owed, radio service with Wi-Fi and IP, Bluetooth link poll, LED, UDP control, AirPlay, Bluetooth audio poll, mDNS, TCP timers and idle check; then polls after a decode or pull, link step time in polls with no bus transaction, light polls that skipped housekeeping, deliveries that never left RAM; then Bluetooth ring interrupts acknowledged with the ring bit set (time: the acknowledgement), link ring checks with no interrupt or record pending (the safety poll, time: the check), those of them that found a record (calls only); last the core 0 meter at read time (calls: radio share, total: Bluetooth share, both Q8 percent of the last 1 s window; worst: cpu0_load). A zero-length SET clears and restarts the window. GET and SET. Build: <c>DSPI_BT_PROF</c>.</summary>
+        /// <summary>GET wValue first bucket: u32 us since the last clear, main-loop passes since it, clk_sys Hz; u8 buckets (67), bytes per bucket (10), flags (1 bench HCI capture built in, 2 Bluetooth live, 4 injector running), first bucket in this reply; then up to 24 buckets from it, each u32 calls, u32 total us, u16 worst us, in this order: wireless poll, its polls that started no bus transaction, radio service, waited gSPI transactions elsewhere, in the Bluetooth link step, in the interrupt check, elsewhere in the radio service, Bluetooth link step, HCI receive, frame ring store, HCI send build, HCI capture, clock estimate, servo, delivery, injector, decode-ahead slices, pull and copy, pipeline, SBC frame begin, block unpack, block synthesis, decode inside the pull, then the wireless poll regions: bench bookkeeping, settings and TCP owed, radio service with Wi-Fi and IP, Bluetooth link poll, LED, UDP control, AirPlay, Bluetooth audio poll, mDNS, TCP timers and idle check; then polls after a decode or pull, link step time in polls with no bus transaction, light polls that skipped housekeeping, deliveries that never left RAM; then Bluetooth ring interrupts acknowledged with the ring bit set (time: the acknowledgement), link ring checks with no interrupt or record pending (the safety poll, time: the check), those of them that found a record (calls only), polls woken by the deadline alone, service calls skipped (calls only), AVDTP receive; then full polls by reason, calls only and several per poll (pre or TCP due, Wi-Fi frame follow-up, AirPlay timer, LED, ioctl, coexistence write, bench terms, control, mDNS, Bluetooth audio due) and the Bluetooth audio due terms (window tick, 1 s CPU window, stream start or playout not idle, live flag, lease or reachability), ring checks owed by an interrupt or a skip that found nothing (total: time since the previous check), LED full-pass terms (ioctl in flight, due and pass not busy, due past the defer) and blinks held or deferred (calls only); last the core 0 meter at read time (calls: radio share, total: Bluetooth share, both Q8 percent of the last 1 s window; worst: cpu0_load). A zero-length SET clears and restarts the window. GET and SET. Build: <c>DSPI_BT_PROF</c>.</summary>
         public static readonly VendorCommand BT_PROF = new(0xF07F);
         /// <summary>Both pages start u8 flags (1 Bluetooth selected, 2 running, 4 settled: windows count, 8 reference taken), bins (41), u16 samples per frame, u32 stream rate. wValue 0: u32 windows closed since the last clear, windows counted; i32 highest fill (drops and cuts added back) above top, samples (INT32_MIN none); u32 windows since it (0xFFFFFFFF none); i16 trim at it, trim now, both 0.01 ppm; i32 samples added back at it, deepest real fill below top (INT32_MIN none); u32 overflow drops, cuts, samples the cuts removed, underruns; u32 top, cut threshold, both samples; u16 ring capacity frames, 0; i32 reference minus top (INT32_MIN before one), samples added back now; u16[41] windows by frames above top their highest reached (last bin 40 and over), u16[41] windows by frames below top their real lowest reached; i32 queued now minus top; u32 pull pauses and handshake moves, samples they removed (both since the clear, also in the samples added back); zeros to 256 B. wValue 1: for a playout cut back to top only past r frames above it, r 0 to 40: u16[41] cuts, u16 0, u32[41] samples cut. wValue 2: u32 playout moves since the clear, u32 0; then the last 8 (fewer before 8), oldest first, 16 B each: u8 path (1 pull gap at a pull, 2 pull gap at a push, 3 lock handshake, 4 outputs' underrun skip settled against the gap estimates), u8 sequence, u16 a (gap: cover us; handshake: slot 0 fill before the drain, frames; skip: frames the outputs skipped), u16 b (handshake: prefilled fill, frames; skip: samples the gap estimates had dropped), u16 0, u32 us (gap length, or drain to output start), i32 samples moved (&gt; 0 dropped, &lt; 0 silence inserted). A zero-length SET clears all but the fill accounting. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
         public static readonly VendorCommand BT_HEADROOM = new(0xF080);
         /// <summary>wValue 0 Q31 frames, 1 PCM16 frames. u8 stages (6), wValue, u16 0; u32 clk_sys Hz, frames, fastest frame cycles, slowest frame cycles; u64 cycles inside the decoder calls; u64 cycles per stage: frame begin (header, CRC, scale factors), bit allocation, unpack and dequantisation, joint stereo, matrixing, window and output; u32 XIP cache accesses, hits inside the calls (both cores and DMA count); u32 cycles of one profiler lap in flash code, in RAM code. GET. Build: <c>DSPI_SBC_PROF</c>.</summary>
         public static readonly VendorCommand RADIO_SBC_PROF = new(0xF081);
+        /// <summary>SET u8 run (0 stop: the queue plays out; 1 start, clearing every figure below), u8 vector (0 Apple 256 kbit/s VBR, 1 CBR), i16 sender clock ppm, u8 jitter ms (each packet late by up to this), u8 flags (1 every element in two packets, 2 the iPhone arrival pattern instead of jitter and stall, 4 PCM checksum of the decoded frames, 8 A/B: steps timed with interrupts masked, 16 A/B: output runs start only with room for a whole run), u16 drop (every Nth packet lost, 0 none), u16 stall ms (every 10 s the packets of this long held, then sent at once), optional u8 burst (every 10 s from 10 s on, this many consecutive packets lost). Flag 32 sends RTP time in samples (1,024 a frame) instead of the iPhone's milliseconds. Flag 64 sends SBC instead, through the SBC path: eight of the 119 B tone frames a packet (1,024 samples), the vector ignored, elements counting packets. Needs Bluetooth as the input and no radio fitted; wValue 0. GET wValue 0: u8 running, vector, flags, jitter ms; i16 ppm; u16 drop, stall ms; u8 playout state, flags (1 checksum on, 2 a frame was lost so loops are no longer judged, 4 AAC playout, 8 locked); u32 ms since the start; u32 packets made, packets dropped, elements, elements sent in two packets, element bytes; u32 decode-ahead slices, steps, total us, slices past 100 us; u16 worst slice us, worst step us, worst step us by kind (table chunk, frame begin, decoder step, output run); u16 deliveries that waited, deliveries that decoded inline; u32 pulls that ran decode steps, their total us, the steps; u16 longest such pull us, worst delivery us; u32 underruns, underrun ms, late frames, overflow drops, frames trimmed, cuts, bad frames, gaps, open drops, frames pushed, frames begun; u16 ring bytes held lowest, highest, mean, ring capacity; u32 queued samples lowest, highest, mean (taken at each delivery point while running); i32 trim 0.01 ppm; u16 decode and delivery CPU per mille of the last second, depth samples; u32 AVDTP elements, header errors, packets skipped, frame errors, sequence gaps; u32 PCM loops judged, first loop checksum; u16 decode-ahead steps past 60 us that opened their slice, all steps past 60 us; u32 second loop checksum, later loops matching it, not matching; u16 estimator windows closed, used; i16 reference and filtered fill, 0.1 ms; u32 playout moves (pauses); u32[4] decode-ahead steps by kind, u32[4] their total us, u8[4] those past 60 us (255 at most); u16[4] frames begun (low 16 bits) when each kind's worst step came. GET wValue 1: u32 elements (SBC: frames) AVDTP reported lost, loss reports whose count was unsure or unknown; u16 elements (SBC: frames) the playout played as silence for loss, unknown losses that refilled from an underrun; u32 queued samples now; u16 longest recovery ms (an underrun until the queue is within a frame of depth; one still open counts), recoveries over 1,000 ms; u32 lowest queued samples from 1 s to 6 s after each recovery (0xFFFFFFFF none), recoveries; u32 decoder state before the worst decoder step (phase, channel &lt;&lt; 4, sub-step &lt;&lt; 8, group or band &lt;&lt; 16, band &lt;&lt; 24); u8 burst setting. GET and SET. Build: <c>defined(DSPI_RADIO_BENCH) &amp;&amp; defined(DSPI_BT_AAC)</c>.</summary>
+        public static readonly VendorCommand BT_AAC_INJECT = new(0xF083);
+        /// <summary>GET wValue 0 summary, 1 inter-arrival gap histogram, 2 lateness histogram, 3 worst gaps, 4 receive drops by reason and SDPCM sequence counters; layouts in vban_probe.c and tools/vban/vban_stats.py. SET (any) clears every figure and the arrival log. GET and SET. Build: <c>DSPI_VBAN_PROBE</c>.</summary>
+        public static readonly VendorCommand VBAN_PROBE = new(0xF084);
+        /// <summary>GET arrival records from the one whose index has low 16 bits wValue: u32 records written, index of the first returned, u16 count, log capacity; then count x (u32 VBAN frame counter, u32 arrival time_us_32). GET. Build: <c>DSPI_VBAN_PROBE</c>.</summary>
+        public static readonly VendorCommand VBAN_PROBE_LOG = new(0xF085);
+        /// <summary>One radio ioctl from the wireless tail pass. SET u8 op (1 ioctl GET, 2 ioctl SET, 3 iovar GET, 4 iovar SET, 5 iovar GET with a buffer of up to 2,000 B, past the packet buffer, the value sent after the name), u8 value bytes (up to 32), u16 response bytes, u32 ioctl number, char name[24] NUL padded, then the value (a GET's input); refused while one runs. GET: u8 state (0 none, 1 asked, 2 out, 3 done), op; u16 response bytes; i32 result, CDC status; u32 ioctl; then 240 response bytes from offset wValue x 240. GET and SET. Build: <c>DSPI_VBAN_PROBE</c>.</summary>
+        public static readonly VendorCommand RADIO_KNOB = new(0xF086);
+        /// <summary>GET radio witness records from the one whose index has low 16 bits wValue: u32 records written, index of the first returned, u16 count, log capacity; then count x (u32 time_us_32, u16 kind (1 chip event, 2 ioctl, 3 transmit, 4 receive drop, 5 SDPCM sequence gap, 6 flow control, 7 knob), u16 a, u32 b); layouts in vban_probe.c. GET. Build: <c>DSPI_VBAN_PROBE</c>.</summary>
+        public static readonly VendorCommand VBAN_PROBE_RADIO_LOG = new(0xF087);
+        /// <summary>GET wValue 0 to 8, a unit bucket (Rice, predictor, frame begin, output, silence, take, give up, decryption, intake): u32 units that were not the first of their step, units that were; u64 cycles of each; u32 worst cycles of each. wValue 0x80: u32 clk_sys Hz, us since the clear; u8 buckets, step bins, unit bins, 0; u64 cycles inside the AES cipher; u32 AES blocks; u64 cycles in ap_recv_step, cycles in the job step around it; u32 job steps, steps that ran RSA or a reply, worst step cycles, steps past 100 us, steps past 300 us. wValue 0x81: u32[8] steps by length (under 20, 40, 60, 100, 150, 200, 300 us, longer), u32[6] unit steps by units run (0, 1, 2, 3, 4 to 7, 8 and more). A zero-length SET clears. GET and SET. Build: <c>DSPI_AP_PROF</c>.</summary>
+        public static readonly VendorCommand AP_PROF = new(0xF088);
+        /// <summary>SET u8 op (1 restart the radio on this code, held until the next try or reset; 2 read again without a restart), char[2] code (0, 0: the firmware's fixed code), u8 0, i32 revision, optional char[24] iovar name read as extra (NUL padded). Either op arms the readout, taken once the radio is UP. GET: u8 state (0 never armed, 1 waiting for the radio, 2 reading, 3 done), step; u8 country flags (1 refused: XX in use), i8 the radio's refusal status; char[2] asked, char[2] in use; i32 revision asked; u8[12] country iovar answer (abbreviation, i32 revision, code); u8 valid channel count, 0, 0, 0; u8[32] valid channels (WLC_GET_VALID_CHANNELS); u32[6] per_chan_info for channels 1, 6, 11, 12, 13, 14 (WL_CHAN_* bits: 1 valid in hardware, 2 valid in the domain, 8 radar, 16 inactive, 64 passive, 128 restricted); u32 qtxpower (quarter dBm, bit 31 override); u8 extra bytes, 0, 0, 0; u8[64] extra answer; i32[10] step results (country, valid channels, the six channels, qtxpower, extra: 0, the radio's status (BCME_*), or a driver result RADIO_ERR_* minus 1000); u8 radio state, Wi-Fi state, joined channel; i8 RSSI. GET and SET. Build: <c>DSPI_RADIO_BENCH</c>.</summary>
+        public static readonly VendorCommand RADIO_COUNTRY = new(0xF089);
+        /// <summary>SET as BT_AAC_INJECT with byte 1 the rate instead of the vector: u8 run (0 stop: the queue plays out; 1 start, clearing every figure), u8 rate (0 44.1 kHz, 1 48 kHz), i16 sender clock ppm, u8 jitter ms, u8 flags (2 the phone pattern: 1 packet in 16 held 30 to 90 ms, then sent with those behind it; 128 plain aptX; other bits ignored), u16 drop (every Nth packet lost, 0 none), u16 stall ms, optional u8 burst. aptX HD packets carry AOSP's block counts (108 at 48 kHz; 99, 102 and 108 at 44.1 kHz) of tools/aptx_test bench_music48.aptx_hd, looping, RTP time in samples. Plain aptX packets carry AOSP's (168 at 48 kHz; 165, and 168 one in 8, at 44.1 kHz) of bench_music48.aptx, no RTP header. Needs Bluetooth as the input and no radio fitted; wValue 0. GET: BT_AAC_INJECT's pages, byte 0 set while either injector runs; elements are packets, byte 11 flag 16 aptX HD or aptX playout, page 1 bytes 8 and 10 blocks played as silence for loss and decoder restarts. GET and SET. Build: <c>defined(DSPI_RADIO_BENCH) &amp;&amp; defined(DSPI_BT_APTX)</c>.</summary>
+        public static readonly VendorCommand BT_APTX_INJECT = new(0xF08A);
     }
 }
 
@@ -738,19 +825,20 @@ public static partial class VendorCommandRegistry
     /// <summary>Every page, in registry order.</summary>
     public static IReadOnlyList<VendorPageInfo> Pages { get; } =
     [
-        new(0x01, "SYS", 2),
-        new(0x02, "STORE", 1),
-        new(0x03, "INPUT", 2),
-        new(0x04, "OUTPUT", 1),
-        new(0x05, "ROUTE", 1),
+        new(0x01, "SYS", 3),
+        new(0x02, "STORE", 3),
+        new(0x03, "INPUT", 3),
+        new(0x04, "OUTPUT", 2),
+        new(0x05, "ROUTE", 2),
         new(0x06, "FILTER", 1),
-        new(0x07, "DYN", 1),
+        new(0x07, "DYN", 4),
         new(0x08, "FX", 3),
         new(0x09, "MEAS", 1),
-        new(0x0A, "CS", 1),
+        new(0x0A, "CS", 4),
         new(0x0B, "XPORT", 1),
         new(0x0C, "CLOCK", 1),
-        new(0x0D, "RADIO", 1),
+        new(0x0D, "RADIO", 4),
+        new(0x0E, "LINK", 1),
         new(0xF0, "DIAG", 1),
     ];
 
@@ -766,7 +854,8 @@ public static partial class VendorCommandRegistry
         new(VC.SYS.SERIAL, "SYS", "SERIAL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
         new(VC.SYS.BUILD_INFO, "SYS", "BUILD_INFO", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(64), 0, 0, VendorCommandFlags.None, null),
         new(VC.SYS.CORE1_MODE, "SYS", "CORE1_MODE", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(1), 0, 0, VendorCommandFlags.None, null),
-        new(VC.SYS.DEVICE_NAME, "SYS", "DEVICE_NAME", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.SYS.DEVICE_NAME, "SYS", "DEVICE_NAME", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.None, null),
+        new(VC.SYS.LED, "SYS", "LED", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.SYS.ENTER_BOOTLOADER, "SYS", "ENTER_BOOTLOADER", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Restart | VendorCommandFlags.WiredOnly, null),
         new(VC.SYS.SYSTEM_STATUS, "SYS", "SYSTEM_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
         new(VC.SYS.USB_AUDIO_STATUS, "SYS", "USB_AUDIO_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
@@ -777,20 +866,27 @@ public static partial class VendorCommandRegistry
         new(VC.SYS.PIN_STATE, "SYS", "PIN_STATE", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.SYS.PIN_CLAIMS, "SYS", "PIN_CLAIMS", true, false, VendorAddressKind.None, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.None, null),
         new(VC.STORE.PRESET_SAVE, "STORE", "PRESET_SAVE", false, true, VendorAddressKind.Preset, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.PRESET_LOAD, "STORE", "PRESET_LOAD", false, true, VendorAddressKind.Preset, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.PRESET_DELETE, "STORE", "PRESET_DELETE", false, true, VendorAddressKind.Preset, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.PRESET_NAME, "STORE", "PRESET_NAME", true, true, VendorAddressKind.Preset, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.STORE.PRESET_LOAD, "STORE", "PRESET_LOAD", false, true, VendorAddressKind.Preset, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.STORE.PRESET_DELETE, "STORE", "PRESET_DELETE", false, true, VendorAddressKind.Preset, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.STORE.PRESET_NAME, "STORE", "PRESET_NAME", true, true, VendorAddressKind.Preset, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.None, null),
         new(VC.STORE.PRESET_ACTIVE, "STORE", "PRESET_ACTIVE", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(1), 0, 0, VendorCommandFlags.None, null),
-        new(VC.STORE.DIRECTORY, "STORE", "DIRECTORY", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(7), 0, 0, VendorCommandFlags.None, null),
-        new(VC.STORE.STARTUP, "STORE", "STARTUP", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.OUTPUT_CONFIG_MODE, "STORE", "OUTPUT_CONFIG_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.OUTPUT_CONFIG_SAVE, "STORE", "OUTPUT_CONFIG_SAVE", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.STORE.FACTORY_RESET, "STORE", "FACTORY_RESET", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
-        new(VC.STORE.ALL_PARAMS, "STORE", "ALL_PARAMS", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(5920), 0, 0, VendorCommandFlags.Bulk | VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.STORE.DIRECTORY, "STORE", "DIRECTORY", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(5), 0, 0, VendorCommandFlags.None, null),
+        new(VC.STORE.STARTUP, "STORE", "STARTUP", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.None, null),
+        new(VC.STORE.PRESET_UNDO, "STORE", "PRESET_UNDO", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.STORE.PRESET_RECALL, "STORE", "PRESET_RECALL", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.STORE.SAVE_POLICY, "STORE", "SAVE_POLICY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.None, null),
+        new(VC.STORE.SAVE_STATE, "STORE", "SAVE_STATE", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
+        new(VC.STORE.SAVE_NOW, "STORE", "SAVE_NOW", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.STORE.SAVE_HOLD, "STORE", "SAVE_HOLD", false, true, VendorAddressKind.None, VendorReplyLength.None, 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.STORE.TEMPORARY, "STORE", "TEMPORARY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 1, 1, VendorCommandFlags.None, null),
+        new(VC.STORE.RESET_SOUND, "STORE", "RESET_SOUND", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.STORE.ERASE, "STORE", "ERASE", false, true, VendorAddressKind.None, VendorReplyLength.None, 5, 5, VendorCommandFlags.UsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.STORE.ALL_PARAMS, "STORE", "ALL_PARAMS", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(5692), 0, 0, VendorCommandFlags.Bulk | VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.STORE.ALL_PARAMS_CHUNK, "STORE", "ALL_PARAMS_CHUNK", true, true, VendorAddressKind.Offset, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.UsbOnly | VendorCommandFlags.Bulk | VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.SOURCE, "INPUT", "SOURCE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.INPUT.STATUS, "INPUT", "STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(12), 0, 0, VendorCommandFlags.None, null),
-        new(VC.INPUT.SOURCE_NAME, "INPUT", "SOURCE_NAME", true, true, VendorAddressKind.Source, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.INPUT.SOURCE_NAME, "INPUT", "SOURCE_NAME", true, true, VendorAddressKind.Source, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.None, null),
+        new(VC.INPUT.SOURCES, "INPUT", "SOURCES", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(4), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_STATUS, "INPUT", "SPDIF_RX_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_CH_STATUS, "INPUT", "SPDIF_RX_CH_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.INPUT.SPDIF_RX_PIN, "INPUT", "SPDIF_RX_PIN", true, true, VendorAddressKind.SpdifRx, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
@@ -818,14 +914,16 @@ public static partial class VendorCommandRegistry
         new(VC.OUTPUT.PIN_R, "OUTPUT", "PIN_R", true, true, VendorAddressKind.PinOutput, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.OUTPUT.PWM_PIN_AVAIL, "OUTPUT", "PWM_PIN_AVAIL", true, false, VendorAddressKind.PinOutput, VendorReplyLength.Fixed(40), 0, 0, VendorCommandFlags.None, null),
         new(VC.OUTPUT.PWM_LEVEL, "OUTPUT", "PWM_LEVEL", true, true, VendorAddressKind.Slot, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
-        new(VC.OUTPUT.LATENCY, "OUTPUT", "LATENCY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.OUTPUT.SLOT_COUNT, "OUTPUT", "SLOT_COUNT", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
+        new(VC.OUTPUT.ENABLE, "OUTPUT", "ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, "PICO_RP2350"),
+        new(VC.OUTPUT.LATENCY, "OUTPUT", "LATENCY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.OUTPUT.LATENCY_STATUS, "OUTPUT", "LATENCY_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(12), 0, 0, VendorCommandFlags.None, null),
         new(VC.OUTPUT.LATENCY_OPTIONS, "OUTPUT", "LATENCY_OPTIONS", true, false, VendorAddressKind.None, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.None, null),
         new(VC.OUTPUT.ADAT_TX_ENABLE, "OUTPUT", "ADAT_TX_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, "PICO_RP2350"),
         new(VC.OUTPUT.ADAT_TX_PIN, "OUTPUT", "ADAT_TX_PIN", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, "PICO_RP2350"),
         new(VC.OUTPUT.ADAT_TX_STATUS, "OUTPUT", "ADAT_TX_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, "PICO_RP2350"),
         new(VC.OUTPUT.ADAT_TX_PIN_AVAIL, "OUTPUT", "ADAT_TX_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, "PICO_RP2350"),
-        new(VC.OUTPUT.DAC_MUTE_CONFIG, "OUTPUT", "DAC_MUTE_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(16), 16, 16, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.OUTPUT.DAC_MUTE_CONFIG, "OUTPUT", "DAC_MUTE_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(16), 16, 16, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.OUTPUT.DAC_MUTE_TEST, "OUTPUT", "DAC_MUTE_TEST", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Restart, null),
         new(VC.OUTPUT.DAC_MUTE_PIN_AVAIL, "OUTPUT", "DAC_MUTE_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
         new(VC.ROUTE.MATRIX_ROUTE, "ROUTE", "MATRIX_ROUTE", true, true, VendorAddressKind.InputOutput, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.None, null),
@@ -838,9 +936,7 @@ public static partial class VendorCommandRegistry
         new(VC.ROUTE.CHANNEL_NAME, "ROUTE", "CHANNEL_NAME", true, true, VendorAddressKind.Channel, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.None, null),
         new(VC.ROUTE.PREAMP, "ROUTE", "PREAMP", true, true, VendorAddressKind.Input, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
         new(VC.ROUTE.MASTER_VOLUME, "ROUTE", "MASTER_VOLUME", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
-        new(VC.ROUTE.MASTER_VOLUME_MODE, "ROUTE", "MASTER_VOLUME_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.ROUTE.MASTER_VOLUME_SAVE, "ROUTE", "MASTER_VOLUME_SAVE", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.ROUTE.MASTER_VOLUME_SAVED, "ROUTE", "MASTER_VOLUME_SAVED", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(4), 0, 0, VendorCommandFlags.None, null),
+        new(VC.ROUTE.STARTUP_VOLUME, "ROUTE", "STARTUP_VOLUME", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(5), 5, 5, VendorCommandFlags.None, null),
         new(VC.ROUTE.USER_VOLUME, "ROUTE", "USER_VOLUME", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
         new(VC.ROUTE.USER_MUTE, "ROUTE", "USER_MUTE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.FILTER.BAND, "FILTER", "BAND", true, true, VendorAddressKind.ChannelBand, VendorReplyLength.Fixed(16), 16, 16, VendorCommandFlags.Deferred, null),
@@ -863,6 +959,13 @@ public static partial class VendorCommandRegistry
         new(VC.DYN.LOUDNESS_REF, "DYN", "LOUDNESS_REF", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
         new(VC.DYN.LOUDNESS_INTENSITY, "DYN", "LOUDNESS_INTENSITY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
         new(VC.DYN.LOUDNESS_MASK, "DYN", "LOUDNESS_MASK", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.None, null),
+        new(VC.DYN.LOUDNESS_TREBLE, "DYN", "LOUDNESS_TREBLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
+        new(VC.DYN.TONE_ENABLE, "DYN", "TONE_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
+        new(VC.DYN.TONE_BASS, "DYN", "TONE_BASS", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
+        new(VC.DYN.TONE_TREBLE, "DYN", "TONE_TREBLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
+        new(VC.DYN.TONE_TILT, "DYN", "TONE_TILT", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
+        new(VC.DYN.TONE_MASK, "DYN", "TONE_MASK", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.None, null),
+        new(VC.DYN.TONE_MODE, "DYN", "TONE_MODE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.FX.CROSSFEED_ENABLE, "FX", "CROSSFEED_ENABLE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred, null),
         new(VC.FX.CROSSFEED_PRESET, "FX", "CROSSFEED_PRESET", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.Deferred, null),
         new(VC.FX.CROSSFEED_FREQ, "FX", "CROSSFEED_FREQ", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.Deferred, null),
@@ -957,34 +1060,34 @@ public static partial class VendorCommandRegistry
         new(VC.MEAS.SIGGEN_START, "MEAS", "SIGGEN_START", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, null),
         new(VC.MEAS.SIGGEN_STOP, "MEAS", "SIGGEN_STOP", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, null),
         new(VC.MEAS.SIGGEN_STOP_NOW, "MEAS", "SIGGEN_STOP_NOW", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, null),
-        new(VC.CS.CAPS, "CS", "CAPS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(52), 0, 0, VendorCommandFlags.None, null),
+        new(VC.CS.CAPS, "CS", "CAPS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(51), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.NOUN_DESC, "CS", "NOUN_DESC", true, false, VendorAddressKind.CsNoun, VendorReplyLength.Fixed(12), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.STATUS, "CS", "STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(41), 0, 0, VendorCommandFlags.None, null),
-        new(VC.CS.EXT_STATUS, "CS", "EXT_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
-        new(VC.CS.SAVE, "CS", "SAVE", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.CS.REVERT, "CS", "REVERT", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred, null),
-        new(VC.CS.BINDING, "CS", "BINDING", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(24), 24, 24, VendorCommandFlags.Deferred, null),
+        new(VC.CS.EXT_STATUS, "CS", "EXT_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(12), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.SLOT_NAME, "CS", "SLOT_NAME", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(32), 1, 32, VendorCommandFlags.Deferred, null),
         new(VC.CS.BINDING_PIN_AVAIL, "CS", "BINDING_PIN_AVAIL", true, false, VendorAddressKind.CsSlotType, VendorReplyLength.Fixed(80), 0, 0, VendorCommandFlags.None, null),
-        new(VC.CS.IR_CMD, "CS", "IR_CMD", true, true, VendorAddressKind.CsSub, VendorReplyLength.Fixed(16), 16, 16, VendorCommandFlags.Deferred, null),
+        new(VC.CS.BINDING, "CS", "BINDING", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(24), 24, 24, VendorCommandFlags.Deferred, null),
         new(VC.CS.IR_LEARN_STATUS, "CS", "IR_LEARN_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.IR_LEARN_ARM, "CS", "IR_LEARN_ARM", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.IR_LEARN_CANCEL, "CS", "IR_LEARN_CANCEL", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, null),
-        new(VC.CS.GROUP, "CS", "GROUP", true, true, VendorAddressKind.CsGroup, VendorReplyLength.Fixed(40), 40, 40, VendorCommandFlags.Deferred, null),
-        new(VC.CS.MACRO, "CS", "MACRO", true, false, VendorAddressKind.CsMacro, VendorReplyLength.Fixed(132), 0, 0, VendorCommandFlags.None, null),
+        new(VC.CS.IR_CMD, "CS", "IR_CMD", true, true, VendorAddressKind.CsSub, VendorReplyLength.Fixed(16), 16, 16, VendorCommandFlags.Deferred, null),
         new(VC.CS.MACRO_HEADER, "CS", "MACRO_HEADER", true, true, VendorAddressKind.CsMacro, VendorReplyLength.Fixed(36), 36, 36, VendorCommandFlags.Deferred, null),
+        new(VC.CS.MACRO, "CS", "MACRO", true, false, VendorAddressKind.CsMacro, VendorReplyLength.Fixed(132), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.MACRO_STEP, "CS", "MACRO_STEP", true, true, VendorAddressKind.CsMacroStep, VendorReplyLength.Fixed(12), 12, 12, VendorCommandFlags.Deferred, null),
         new(VC.CS.MACRO_FIRE, "CS", "MACRO_FIRE", false, true, VendorAddressKind.CsMacro, VendorReplyLength.None, 0, 0, VendorCommandFlags.Deferred, null),
         new(VC.CS.MACRO_CANCEL, "CS", "MACRO_CANCEL", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, null),
+        new(VC.CS.AUTO_TRIGGER, "CS", "AUTO_TRIGGER", true, true, VendorAddressKind.CsMacro, VendorReplyLength.Fixed(54), 54, 54, VendorCommandFlags.Deferred, null),
+        new(VC.CS.AUTO_STATUS, "CS", "AUTO_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(24), 0, 0, VendorCommandFlags.None, null),
+        new(VC.CS.AUTO_ARM, "CS", "AUTO_ARM", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.CS.AUX_STATE, "CS", "AUX_STATE", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(1), 1, 1, VendorCommandFlags.None, null),
         new(VC.CS.AUX_LEVEL, "CS", "AUX_LEVEL", true, true, VendorAddressKind.CsSlot, VendorReplyLength.Fixed(2), 2, 2, VendorCommandFlags.None, null),
         new(VC.CS.AUX_ALL, "CS", "AUX_ALL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(48), 0, 0, VendorCommandFlags.None, null),
         new(VC.CS.DISPLAY_CONFIG, "CS", "DISPLAY_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(12), 12, 12, VendorCommandFlags.Deferred, null),
         new(VC.CS.DISPLAY_CAPS, "CS", "DISPLAY_CAPS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(4), 0, 0, VendorCommandFlags.None, null),
-        new(VC.CS.DISPLAY_PAGE, "CS", "DISPLAY_PAGE", true, true, VendorAddressKind.CsPage, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.Deferred, null),
         new(VC.CS.DISPLAY_STATUS, "CS", "DISPLAY_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, null),
-        new(VC.XPORT.UART_CONFIG, "XPORT", "UART_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
-        new(VC.XPORT.I2C_CONFIG, "XPORT", "I2C_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, null),
+        new(VC.CS.DISPLAY_PAGE, "CS", "DISPLAY_PAGE", true, true, VendorAddressKind.CsPage, VendorReplyLength.Fixed(24), 24, 24, VendorCommandFlags.Deferred, null),
+        new(VC.XPORT.UART_CONFIG, "XPORT", "UART_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred, null),
+        new(VC.XPORT.I2C_CONFIG, "XPORT", "I2C_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 8, 8, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred, null),
         new(VC.XPORT.STATUS, "XPORT", "STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, null),
         new(VC.XPORT.UART_PIN_AVAIL, "XPORT", "UART_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(72), 0, 0, VendorCommandFlags.None, null),
         new(VC.XPORT.I2C_PIN_AVAIL, "XPORT", "I2C_PIN_AVAIL", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(72), 0, 0, VendorCommandFlags.None, null),
@@ -1004,7 +1107,7 @@ public static partial class VendorCommandRegistry
         new(VC.RADIO.PRESENCE, "RADIO", "PRESENCE", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_SSID, "RADIO", "WIFI_SSID", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(33), 1, 32, VendorCommandFlags.SetUsbOnly, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_PASSPHRASE, "RADIO", "WIFI_PASSPHRASE", false, true, VendorAddressKind.Index, VendorReplyLength.None, 1, 32, VendorCommandFlags.UsbOnly, "DSPI_RADIO"),
-        new(VC.RADIO.WIFI_COUNTRY, "RADIO", "WIFI_COUNTRY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(6), 2, 2, VendorCommandFlags.Deferred | VendorCommandFlags.Flash | VendorCommandFlags.Restart, "DSPI_RADIO"),
+        new(VC.RADIO.WIFI_COUNTRY, "RADIO", "WIFI_COUNTRY", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(6), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_COMMIT, "RADIO", "WIFI_COMMIT", false, true, VendorAddressKind.None, VendorReplyLength.None, 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_FORGET, "RADIO", "WIFI_FORGET", false, true, VendorAddressKind.None, VendorReplyLength.None, 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.WIFI_STATUS, "RADIO", "WIFI_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(40), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
@@ -1016,16 +1119,26 @@ public static partial class VendorCommandRegistry
         new(VC.RADIO.CTRL_CONFIG, "RADIO", "CTRL_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 4, 4, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.CTRL_TOKEN, "RADIO", "CTRL_TOKEN", false, true, VendorAddressKind.None, VendorReplyLength.None, 8, 8, VendorCommandFlags.UsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.CTRL_STATUS, "RADIO", "CTRL_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(40), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
-        new(VC.RADIO.AIRPLAY_CONFIG, "RADIO", "AIRPLAY_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "defined(DSPI_RADIO_AIRPLAY)"),
-        new(VC.RADIO.AIRPLAY_STATUS, "RADIO", "AIRPLAY_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(92), 0, 0, VendorCommandFlags.None, "defined(DSPI_RADIO_AIRPLAY)"),
+        new(VC.RADIO.AIRPLAY_STATUS, "RADIO", "AIRPLAY_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(156), 0, 0, VendorCommandFlags.None, "defined(DSPI_RADIO_AIRPLAY)"),
         new(VC.RADIO.AIRPLAY_STREAM, "RADIO", "AIRPLAY_STREAM", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(240), 1, 3, VendorCommandFlags.None, "defined(DSPI_RADIO_AIRPLAY)"),
         new(VC.RADIO.CTRL_HOLDER, "RADIO", "CTRL_HOLDER", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(56), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.TELEMETRY, "RADIO", "TELEMETRY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(24), 10, 10, VendorCommandFlags.None, "DSPI_RADIO"),
+        new(VC.RADIO.BLE_STATUS, "RADIO", "BLE_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(52), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
+        new(VC.RADIO.WL_SOURCES, "RADIO", "WL_SOURCES", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(16), 2, 2, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
+        new(VC.RADIO.VBAN_STATUS, "RADIO", "VBAN_STATUS", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(134), 1, 1, VendorCommandFlags.None, "defined(DSPI_RADIO_VBAN)"),
+        new(VC.RADIO.VBAN_NAME, "RADIO", "VBAN_NAME", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(34), 1, 16, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "defined(DSPI_RADIO_VBAN)"),
         new(VC.RADIO.BT_STATUS, "RADIO", "BT_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(92), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.BT_AUDIO_STATUS, "RADIO", "BT_AUDIO_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
-        new(VC.RADIO.BT_CONFIG, "RADIO", "BT_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "DSPI_RADIO"),
         new(VC.RADIO.BT_REMOTE, "RADIO", "BT_REMOTE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(8), 1, 1, VendorCommandFlags.None, "DSPI_RADIO"),
         new(VC.RADIO.BT_NOW_PLAYING, "RADIO", "BT_NOW_PLAYING", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(172), 0, 0, VendorCommandFlags.None, "DSPI_RADIO"),
+        new(VC.RADIO.BT_AAC_STATUS, "RADIO", "BT_AAC_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(48), 0, 0, VendorCommandFlags.None, "defined(DSPI_RADIO) && defined(DSPI_BT_AAC)"),
+        new(VC.RADIO.BT_AAC_CONFIG, "RADIO", "BT_AAC_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "defined(DSPI_RADIO) && defined(DSPI_BT_AAC)"),
+        new(VC.RADIO.BT_APTX_CONFIG, "RADIO", "BT_APTX_CONFIG", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(4), 1, 1, VendorCommandFlags.SetUsbOnly | VendorCommandFlags.Deferred | VendorCommandFlags.Flash, "defined(DSPI_RADIO) && defined(DSPI_BT_APTX)"),
+        new(VC.RADIO.BT_APTX_STATUS, "RADIO", "BT_APTX_STATUS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(32), 0, 0, VendorCommandFlags.None, "defined(DSPI_RADIO) && defined(DSPI_BT_APTX)"),
+        new(VC.LINK.ENTRY, "LINK", "ENTRY", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(24), 24, 24, VendorCommandFlags.None, null),
+        new(VC.LINK.MATCH, "LINK", "MATCH", false, true, VendorAddressKind.Index, VendorReplyLength.None, 1, 1, VendorCommandFlags.Deferred, null),
+        new(VC.LINK.CHANNEL_GAIN, "LINK", "CHANNEL_GAIN", true, true, VendorAddressKind.Channel, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
+        new(VC.LINK.CHANNEL_DELAY, "LINK", "CHANNEL_DELAY", true, true, VendorAddressKind.Output, VendorReplyLength.Fixed(4), 4, 4, VendorCommandFlags.None, null),
         new(VC.DIAG.CLOCK_DIAG, "DIAG", "CLOCK_DIAG", true, false, VendorAddressKind.None, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.None, "DSPI_CLOCK_DIAG"),
         new(VC.DIAG.LOOPBACK_STATS, "DIAG", "LOOPBACK_STATS", true, false, VendorAddressKind.None, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, "DSPI_LOOPBACK"),
         new(VC.DIAG.LOOP_PROF_SECTION, "DIAG", "LOOP_PROF_SECTION", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(4), 0, 0, VendorCommandFlags.None, "DSPI_LOOP_PROF"),
@@ -1047,6 +1160,13 @@ public static partial class VendorCommandRegistry
         new(VC.DIAG.DTS_PROF_INFO, "DIAG", "DTS_PROF_INFO", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(64), 0, 0, VendorCommandFlags.None, "DSPI_AC3_BENCH"),
         new(VC.DIAG.DTS_PROF_RESET, "DIAG", "DTS_PROF_RESET", false, true, VendorAddressKind.None, VendorReplyLength.None, 0, 0, VendorCommandFlags.None, "DSPI_AC3_BENCH"),
         new(VC.DIAG.DTS_PROF_IRQ, "DIAG", "DTS_PROF_IRQ", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(8), 0, 0, VendorCommandFlags.None, "DSPI_AC3_BENCH"),
+        new(VC.DIAG.AAC_BENCH, "DIAG", "AAC_BENCH", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(152), 1, 1, VendorCommandFlags.None, "DSPI_AAC_BENCH"),
+        new(VC.DIAG.AAC_BENCH_STAGE, "DIAG", "AAC_BENCH_STAGE", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, "DSPI_AAC_BENCH"),
+        new(VC.DIAG.AAC_BENCH_FRAMES, "DIAG", "AAC_BENCH_FRAMES", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_AAC_BENCH"),
+        new(VC.DIAG.APTX_BENCH, "DIAG", "APTX_BENCH", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(76), 1, 10, VendorCommandFlags.None, "DSPI_APTX_BENCH"),
+        new(VC.DIAG.APTX_BENCH_RUN, "DIAG", "APTX_BENCH_RUN", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(56), 0, 0, VendorCommandFlags.None, "DSPI_APTX_BENCH"),
+        new(VC.DIAG.APTX_MICRO, "DIAG", "APTX_MICRO", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(16), 0, 0, VendorCommandFlags.None, "DSPI_APTX_BENCH"),
+        new(VC.DIAG.APTX_BENCH_HIST, "DIAG", "APTX_BENCH_HIST", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_APTX_BENCH"),
         new(VC.DIAG.RADIO_BUS_PAUSE, "DIAG", "RADIO_BUS_PAUSE", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(28), 3, 3, VendorCommandFlags.None, "DSPI_RADIO_BENCH"),
         new(VC.DIAG.RADIO_UPLOAD_VERIFY, "DIAG", "RADIO_UPLOAD_VERIFY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(20), 0, 0, VendorCommandFlags.UsbOnly | VendorCommandFlags.Restart, "DSPI_RADIO_BENCH"),
         new(VC.DIAG.BT_SNOOP_READ, "DIAG", "BT_SNOOP_READ", true, false, VendorAddressKind.Offset, VendorReplyLength.Variable, 0, 0, VendorCommandFlags.None, "DSPI_RADIO_BENCH"),
@@ -1064,5 +1184,13 @@ public static partial class VendorCommandRegistry
         new(VC.DIAG.BT_PROF, "DIAG", "BT_PROF", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_BT_PROF"),
         new(VC.DIAG.BT_HEADROOM, "DIAG", "BT_HEADROOM", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_RADIO_BENCH"),
         new(VC.DIAG.RADIO_SBC_PROF, "DIAG", "RADIO_SBC_PROF", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(92), 0, 0, VendorCommandFlags.None, "DSPI_SBC_PROF"),
+        new(VC.DIAG.BT_AAC_INJECT, "DIAG", "BT_AAC_INJECT", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 10, 11, VendorCommandFlags.None, "defined(DSPI_RADIO_BENCH) && defined(DSPI_BT_AAC)"),
+        new(VC.DIAG.VBAN_PROBE, "DIAG", "VBAN_PROBE", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 1, VendorCommandFlags.None, "DSPI_VBAN_PROBE"),
+        new(VC.DIAG.VBAN_PROBE_LOG, "DIAG", "VBAN_PROBE_LOG", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_VBAN_PROBE"),
+        new(VC.DIAG.RADIO_KNOB, "DIAG", "RADIO_KNOB", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 32, 64, VendorCommandFlags.None, "DSPI_VBAN_PROBE"),
+        new(VC.DIAG.VBAN_PROBE_RADIO_LOG, "DIAG", "VBAN_PROBE_RADIO_LOG", true, false, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 0, 0, VendorCommandFlags.None, "DSPI_VBAN_PROBE"),
+        new(VC.DIAG.AP_PROF, "DIAG", "AP_PROF", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(64), 0, 0, VendorCommandFlags.None, "DSPI_AP_PROF"),
+        new(VC.DIAG.RADIO_COUNTRY, "DIAG", "RADIO_COUNTRY", true, true, VendorAddressKind.None, VendorReplyLength.Fixed(256), 8, 32, VendorCommandFlags.None, "DSPI_RADIO_BENCH"),
+        new(VC.DIAG.BT_APTX_INJECT, "DIAG", "BT_APTX_INJECT", true, true, VendorAddressKind.Index, VendorReplyLength.Fixed(256), 10, 11, VendorCommandFlags.None, "defined(DSPI_RADIO_BENCH) && defined(DSPI_BT_APTX)"),
     ];
 }

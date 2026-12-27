@@ -116,7 +116,6 @@ public partial class MainViewModel
     {
         if (_tubeSuppress) return;
         DeviceWrite(() => _device.SetTubeParam(index, value));
-        CheckDirty();
     }
 
     /// <summary>A continuous tube value during a drag: device only, clamped as
@@ -199,7 +198,6 @@ public partial class MainViewModel
                 TubeTrimDb = V(TubeParam.TrimDb, TubeTrimDb);
             }
             finally { _tubeSuppress = false; }
-            CheckDirty();
         });
     }
 }

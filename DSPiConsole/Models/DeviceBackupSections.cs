@@ -1,4 +1,7 @@
+using System.Text.Json.Serialization;
 using DSPiConsole.Core.Models;
+using DSPiConsole.Usb;
+using DSPiConsole.Usb.Protocol;
 
 namespace DSPiConsole.Models;
 
@@ -15,7 +18,7 @@ namespace DSPiConsole.Models;
 //
 // Values are kept by meaning, not as wire blobs: a control's value, step and
 // range are in its noun's own unit (dB, Hz, ms...) with the unit recorded,
-// delays in seconds, a group's members as channel numbers. A restore encodes
+// delays in seconds, channels as numbers. A restore encodes
 // them again for whatever capability version the target firmware serves
 // (DeviceBackupCsPlan), so a backup from newer firmware restores what an
 // older board can hold and names the rest.
@@ -24,26 +27,23 @@ namespace DSPiConsole.Models;
 
 /// <summary>
 /// The Control Surfaces configuration: every binding slot (and its name), the
-/// IR remote's commands, target groups, macros, and the display's settings
-/// and pages. It is what the device was running when backed up, its live
-/// config; when that had not been saved (<see cref="HadUnsavedChanges"/>) a
-/// restore still writes and saves it, since no command reads the stored
-/// config without discarding the unsaved one.
+/// IR remote's commands, macros with what starts them, and the display's
+/// settings and pages.
 ///
 /// Each list is the whole table: a restore clears what the device has that
 /// the list lacks. A null list means the source firmware had no such table,
-/// and the device's is left alone. Aux outputs' live on/off states and
-/// levels, the IR learn state and a running macro are not configuration and
-/// are not kept; an aux output's boot state is part of its binding.
+/// and the device's is left alone. The IR learn state and a running macro are
+/// not configuration and are not kept, and nor is what an aux output is doing,
+/// unless it is set to come back to it.
 /// </summary>
 public sealed class DeviceBackupControlSurfaces
 {
     /// <summary>The source firmware's capability version. Informational.</summary>
     public int CapsVersion { get; set; }
 
-    /// <summary>The device had unsaved Control Surfaces changes when backed
-    /// up; the backup holds them, as they were then.</summary>
-    public bool HadUnsavedChanges { get; set; }
+    /// <summary>The source's input channels, which its DSP channel numbers count
+    /// past to reach the outputs. Null in a version 1 file.</summary>
+    public int? InputChannels { get; set; }
 
     /// <summary>Every slot holding a control or a name. Null leaves the
     /// device's bindings and names alone.</summary>
@@ -52,11 +52,17 @@ public sealed class DeviceBackupControlSurfaces
     /// <summary>The IR remote's learned buttons. Null: the source had no IR.</summary>
     public List<DeviceBackupCsIrCommand>? IrCommands { get; set; }
 
-    /// <summary>Target groups. Null: the source had none (before caps v9).</summary>
+    /// <summary>Version 1 files only: the channel groups its records name.
+    /// Firmware v1.1.7 replaced them with a set of channels in each record.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<DeviceBackupCsGroup>? Groups { get; set; }
 
-    /// <summary>Macros. Null: the source had none (before caps v9).</summary>
+    /// <summary>Macros. Null: the source had none.</summary>
     public List<DeviceBackupCsMacro>? Macros { get; set; }
+
+    /// <summary>Whether macros may start by themselves. Null when the source
+    /// could not do that, which leaves the device's switch alone.</summary>
+    public bool? AutomaticRuns { get; set; }
 
     /// <summary>The display's settings and pages. Null: the source had no
     /// display support (before caps v10).</summary>
@@ -77,7 +83,7 @@ public sealed class DeviceBackupCsSlot
 }
 
 /// <summary>What a control, remote button or macro step does: a noun (the
-/// parameter, CsNoun), an action (CsAction), its flags and target, and its
+/// parameter, CsNoun), an action (CsAction), its flags and channels, and its
 /// value and step in <see cref="Unit"/>.</summary>
 public abstract class DeviceBackupCsAction
 {
@@ -90,8 +96,14 @@ public abstract class DeviceBackupCsAction
     /// <summary>CsFlags bits.</summary>
     public int Flags { get; set; }
 
-    /// <summary>Channel, aux slot or (with the group flag) group index.</summary>
-    public int Target { get; set; }
+    /// <summary>0-based channels in the noun's own space, or the aux slot. Null
+    /// for a noun without any, and in a version 1 file (<see cref="Target"/>).</summary>
+    public List<int>? Channels { get; set; }
+
+    /// <summary>Version 1 files only: the one channel or aux slot, or a group's
+    /// index when <see cref="Flags"/> has 0x20.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Target { get; set; }
 
     /// <summary>Filter band for band nouns; the panel model on a display slot.</summary>
     public int Index { get; set; }
@@ -136,8 +148,16 @@ public sealed class DeviceBackupCsControl : DeviceBackupCsAction
     public double OnDelaySeconds { get; set; }
     public double OffDelaySeconds { get; set; }
 
-    /// <summary>CsAuxExtras on an aux output (boot on, boot as last saved, linear).</summary>
+    /// <summary>CsAuxExtras on an aux output (boot on, boot as it was, linear).</summary>
     public int Extras { get; set; }
+
+    /// <summary>What an aux output set to come back as it was is doing: switched on,
+    /// and its level in percent. Null for the others. A version 1 file has it in
+    /// the boot fields.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AuxOn { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? AuxLevel { get; set; }
 }
 
 /// <summary>One learned remote button (IrCommand).</summary>
@@ -151,7 +171,7 @@ public sealed class DeviceBackupCsIrCommand : DeviceBackupCsAction
     public uint Code { get; set; }
 }
 
-/// <summary>A target group (CsGroup).</summary>
+/// <summary>A channel group of a version 1 file.</summary>
 public sealed class DeviceBackupCsGroup
 {
     public int Slot { get; set; }
@@ -165,12 +185,54 @@ public sealed class DeviceBackupCsGroup
     public string? Name { get; set; }
 }
 
-/// <summary>A macro: its name and the steps it runs, in order.</summary>
+/// <summary>A macro: its name, the steps it runs in order, and what starts it.</summary>
 public sealed class DeviceBackupCsMacro
 {
     public int Slot { get; set; }
     public string? Name { get; set; }
     public List<DeviceBackupCsMacroStep>? Steps { get; set; }
+
+    /// <summary>What starts it by itself; null when it only runs by hand.</summary>
+    public DeviceBackupCsTrigger? Trigger { get; set; }
+}
+
+/// <summary>What starts a macro (CsAutoTrigger): its events, and what must also be
+/// true when one happens.</summary>
+public sealed class DeviceBackupCsTrigger
+{
+    /// <summary>CsAutoFlags bits.</summary>
+    public int Flags { get; set; }
+
+    /// <summary>How long an event must hold before the macro runs.</summary>
+    public double HoldOffSeconds { get; set; }
+
+    /// <summary>How long an event must be over before it counts again; 0 is the
+    /// firmware's default.</summary>
+    public double ReleaseSeconds { get; set; }
+
+    public List<DeviceBackupCsTerm>? Events { get; set; }
+    public List<DeviceBackupCsTerm>? Conditions { get; set; }
+}
+
+/// <summary>One comparison of a trigger (CsAutoTerm).</summary>
+public sealed class DeviceBackupCsTerm
+{
+    public int Noun { get; set; }
+
+    /// <summary>CsAutoOp: is, is not, at least, below.</summary>
+    public int Op { get; set; }
+
+    /// <summary>Every channel must match, not any one.</summary>
+    public bool RequireAll { get; set; }
+
+    public List<int>? Channels { get; set; }
+
+    /// <summary>Filter band for band nouns.</summary>
+    public int Index { get; set; }
+
+    /// <summary>CsUnit that <see cref="Value"/> is in.</summary>
+    public int Unit { get; set; }
+    public double Value { get; set; }
 }
 
 public sealed class DeviceBackupCsMacroStep : DeviceBackupCsAction
@@ -213,10 +275,21 @@ public sealed class DeviceBackupCsDisplayPage
 {
     public int Slot { get; set; }
     public int Noun { get; set; }
-    public int Target { get; set; }
+
+    /// <summary>As <see cref="DeviceBackupCsAction.Channels"/>.</summary>
+    public List<int>? Channels { get; set; }
 
     /// <summary>Filter band for band nouns.</summary>
     public int Index { get; set; }
+
+    /// <summary>The page's own title; null for the automatic one.</summary>
+    public string? Label { get; set; }
+
+    /// <summary>Version 1 files only: one channel, or a group's index when
+    /// <see cref="Grouped"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Target { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Grouped { get; set; }
     public bool Large { get; set; }
     public bool Bar { get; set; }
@@ -299,38 +372,78 @@ public sealed class DeviceBackupI2cInterface
 // ── Wireless ────────────────────────────────────────────────────────────
 
 /// <summary>
-/// The radio settings a host can read back: the Wi-Fi join switch, country,
-/// Wi-Fi control's switches and port, AirPlay and Bluetooth. The Wi-Fi
-/// password, the control access token and Bluetooth pairings can't be read,
-/// so they are not here; the stored network name is kept for information
-/// only, since it is no use without its password. Each field is optional:
-/// null leaves the device's alone. (AirPlay's latency is not kept: the
-/// firmware holds it in RAM only, so it is not a saved setting.)
+/// The radio settings a host can read back: the Wi-Fi join switch, Wi-Fi
+/// control's switches and port, the wireless inputs' settings and the VBAN
+/// stream name. The Wi-Fi password, the control access token and Bluetooth
+/// pairings can't be read, so they are not here; the stored network name is
+/// kept for information only, since it is no use without its password. Each
+/// field is optional: null leaves the device's alone. (AirPlay's latency is
+/// not kept: the firmware holds it in RAM only, so it is not a saved setting.)
+/// The Wi-Fi country is built into the firmware; a file's "country", from
+/// before it was, is ignored.
 /// </summary>
 public sealed class DeviceBackupWireless
 {
     /// <summary>"Join this network".</summary>
     public bool? WifiEnabled { get; set; }
 
-    /// <summary>Two-letter regulatory country; null when none was stored.</summary>
-    public string? Country { get; set; }
-
     /// <summary>The stored network's name. Information only: never restored.</summary>
     public string? Ssid { get; set; }
 
     public DeviceBackupWifiControl? Control { get; set; }
 
+    /// <summary>The settings of every wireless input the firmware has, under
+    /// the macOS Console's names for them.</summary>
+    public List<DeviceBackupWirelessSource?>? Sources { get; set; }
+
+    /// <summary>The stream VBAN's auto switch takes; empty is no name.</summary>
+    public string? VbanStreamName { get; set; }
+
+    /// <summary>Only in files from before <see cref="Sources"/>.</summary>
     public bool? AirPlayEnabled { get; set; }
 
+    /// <summary>Only in files from before <see cref="Sources"/>.</summary>
     public DeviceBackupBluetooth? Bluetooth { get; set; }
 
+    /// <summary>The wireless inputs' settings to restore, one entry per input:
+    /// <see cref="Sources"/>, else what an older file kept.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<DeviceBackupSourceBits> SourcesToRestore
+    {
+        get
+        {
+            var bits = new SortedDictionary<int, DeviceBackupSourceBits>();
+            if (Bluetooth is { } bt) bits[WirelessSources.Bluetooth] = bt.ToBits();
+            if (AirPlayEnabled is bool airPlay)
+                bits[WirelessSources.AirPlay] = new(WirelessSources.AirPlay,
+                    airPlay ? WirelessSources.EnabledBit : (byte)0, WirelessSources.EnabledBit);
+            // The last wins when a hand-edited file repeats one.
+            foreach (var s in Sources ?? new())
+                if (s != null) bits[s.Source] = new(s.Source, (byte)s.Settings, 0xFF);
+            return bits.Values.ToList();
+        }
+    }
+
     /// <summary>Anything in here that is switched on or set, as opposed to
-    /// a radio left at its defaults.</summary>
+    /// a radio left at its defaults (open mode is on in those).</summary>
+    [JsonIgnore]
     public bool HasSettings =>
-        WifiEnabled == true || !string.IsNullOrEmpty(Country) || !string.IsNullOrEmpty(Ssid)
-        || Control is { Udp: true } or { Ble: true } or { OpenMode: true } || AirPlayEnabled == true
-        || Bluetooth is { Sink: true } or { AutoSwitch: true };
+        WifiEnabled == true || !string.IsNullOrEmpty(Ssid) || !string.IsNullOrEmpty(VbanStreamName)
+        || Control is { Udp: true } or { Ble: true }
+        || SourcesToRestore.Any(s => (s.Settings & WirelessSources.EnabledBit) != 0);
 }
+
+/// <summary>One RADIO.WL_SOURCES row: the source's index and its settings bits
+/// (1 enabled, 2 discoverable, 4 connectable, 8 auto switch).</summary>
+public sealed class DeviceBackupWirelessSource
+{
+    public int Source { get; set; }
+    public int Settings { get; set; }
+}
+
+/// <summary>What a file says about one wireless input: <paramref name="Mask"/>
+/// has the settings bits it holds, and the device keeps its own others.</summary>
+public readonly record struct DeviceBackupSourceBits(int Source, byte Settings, byte Mask);
 
 /// <summary>Wi-Fi control's switches and port. A field a (hand-edited) file
 /// leaves out keeps the device's value; a backup writes them all.</summary>
@@ -368,8 +481,9 @@ public sealed class DeviceBackupWifiControl
     }
 }
 
-/// <summary>The Bluetooth switches. A field a (hand-edited) file leaves out
-/// keeps the device's value; a backup writes them all.</summary>
+/// <summary>The Bluetooth switches as files before
+/// <see cref="DeviceBackupWireless.Sources"/> kept them. A field a (hand-edited)
+/// file leaves out keeps the device's value.</summary>
 public sealed class DeviceBackupBluetooth
 {
     public bool? Sink { get; set; }
@@ -377,28 +491,124 @@ public sealed class DeviceBackupBluetooth
     public bool? Connectable { get; set; }
     public bool? AutoSwitch { get; set; }
 
-    public bool IsComplete => Sink != null && Discoverable != null && Connectable != null && AutoSwitch != null;
+    public DeviceBackupSourceBits ToBits()
+    {
+        byte settings = 0, mask = 0;
+        void Put(bool? on, byte bit)
+        {
+            if (on is not bool b) return;
+            mask |= bit;
+            if (b) settings |= bit;
+        }
+        Put(Sink, WirelessSources.EnabledBit);
+        Put(Discoverable, WirelessSources.DiscoverableBit);
+        Put(Connectable, WirelessSources.ConnectableBit);
+        Put(AutoSwitch, WirelessSources.AutoSwitchBit);
+        return new DeviceBackupSourceBits(WirelessSources.Bluetooth, settings, mask);
+    }
 }
 
 // ── Restore decisions that need no device ───────────────────────────────
 
-/// <summary>The Control Surfaces tables as read from a device: what a backup
-/// captures, and what a restore compares against.</summary>
+/// <summary>The Control Surfaces tables as read from a device.</summary>
 public sealed class CsDeviceTables
 {
     public required CsCapsHeader Caps { get; init; }
     public required IReadOnlyList<CsNounDesc?> Nouns { get; init; }
+    public required int InputCount { get; init; }
+    public required int OutputCount { get; init; }
     public required IReadOnlyList<CsBinding> Bindings { get; init; }
     public required IReadOnlyList<string> Names { get; init; }
     /// <summary>Null when the firmware has no IR commands.</summary>
     public IReadOnlyList<IrCommand>? IrCommands { get; init; }
-    /// <summary>Null before caps v9.</summary>
-    public IReadOnlyList<CsGroup>? Groups { get; init; }
+    /// <summary>Null when the firmware has none.</summary>
     public IReadOnlyList<CsMacro>? Macros { get; init; }
+    /// <summary>One per macro. Null before caps v28.</summary>
+    public IReadOnlyList<CsAutoTrigger>? Triggers { get; init; }
+    /// <summary>Whether macros may start by themselves. Null before caps v28.</summary>
+    public bool? Armed { get; init; }
     /// <summary>Null without display support.</summary>
     public CsDisplayCfg? DisplayCfg { get; init; }
     public IReadOnlyList<CsDisplayPage>? DisplayPages { get; init; }
-    public bool Dirty { get; init; }
+    public byte DisplayModelCount { get; init; }
+    /// <summary>Every slot's aux switch and level (8.8 percent). Null without aux
+    /// outputs.</summary>
+    public (bool[] On, ushort[] LevelQ8)? Aux { get; init; }
+
+    /// <summary>
+    /// Every table, straight from the device. Null when it has no Control Surfaces
+    /// this app can edit. An entry that will not read throws: an edit or a restore
+    /// would take a gap here for an empty entry and write over what the device
+    /// has. Blocking.
+    /// </summary>
+    public static CsDeviceTables? Read(DspDevice device)
+    {
+        if (!device.Implements(VC.CS.CAPS, get: true)) return null;
+        var caps = Require(device, device.GetCsCaps, "what it offers");
+        if (!caps.Supported) return null;
+
+        var nouns = new CsNounDesc?[caps.NounCount];
+        for (int n = 0; n < nouns.Length; n++)
+            nouns[n] = Require(device, () => device.GetCsNounDesc(n), "a parameter description");
+
+        int slots = Math.Min((int)caps.MaxBindings, CsLimits.MaxBindings);
+        var bindings = new CsBinding[slots];
+        var names = new string[slots];
+        for (int s = 0; s < slots; s++)
+        {
+            bindings[s] = Require(device, () => device.GetCsBinding(s), "a control");
+            names[s] = Require(device, () => device.GetCsName(s), "a control's name");
+        }
+
+        IrCommand[]? ir = null;
+        if (caps.MaxIrCommands > 0 && caps.TypeCount > (int)CsType.Ir)
+        {
+            ir = new IrCommand[Math.Min((int)caps.MaxIrCommands, CsLimits.MaxIrCommands)];
+            for (int i = 0; i < ir.Length; i++)
+                ir[i] = Require(device, () => device.GetCsIrCommand(i), "a remote button");
+        }
+
+        CsMacro[]? macros = null;
+        CsAutoTrigger[]? triggers = null;
+        bool? armed = null;
+        if (caps.HasMacros)
+        {
+            macros = new CsMacro[Math.Min((int)caps.MaxMacros, CsLimits.MaxMacros)];
+            for (int m = 0; m < macros.Length; m++)
+                macros[m] = Require(device, () => device.GetCsMacro(m), "a macro");
+        }
+        if (caps.HasAutomations && macros != null)
+        {
+            triggers = new CsAutoTrigger[macros.Length];
+            for (int m = 0; m < triggers.Length; m++)
+                triggers[m] = Require(device, () => device.GetCsAutoTrigger(m), "what starts a macro");
+            armed = Require(device, device.GetCsAutoStatus, "whether macros start by themselves").Armed;
+        }
+
+        CsDisplayCfgRead? display = null;
+        CsDisplayPage[]? pages = null;
+        if (caps.HasDisplay)
+        {
+            display = Require(device, device.GetCsDisplayCfg, "the display settings");
+            pages = new CsDisplayPage[Math.Min((int)display.MaxPages, CsLimits.MaxDisplayPages)];
+            for (int p = 0; p < pages.Length; p++)
+                pages[p] = Require(device, () => device.GetCsDisplayPage(p), "a display page");
+        }
+
+        return new CsDeviceTables
+        {
+            Caps = caps, Nouns = nouns, InputCount = device.NumInputChannels, OutputCount = device.NumOutputChannels,
+            Bindings = bindings, Names = names, IrCommands = ir, Macros = macros, Triggers = triggers, Armed = armed,
+            DisplayCfg = display?.Cfg, DisplayPages = pages, DisplayModelCount = display?.ModelCount ?? 0,
+            Aux = caps.HasAux ? device.GetCsAuxStates() : null,
+        };
+    }
+
+    /// <summary>A read that must answer: tried twice, then the whole read stops.</summary>
+    private static T Require<T>(DspDevice device, Func<T?> read, string what) where T : class =>
+        read() ?? read() ?? throw new IOException(device.IsConnected
+            ? $"The device's Control Surfaces settings could not be read ({what})."
+            : "The device disconnected.");
 }
 
 /// <summary>What the target firmware offers, read from its caps.</summary>
@@ -407,27 +617,22 @@ public sealed class CsTargetInfo
     public required CsCapsHeader Caps { get; init; }
     public required IReadOnlyList<CsNounDesc?> Nouns { get; init; }
 
-    /// <summary>The display's own page limit (CS.DISPLAY_CAPS); 0 when unknown.</summary>
-    public int DisplayMaxPages { get; init; }
+    /// <summary>The target's channels.</summary>
+    public required CsChannelLayout Layout { get; init; }
+
+    /// <summary>The display's own page limit; 0 without a display.</summary>
+    public int PageCount { get; init; }
 
     /// <summary>The display settings the device has now, which a setting the
     /// backup leaves out keeps; null when unknown (the defaults then).</summary>
     public CsDisplayCfg? CurrentDisplayCfg { get; init; }
 
-    public int CapsVersion => Caps.CapsVersion;
     public int SlotCount => Math.Min((int)Caps.MaxBindings, CsLimits.MaxBindings);
     public bool IrSupported => Caps.MaxIrCommands > 0 && Caps.TypeCount > (int)CsType.Ir;
     public int IrCount => IrSupported ? Math.Min((int)Caps.MaxIrCommands, CsLimits.MaxIrCommands) : 0;
-    public bool GroupsSupported => Caps.HasGroupsAndMacros;
-    public int GroupCount => GroupsSupported ? Math.Min((int)Caps.MaxGroups, CsLimits.MaxGroups) : 0;
-    public int MacroCount => GroupsSupported ? Math.Min((int)Caps.MaxMacros, CsLimits.MaxMacros) : 0;
-    public int MacroStepCount => GroupsSupported ? Math.Min((int)Caps.MaxMacroSteps, CsLimits.MaxMacroSteps) : 0;
+    public int MacroCount => Caps.HasMacros ? Math.Min((int)Caps.MaxMacros, CsLimits.MaxMacros) : 0;
+    public int MacroStepCount => Math.Min((int)Caps.MaxMacroSteps, CsLimits.MaxMacroSteps);
     public bool DisplaySupported => Caps.HasDisplay;
-    public int PageCount => !DisplaySupported ? 0
-        : DisplayMaxPages > 0 ? Math.Min(DisplayMaxPages, CsLimits.MaxDisplayPages) : CsLimits.MaxDisplayPages;
-
-    /// <summary>An IR command may address a group (caps v10, with the display).</summary>
-    public bool IrGroupsSupported => DisplaySupported && GroupsSupported;
 
     public bool HasType(int type) => type > 0 && type < Caps.TypeCount && type < Caps.Types.Length;
 
@@ -436,32 +641,17 @@ public sealed class CsTargetInfo
 
     public CsNounDesc? Noun(int noun) => noun >= 0 && noun < Nouns.Count ? Nouns[noun] : null;
 
-    /// <summary>Channels a group of this kind may hold: the widest target
-    /// count any noun of that space advertises, as the firmware bounds it
-    /// (MainViewModel.CsChannelCount).</summary>
-    public int ChannelCount(CsTarget kind)
-    {
-        int max = 0;
-        foreach (var nd in Nouns)
-        {
-            if (nd == null || !nd.IsAvailable) continue;
-            var k = nd.TargetKind == CsTarget.DspBand ? CsTarget.DspCh : nd.TargetKind;
-            if (k == kind && nd.TargetCount > max) max = nd.TargetCount;
-        }
-        return max;
-    }
-
-    public static CsTargetInfo From(CsDeviceTables t, int displayMaxPages = 0) =>
+    public static CsTargetInfo From(CsDeviceTables t) =>
         new()
         {
-            Caps = t.Caps, Nouns = t.Nouns, CurrentDisplayCfg = t.DisplayCfg,
-            DisplayMaxPages = displayMaxPages > 0 ? displayMaxPages : t.DisplayPages?.Count ?? 0,
+            Caps = t.Caps, Nouns = t.Nouns, Layout = new CsChannelLayout(t.InputCount, t.OutputCount),
+            PageCount = t.DisplayPages?.Count ?? 0, CurrentDisplayCfg = t.DisplayCfg,
         };
 }
 
 /// <summary>
 /// What a Control Surfaces restore writes, every table sized for the target
-/// and encoded for its caps version. A null table is left alone. Built by
+/// and encoded for it. A null table is left alone. Built by
 /// <see cref="DeviceBackupCsPlan.Build"/>, which has already put every part
 /// the target can't hold in <see cref="Skipped"/>.
 /// </summary>
@@ -474,10 +664,20 @@ public sealed class CsRestorePlan
     public string[]? Names { get; init; }
 
     public IrCommand[]? IrCommands { get; init; }
-    public CsGroup[]? Groups { get; init; }
     public CsMacro[]? Macros { get; init; }
+
+    /// <summary>One per macro; null when the firmware has none.</summary>
+    public CsAutoTrigger[]? Triggers { get; init; }
+
+    /// <summary>Whether macros may start by themselves; null leaves the switch.</summary>
+    public bool? Armed { get; init; }
+
     public CsDisplayCfg? DisplayCfg { get; init; }
     public CsDisplayPage[]? DisplayPages { get; init; }
+
+    /// <summary>What to set aux outputs to that come back as they were, by slot.</summary>
+    public IReadOnlyDictionary<int, (bool On, ushort LevelQ8)> AuxStates { get; init; } =
+        new Dictionary<int, (bool, ushort)>();
 
     /// <summary>The words a report uses for each target slot.</summary>
     public string[] SlotLabels { get; init; } = Array.Empty<string>();
@@ -502,7 +702,8 @@ public static class DeviceBackupCsPlan
         var cs = new DeviceBackupControlSurfaces
         {
             CapsVersion = t.Caps.CapsVersion,
-            HadUnsavedChanges = t.Dirty,
+            InputChannels = t.InputCount,
+            AutomaticRuns = t.Armed,
             Slots = new List<DeviceBackupCsSlot>(),
         };
         int slots = Math.Min(Math.Min((int)t.Caps.MaxBindings, CsLimits.MaxBindings), t.Bindings.Count);
@@ -515,7 +716,7 @@ public static class DeviceBackupCsPlan
             {
                 Slot = s,
                 Name = name.Length > 0 ? name : null,
-                Control = b.IsConfigured ? CaptureControl(b, t.Nouns) : null,
+                Control = b.IsConfigured ? CaptureControl(b, s, t) : null,
             });
         }
 
@@ -527,25 +728,8 @@ public static class DeviceBackupCsPlan
                 var c = ir[i];
                 if (!c.IsConfigured) continue;
                 var cmd = new DeviceBackupCsIrCommand { Slot = i, Protocol = (int)c.Proto, Code = c.Code };
-                FillAction(cmd, c.Noun, c.Action, c.Flags, c.Target, c.Index, c.Value, c.Step, NounUnit(c.Noun, t.Nouns));
+                FillAction(cmd, c.Noun, c.Action, c.Flags, c.Targets, c.Index, c.Value, c.Step, t.Nouns, NounUnit(c.Noun, t.Nouns));
                 cs.IrCommands.Add(cmd);
-            }
-        }
-
-        if (t.Groups is { } groups)
-        {
-            cs.Groups = new List<DeviceBackupCsGroup>();
-            for (int g = 0; g < groups.Count; g++)
-            {
-                var grp = groups[g];
-                if (!grp.IsConfigured) continue;
-                cs.Groups.Add(new DeviceBackupCsGroup
-                {
-                    Slot = g,
-                    Kind = (int)grp.Kind,
-                    Channels = Enumerable.Range(0, 32).Where(ch => (grp.MemberMask & (1u << ch)) != 0).ToList(),
-                    Name = grp.Name.Length > 0 ? grp.Name : null,
-                });
             }
         }
 
@@ -555,16 +739,24 @@ public static class DeviceBackupCsPlan
             for (int m = 0; m < macros.Count; m++)
             {
                 var mac = macros[m];
-                if (!mac.IsConfigured) continue;
+                var trigger = t.Triggers?[m];
+                if (!mac.IsConfigured && trigger is not { IsConfigured: true }) continue;
                 var steps = new List<DeviceBackupCsMacroStep>();
                 for (int s = 0; s < mac.StepCount && s < mac.Steps.Length; s++)
                 {
                     var st = mac.Steps[s];
+                    if (!st.IsConfigured) continue;
                     var step = new DeviceBackupCsMacroStep { DelaySeconds = st.PreDelay * CsLimits.MacroDelayUnitSeconds };
-                    FillAction(step, st.Noun, st.Action, st.Flags, st.Target, st.Index, st.Value, st.Step, NounUnit(st.Noun, t.Nouns));
+                    FillAction(step, st.Noun, st.Action, st.Flags, st.Targets, st.Index, st.Value, st.Step, t.Nouns, NounUnit(st.Noun, t.Nouns));
                     steps.Add(step);
                 }
-                cs.Macros.Add(new DeviceBackupCsMacro { Slot = m, Name = mac.Name.Length > 0 ? mac.Name : null, Steps = steps });
+                cs.Macros.Add(new DeviceBackupCsMacro
+                {
+                    Slot = m,
+                    Name = mac.Name.Length > 0 ? mac.Name : null,
+                    Steps = steps,
+                    Trigger = trigger is { IsConfigured: true } ? CaptureTrigger(trigger, t.Nouns) : null,
+                });
             }
         }
 
@@ -593,8 +785,8 @@ public static class DeviceBackupCsPlan
                     if (!pg.IsActive) continue;
                     cs.Display.Pages.Add(new DeviceBackupCsDisplayPage
                     {
-                        Slot = p, Noun = pg.Noun, Target = pg.Target, Index = pg.Index,
-                        Grouped = pg.IsGrouped, Large = pg.IsLarge, Bar = pg.HasBar,
+                        Slot = p, Noun = pg.Noun, Channels = ChannelsOf(pg.Noun, pg.Targets, t.Nouns), Index = pg.Index,
+                        Label = pg.Label.Length > 0 ? pg.Label : null, Large = pg.IsLarge, Bar = pg.HasBar,
                     });
                 }
             }
@@ -602,9 +794,9 @@ public static class DeviceBackupCsPlan
         return cs;
     }
 
-    private static DeviceBackupCsControl CaptureControl(CsBinding b, IReadOnlyList<CsNounDesc?> nouns)
+    private static DeviceBackupCsControl CaptureControl(CsBinding b, int slot, CsDeviceTables t)
     {
-        var unit = BindingUnit(b.Type, b.Noun, nouns);
+        var unit = BindingUnit(b.Type, b.Noun, t.Nouns);
         var c = new DeviceBackupCsControl
         {
             Type = (int)b.Type,
@@ -618,21 +810,57 @@ public static class DeviceBackupCsPlan
             OffDelaySeconds = Tenths(b.OffDelay),
             Extras = b.Extras,
         };
-        FillAction(c, b.Noun, b.Action, b.Flags, b.Target, b.Index, b.Value, b.Step, unit);
+        FillAction(c, b.Noun, b.Action, b.Flags, b.Targets, b.Index, b.Value, b.Step, t.Nouns, unit);
+        if (b.IsContainer) c.Channels = null;
+        if (ComesBackAsItWas(b) && t.Aux is { } aux)
+        {
+            c.AuxOn = aux.On[slot];
+            if (b.Type == CsType.AuxPwm) c.AuxLevel = CsWire.DecodeValue((short)aux.LevelQ8[slot], CsUnit.Percent);
+        }
         return c;
     }
 
-    private static void FillAction(DeviceBackupCsAction a, byte noun, byte action, CsFlags flags, byte target, byte index,
-        short value, short step, CsUnit unit)
+    private static bool ComesBackAsItWas(CsBinding b) =>
+        b.IsAux && (b.Extras & (byte)CsAuxExtras.BootSaved) != 0;
+
+    private static void FillAction(DeviceBackupCsAction a, byte noun, byte action, CsFlags flags, ushort targets, byte index,
+        short value, short step, IReadOnlyList<CsNounDesc?> nouns, CsUnit unit)
     {
         a.Noun = noun;
         a.Action = action;
         a.Flags = (int)flags;
-        a.Target = target;
+        a.Channels = ChannelsOf(noun, targets, nouns);
         a.Index = index;
         a.Unit = (int)unit;
         a.Value = CsWire.DecodeValue(value, unit);
         a.Step = step == 0 ? null : CsWire.DecodeStep(step, unit);
+    }
+
+    /// <summary>Null for a noun without channels; empty for a record the device holds
+    /// with none selected.</summary>
+    private static List<int>? ChannelsOf(int noun, ushort targets, IReadOnlyList<CsNounDesc?> nouns) =>
+        noun < nouns.Count && nouns[noun] is { IsTargeted: true } ? CsChannelLayout.List(targets) : null;
+
+    private static DeviceBackupCsTrigger CaptureTrigger(CsAutoTrigger t, IReadOnlyList<CsNounDesc?> nouns)
+    {
+        List<DeviceBackupCsTerm> Terms(CsAutoTerm[] terms) => terms.Where(x => x.IsConfigured).Select(x =>
+        {
+            var unit = NounUnit(x.Noun, nouns);
+            return new DeviceBackupCsTerm
+            {
+                Noun = x.Noun, Op = (int)x.Op, RequireAll = (x.Flags & CsFlags.RequireAll) != 0,
+                Channels = ChannelsOf(x.Noun, x.Targets, nouns), Index = x.Index,
+                Unit = (int)unit, Value = CsWire.DecodeValue(x.Value, unit),
+            };
+        }).ToList();
+        return new DeviceBackupCsTrigger
+        {
+            Flags = (int)t.Flags,
+            HoldOffSeconds = t.HoldOff * CsLimits.TriggerDelayUnitSeconds,
+            ReleaseSeconds = t.Release * CsLimits.TriggerDelayUnitSeconds,
+            Events = Terms(t.Events),
+            Conditions = Terms(t.Conditions),
+        };
     }
 
     /// <summary>The unit a binding's value fields are in. The container types
@@ -663,65 +891,26 @@ public static class DeviceBackupCsPlan
     /// <paramref name="target"/>. Everything the target can't hold is left
     /// out and named in <see cref="CsRestorePlan.Skipped"/>: a control whose
     /// type, noun, action or unit the firmware lacks, entries past its
-    /// limits, fields its caps version doesn't have, and anything that names
-    /// a group or aux output that is not restored.
+    /// limits, channels it does not have, and anything that names an aux output
+    /// that is not restored. <paramref name="sourcePlatform"/> says how a version 1
+    /// file counts DSP channels.
     /// </summary>
-    public static CsRestorePlan Build(DeviceBackupControlSurfaces backup, CsTargetInfo target)
+    public static CsRestorePlan Build(DeviceBackupControlSurfaces backup, CsTargetInfo target, string? sourcePlatform = null)
     {
         var skipped = new List<string>();
-
-        // Groups first: bindings, remote buttons, steps and pages check against them.
-        CsGroup[]? groups = null;
-        if (backup.Groups != null)
-        {
-            if (!target.GroupsSupported)
-            {
-                if (backup.Groups.Any(g => g != null))
-                    skipped.Add(Prefix + "target groups (not supported by this firmware)");
-            }
-            else
-            {
-                groups = Enumerable.Range(0, target.GroupCount).Select(_ => CsGroup.Cleared()).ToArray();
-                foreach (var g in Last(backup.Groups, g => g.Slot))
-                {
-                    string subject = GroupSubject(g.Slot, g.Name);
-                    if (g.Slot < 0 || g.Slot >= groups.Length)
-                    {
-                        skipped.Add(Line(subject, $"this firmware holds {groups.Length} groups"));
-                        continue;
-                    }
-                    if (g.Kind is not ((int)CsTarget.InputCh or (int)CsTarget.OutputCh or (int)CsTarget.DspCh))
-                    {
-                        skipped.Add(Line(subject, "its kind of channel is not known to this firmware"));
-                        continue;
-                    }
-                    int count = Math.Min(target.ChannelCount((CsTarget)g.Kind), 32);
-                    var channels = (g.Channels ?? new List<int>()).Where(c => c >= 0 && c < 32).Distinct().ToList();
-                    var missing = channels.Where(c => c >= count).ToList();
-                    uint mask = 0;
-                    foreach (int c in channels.Where(c => c < count)) mask |= 1u << c;
-                    if (mask == 0)
-                    {
-                        skipped.Add(Line(subject, "none of its channels are on this device"));
-                        continue;
-                    }
-                    if (missing.Count > 0)
-                        skipped.Add(Line(subject, $"channels {string.Join(", ", missing.Select(c => c + 1))} are not on this device and were left out"));
-                    groups[g.Slot] = new CsGroup { Kind = (CsTarget)g.Kind, MemberMask = mask, Name = g.Name ?? "" };
-                }
-            }
-        }
-        bool GroupOk(int idx) => groups != null && idx >= 0 && idx < groups.Length && groups[idx].IsConfigured;
+        var fit = new ChannelFit(backup, target, sourcePlatform, skipped);
 
         // Slots: containers first, since the aux nouns check what their target slot holds.
         CsBinding[]? bindings = null;
         string[]? names = null;
+        var auxStates = new Dictionary<int, (bool, ushort)>();
         var labels = new string[target.SlotCount];
         for (int s = 0; s < labels.Length; s++) labels[s] = $"control {s + 1}";
         if (backup.Slots != null)
         {
             bindings = Enumerable.Range(0, target.SlotCount).Select(_ => CsBinding.Cleared()).ToArray();
             names = Enumerable.Repeat("", target.SlotCount).ToArray();
+            fit.PlannedBindings = bindings;
             var slots = Last(backup.Slots, s => s.Slot).ToList();
             foreach (var s in slots)
             {
@@ -740,10 +929,10 @@ public static class DeviceBackupCsPlan
             foreach (var s in ordered)
             {
                 var c = s.Control!;
-                if (EncodeControl(c, target, GroupOk, bindings, out var reason) is { } b)
+                if (EncodeControl(c, target, fit, labels[s.Slot], out var reason) is { } b)
                 {
-                    bindings[s.Slot] = b.Binding;
-                    foreach (var d in b.Dropped) skipped.Add(Line(labels[s.Slot], d));
+                    bindings[s.Slot] = b;
+                    if (ComesBackAsItWas(b)) auxStates[s.Slot] = AuxState(c, b);
                 }
                 else skipped.Add(Line(labels[s.Slot], reason!));
             }
@@ -768,48 +957,64 @@ public static class DeviceBackupCsPlan
                         skipped.Add(Line(subject, $"this firmware holds {ir.Length} remote buttons"));
                         continue;
                     }
-                    if (EncodeIr(c, target, GroupOk, bindings, out var reason) is { } cmd) ir[c.Slot] = cmd;
+                    if (EncodeIr(c, target, fit, subject, out var reason) is { } cmd) ir[c.Slot] = cmd;
                     else skipped.Add(Line(subject, reason!));
                 }
             }
         }
 
         CsMacro[]? macros = null;
+        CsAutoTrigger[]? triggers = null;
         if (backup.Macros != null)
         {
-            if (!target.GroupsSupported)
+            if (!target.Caps.HasMacros)
             {
                 if (backup.Macros.Any(m => m != null))
-                    skipped.Add(Prefix + "macros (not supported by this firmware)");
+                    skipped.Add(Prefix + "automations (not supported by this firmware)");
             }
             else
             {
                 macros = Enumerable.Range(0, target.MacroCount).Select(_ => new CsMacro()).ToArray();
+                // Planned even for a file without any: what the device has now would
+                // start steps it was not made for.
+                if (target.Caps.HasAutomations)
+                    triggers = Enumerable.Range(0, target.MacroCount).Select(_ => new CsAutoTrigger()).ToArray();
                 foreach (var m in Last(backup.Macros, m => m.Slot))
                 {
                     string subject = MacroSubject(m.Slot, m.Name);
                     if (m.Slot < 0 || m.Slot >= macros.Length)
                     {
-                        skipped.Add(Line(subject, $"this firmware holds {macros.Length} macros"));
+                        skipped.Add(Line(subject, $"this firmware holds {macros.Length} automations"));
                         continue;
                     }
-                    var macro = new CsMacro { Name = m.Name ?? "" };
-                    var steps = (m.Steps ?? new List<DeviceBackupCsMacroStep>()).ToList();
+                    // As the device will hold it, so the read-back compares like with like.
+                    var macro = new CsMacro { Name = ChannelNameLimit.Fit(m.Name ?? "") };
+                    var steps = m.Steps ?? new List<DeviceBackupCsMacroStep>();
                     int kept = 0;
                     for (int i = 0; i < steps.Count; i++)
                     {
-                        string stepSubject = $"{subject} step {i + 1}";
+                        string stepSubject = $"{subject} action {i + 1}";
                         if (steps[i] is not { } step) continue;
                         if (kept >= target.MacroStepCount)
                         {
-                            skipped.Add(Line(stepSubject, $"this firmware runs {target.MacroStepCount} steps a macro"));
+                            skipped.Add(Line(stepSubject, $"this firmware runs {target.MacroStepCount} actions in an automation"));
                             continue;
                         }
-                        if (EncodeStep(step, target, GroupOk, bindings, out var reason) is { } st) macro.Steps[kept++] = st;
+                        if (EncodeStep(step, target, fit, stepSubject, out var reason) is { } st) macro.Steps[kept++] = st;
                         else skipped.Add(Line(stepSubject, reason!));
                     }
                     macro.StepCount = (byte)kept;
                     macros[m.Slot] = macro;
+
+                    if (m.Trigger == null) continue;
+                    string triggerSubject = $"triggers and conditions of automation {m.Slot + 1}";
+                    if (triggers == null)
+                        skipped.Add(Line(triggerSubject, "not supported by this firmware"));
+                    else if (kept == 0 && steps.Count > 0)
+                        skipped.Add(Line(triggerSubject, "none of its actions are restored on this device"));
+                    else if (EncodeTrigger(m.Trigger, target, fit, triggerSubject, out var why) is { } trigger)
+                        triggers[m.Slot] = trigger;
+                    else skipped.Add(Line(triggerSubject, why!));
                 }
             }
         }
@@ -825,7 +1030,7 @@ public static class DeviceBackupCsPlan
             }
             else
             {
-                displayCfg = EncodeDisplayCfg(display, target, skipped);
+                displayCfg = EncodeDisplayCfg(display, target);
                 if (display.Pages != null)
                 {
                     pages = Enumerable.Range(0, target.PageCount).Select(_ => new CsDisplayPage()).ToArray();
@@ -837,7 +1042,7 @@ public static class DeviceBackupCsPlan
                             skipped.Add(Line(subject, $"this display holds {pages.Length} pages"));
                             continue;
                         }
-                        if (EncodePage(p, target, GroupOk, skipped, subject, out var reason) is { } page) pages[p.Slot] = page;
+                        if (EncodePage(p, target, fit, skipped, subject, out var reason) is { } page) pages[p.Slot] = page;
                         else skipped.Add(Line(subject, reason!));
                     }
                     if (displayCfg.HomePage >= pages.Length) displayCfg.HomePage = 0;
@@ -847,8 +1052,9 @@ public static class DeviceBackupCsPlan
 
         var plan = new CsRestorePlan
         {
-            Bindings = bindings, Names = names, IrCommands = ir, Groups = groups, Macros = macros,
-            DisplayCfg = displayCfg, DisplayPages = pages, SlotLabels = labels,
+            Bindings = bindings, Names = names, IrCommands = ir, Macros = macros, Triggers = triggers,
+            Armed = target.Caps.HasAutomations ? backup.AutomaticRuns : null,
+            DisplayCfg = displayCfg, DisplayPages = pages, AuxStates = auxStates, SlotLabels = labels,
         };
         plan.Skipped.AddRange(skipped);
         return plan;
@@ -862,23 +1068,17 @@ public static class DeviceBackupCsPlan
     /// </summary>
     public static IReadOnlyList<int> BindingWriteOrder(IReadOnlyList<CsBinding> planned) =>
         Enumerable.Range(0, planned.Count)
-            .OrderBy(s => planned[s].IsAux ? 0 : IsContainer((int)planned[s].Type) ? 1 : 2)
+            .OrderBy(s => planned[s].IsAux ? 0 : planned[s].IsContainer ? 1 : 2)
             .ThenBy(s => s)
             .ToList();
 
-    /// <summary>"group 2 \"Mains\"", as the report names a group.</summary>
-    public static string GroupLabel(int slot, CsGroup group) =>
-        group.IsConfigured && group.Name.Length > 0 ? $"group {slot + 1} \"{group.Name}\"" : $"group {slot + 1}";
-
-    /// <summary>"macro 3 \"Night\"", as the report names a macro.</summary>
-    public static string MacroLabel(int slot, CsMacro macro) =>
-        macro.Name.Length > 0 ? $"macro {slot + 1} \"{macro.Name}\"" : $"macro {slot + 1}";
+    /// <summary>What the report calls a macro: its number, and its name if it has one.</summary>
+    public static string MacroLabel(int slot, CsMacro macro) => MacroSubject(slot, macro.Name);
 
     /// <summary>
     /// What a re-read after the writes shows differently from the plan, by
     /// the names the report uses for each entry. The writes are confirmed one
-    /// by one, but a refused or half-taken one, or a group write that turned
-    /// a control off again, would otherwise only show after the save. An
+    /// by one, but a refused or half-taken one would otherwise go unseen. An
     /// entry empty on both sides matches whatever its unused bytes hold.
     /// </summary>
     public static List<string> Mismatches(CsRestorePlan plan, CsDeviceTables after)
@@ -899,20 +1099,19 @@ public static class DeviceBackupCsPlan
             for (int i = 0; i < ir.Length && i < irRead.Count; i++)
                 if (!Same(ir[i], irRead[i], c => c.IsConfigured, (a, b) => a.WireEquals(b)))
                     differ.Add($"remote button {i + 1}");
-        if (plan.Groups is { } groups && after.Groups is { } groupsRead)
-            for (int g = 0; g < groups.Length && g < groupsRead.Count; g++)
-                if (!Same(groups[g], groupsRead[g], x => x.IsConfigured, (a, b) => a.WireEquals(b)))
-                    differ.Add(GroupLabel(g, groups[g]));
         if (plan.Macros is { } macros && after.Macros is { } macrosRead)
             for (int m = 0; m < macros.Length && m < macrosRead.Count; m++)
                 if (!Same(macros[m], macrosRead[m], x => x.IsConfigured, (a, b) => a.WireEquals(b)))
                     differ.Add(MacroLabel(m, macros[m]));
+        if (plan.Triggers is { } triggers && after.Triggers is { } triggersRead)
+            for (int m = 0; m < triggers.Length && m < triggersRead.Count; m++)
+                if (!triggers[m].WireEquals(triggersRead[m]))
+                    differ.Add($"the triggers and conditions of automation {m + 1}");
         if (plan.DisplayPages is { } pages && after.DisplayPages is { } pagesRead)
             for (int p = 0; p < pages.Length && p < pagesRead.Count; p++)
                 if (!Same(pages[p], pagesRead[p], x => x.IsActive, (a, b) => a.WireEquals(b)))
                     differ.Add($"display page {p + 1}");
-        if (plan.DisplayCfg is { } cfg && after.DisplayCfg is { } cfgRead
-            && !cfg.ForCapsVersion(after.Caps.CapsVersion).WireEquals(cfgRead))
+        if (plan.DisplayCfg is { } cfg && after.DisplayCfg is { } cfgRead && !cfg.WireEquals(cfgRead))
             differ.Add("display settings");
         return differ;
     }
@@ -920,55 +1119,46 @@ public static class DeviceBackupCsPlan
     private static string Label(CsRestorePlan plan, int slot) =>
         slot < plan.SlotLabels.Length ? plan.SlotLabels[slot] : $"control {slot + 1}";
 
-    /// <summary>True when the plan leaves a table this firmware has alone (the
-    /// backup came from firmware without it), so unsaved changes the device
-    /// already had there would survive the restore and go out with its save.</summary>
-    public static bool LeavesTablesAlone(CsRestorePlan plan, CsTargetInfo target) =>
-        plan.Bindings == null || plan.Names == null
-        || (target.IrSupported && plan.IrCommands == null)
-        || (target.GroupsSupported && (plan.Groups == null || plan.Macros == null))
-        || (target.DisplaySupported && (plan.DisplayCfg == null || plan.DisplayPages == null));
-
     /// <summary>Slots whose current binding must go before anything is
-    /// written: everything that will hold something else, so its pins are
-    /// free for whichever slot (or control interface) takes them next.</summary>
+    /// written: those giving up their type or pins, so the pins are free for
+    /// whichever slot (or control interface) takes them next, and those changing
+    /// their gesture, which another slot may take over. The rest are written over:
+    /// clearing one that keeps its pins would lose what an aux output is doing.</summary>
     public static IReadOnlyList<int> SlotsToClear(IReadOnlyList<CsBinding> current, IReadOnlyList<CsBinding> planned)
     {
         var list = new List<int>();
         for (int s = 0; s < current.Count && s < planned.Count; s++)
-            if (current[s].IsConfigured && !current[s].WireEquals(planned[s])) list.Add(s);
+        {
+            CsBinding was = current[s], will = planned[s];
+            if (was.IsConfigured && (was.Type != will.Type || was.Gpio0 != will.Gpio0 || was.Gpio1 != will.Gpio1
+                                     || was.Event != will.Event)) list.Add(s);
+        }
         return list;
     }
 
-    private sealed record Encoded(CsBinding Binding, List<string> Dropped);
-
-    private static Encoded? EncodeControl(DeviceBackupCsControl c, CsTargetInfo t, Func<int, bool> groupOk,
-        CsBinding[] planned, out string? reason)
+    private static CsBinding? EncodeControl(DeviceBackupCsControl c, CsTargetInfo t, ChannelFit fit, string subject,
+        out string? reason)
     {
-        reason = null;
-        var dropped = new List<string>();
         if (!t.HasType(c.Type))
         {
             reason = $"{TypeName(c.Type)} controls are not supported by this firmware";
             return null;
         }
-        if (c.Pin is < 0 or > 255 || c.Pin2 is < 0 or > 255 || c.Event is < 0 or > 255 || c.Flags is < 0 or > 255
-            || c.Target is < 0 or > 255 || c.Index is < 0 or > 255 || c.Noun is < 0 or > 255 || c.Action is < 0 or > 255)
+        if (c.Pin is < 0 or > 255 || c.Pin2 is < 0 or > 255 || c.Event is < 0 or > 255 || !IsValid(c))
         {
             reason = "the backup's record for it is not valid";
             return null;
         }
 
         var unit = BindingUnit((CsType)c.Type, c.Noun, t.Nouns);
+        ushort targets = 0;
         if (!IsContainer(c.Type))
         {
-            if (CheckAction(c, t, t.TypeDesc((CsType)c.Type), groupOk, planned) is { } why)
-            {
-                reason = why;
-                return null;
-            }
+            reason = CheckAction(c, t, t.TypeDesc((CsType)c.Type).Actions)
+                     ?? fit.Fit(c.Noun, c.Index, c.Channels, c.Target, (c.Flags & OldGroupFlag) != 0, subject, out targets);
+            if (reason != null) return null;
         }
-        if (!ConvertAction(c, unit, out var value, out var step, out reason, dropped)) return null;
+        if (!ConvertAction(c, unit, out var value, out var step, out reason, fit.Skipped, subject)) return null;
 
         short rangeMin = 0, rangeMax = 0;
         if (c.RangeMin != null || c.RangeMax != null)
@@ -982,16 +1172,16 @@ public static class DeviceBackupCsPlan
             }
         }
 
-        var b = new CsBinding
+        return new CsBinding
         {
             Type = (CsType)c.Type,
             Noun = (byte)c.Noun,
             Action = (byte)c.Action,
-            Flags = (CsFlags)c.Flags,
+            Flags = FlagsFor(c.Flags, targets),
             Gpio0 = (byte)c.Pin,
             Gpio1 = c.Pin2 is int p2 ? (byte)p2 : CsLimits.GpioUnused,
             Event = (byte)c.Event,
-            Target = (byte)c.Target,
+            Targets = targets,
             Index = (byte)c.Index,
             BaseBright = (byte)Math.Clamp(c.Brightness, 0, 255),
             Value = value,
@@ -1002,104 +1192,230 @@ public static class DeviceBackupCsPlan
             OffDelay = FromTenths(c.OffDelaySeconds),
             Extras = (byte)Math.Clamp(c.Extras, 0, 255),
         };
-        if ((b.OnDelay != 0 || b.OffDelay != 0) && t.CapsVersion < 8)
-        {
-            b.OnDelay = b.OffDelay = 0;
-            dropped.Add("its on and off delays are not supported by this firmware and were left out");
-        }
-        if (b.BaseBright != 0 && t.CapsVersion < 12)
-        {
-            b.BaseBright = 0;
-            dropped.Add("its brightness limit is not supported by this firmware and was left out");
-        }
-        return new Encoded(b, dropped);
     }
 
-    private static IrCommand? EncodeIr(DeviceBackupCsIrCommand c, CsTargetInfo t, Func<int, bool> groupOk,
-        CsBinding[]? planned, out string? reason)
+    /// <summary>What an aux output that comes back as it was should be doing.</summary>
+    private static (bool On, ushort LevelQ8) AuxState(DeviceBackupCsControl c, CsBinding b)
+    {
+        bool on = c.AuxOn ?? (b.Extras & (byte)CsAuxExtras.BootOn) != 0;
+        short level = c.AuxLevel is double l ? CsWire.EncodeValue(Math.Clamp(l, 0, 100), CsUnit.Percent) : b.Value;
+        return (on, (ushort)Math.Max((short)0, level));
+    }
+
+    /// <summary>Version 1's mark on a record that named a channel group.</summary>
+    private const int OldGroupFlag = 0x20;
+
+    /// <summary>The flags a record can carry: the group mark is gone, and the two that
+    /// say how channels go together are refused on a single one.</summary>
+    private static CsFlags FlagsFor(int flags, ushort targets)
+    {
+        flags &= ~OldGroupFlag;
+        if (CsChannelLayout.Count(targets) < 2) flags &= ~(int)(CsFlags.MatchAbs | CsFlags.RequireAll);
+        return (CsFlags)flags;
+    }
+
+    private static bool IsValid(DeviceBackupCsAction a) =>
+        a.Noun is >= 0 and <= 255 && a.Action is >= 0 and <= 255 && a.Flags is >= 0 and <= 255 && a.Index is >= 0 and <= 255;
+
+    private static IrCommand? EncodeIr(DeviceBackupCsIrCommand c, CsTargetInfo t, ChannelFit fit, string subject,
+        out string? reason)
     {
         if (c.Protocol is <= 0 or > 255 || c.Code == 0)
         {
             reason = "it holds no learned code";
             return null;
         }
-        if (c.Noun is < 0 or > 255 || c.Action is < 0 or > 255 || c.Flags is < 0 or > 255
-            || c.Target is < 0 or > 255 || c.Index is < 0 or > 255)
+        if (!IsValid(c))
         {
             reason = "the backup's record for it is not valid";
             return null;
         }
-        if ((c.Flags & (int)CsFlags.Group) != 0 && !t.IrGroupsSupported)
-        {
-            reason = "remote buttons can't address a group on this firmware";
-            return null;
-        }
-        if (CheckAction(c, t, t.TypeDesc(CsType.Ir), groupOk, planned) is { } why)
-        {
-            reason = why;
-            return null;
-        }
-        var unit = NounUnit(c.Noun, t.Nouns);
-        var dropped = new List<string>();
-        if (!ConvertAction(c, unit, out var value, out var step, out reason, dropped)) return null;
+        ushort targets = 0;
+        reason = CheckAction(c, t, t.TypeDesc(CsType.Ir).Actions)
+                 ?? fit.Fit(c.Noun, c.Index, c.Channels, c.Target, (c.Flags & OldGroupFlag) != 0, subject, out targets);
+        if (reason != null) return null;
+        if (!ConvertAction(c, NounUnit(c.Noun, t.Nouns), out var value, out var step, out reason, fit.Skipped, subject)) return null;
         return new IrCommand
         {
-            Noun = (byte)c.Noun, Action = (byte)c.Action, Flags = (CsFlags)c.Flags, Target = (byte)c.Target,
+            Noun = (byte)c.Noun, Action = (byte)c.Action, Flags = FlagsFor(c.Flags, targets), Targets = targets,
             Index = (byte)c.Index, Proto = (CsIrProto)c.Protocol, Value = value, Step = step, Code = c.Code,
         };
     }
 
-    private static CsMacroStep? EncodeStep(DeviceBackupCsMacroStep s, CsTargetInfo t, Func<int, bool> groupOk,
-        CsBinding[]? planned, out string? reason)
+    /// <summary>What a step may do: no HOLD, since nothing would end it.</summary>
+    private const ushort StepActions = (1 << (int)CsAction.Set) | (1 << (int)CsAction.Toggle) | (1 << (int)CsAction.Inc)
+                                       | (1 << (int)CsAction.Dec) | (1 << (int)CsAction.Trigger);
+
+    private static CsMacroStep? EncodeStep(DeviceBackupCsMacroStep s, CsTargetInfo t, ChannelFit fit, string subject,
+        out string? reason)
     {
-        if (s.Noun is < 0 or > 255 || s.Action is < 0 or > 255 || s.Flags is < 0 or > 255
-            || s.Target is < 0 or > 255 || s.Index is < 0 or > 255)
+        if (!IsValid(s))
         {
             reason = "the backup's record for it is not valid";
             return null;
         }
-        // A step is button-shaped: the button's action set, and a noun that takes it.
-        if (CheckAction(s, t, t.TypeDesc(CsType.Button), groupOk, planned) is { } why)
+        if (s.Noun == (int)CsNoun.Macro)
         {
-            reason = why;
+            reason = "an automation cannot run another automation";
             return null;
         }
-        var unit = NounUnit(s.Noun, t.Nouns);
-        var dropped = new List<string>();
-        if (!ConvertAction(s, unit, out var value, out var step, out reason, dropped)) return null;
+        ushort targets = 0;
+        reason = CheckAction(s, t, StepActions)
+                 ?? fit.Fit(s.Noun, s.Index, s.Channels, s.Target, (s.Flags & OldGroupFlag) != 0, subject, out targets);
+        if (reason != null) return null;
+        if (!ConvertAction(s, NounUnit(s.Noun, t.Nouns), out var value, out var step, out reason, fit.Skipped, subject)) return null;
         var st = new CsMacroStep
         {
-            Noun = (byte)s.Noun, Action = (byte)s.Action, Flags = (CsFlags)s.Flags, Target = (byte)s.Target,
+            Noun = (byte)s.Noun, Action = (byte)s.Action, Flags = FlagsFor(s.Flags, targets), Targets = targets,
             Index = (byte)s.Index, Value = value, Step = step,
         };
         st.PreDelaySeconds = Math.Max(0, s.DelaySeconds);
         return st;
     }
 
-    /// <summary>Whether the target can run this action: its noun, action,
-    /// enum value, channel, group and aux slot. Null when it can, else why not.</summary>
-    private static string? CheckAction(DeviceBackupCsAction a, CsTargetInfo t, CsTypeDesc typeDesc,
-        Func<int, bool> groupOk, CsBinding[]? planned)
+    /// <summary>A trigger, whole or not at all: without one of its terms it would
+    /// start the macro at other times.</summary>
+    private static CsAutoTrigger? EncodeTrigger(DeviceBackupCsTrigger b, CsTargetInfo t, ChannelFit fit, string subject,
+        out string? reason)
+    {
+        var trigger = new CsAutoTrigger
+        {
+            Flags = (CsAutoFlags)(byte)b.Flags,
+            HoldOff = ToHundredths(b.HoldOffSeconds),
+            Release = ToHundredths(b.ReleaseSeconds),
+        };
+        reason = Place(b.Events, trigger.Events, "trigger") ?? Place(b.Conditions, trigger.Conditions, "condition");
+        return reason == null ? trigger : null;
+
+        static ushort ToHundredths(double seconds) =>
+            (ushort)Math.Clamp(Math.Round(seconds / CsLimits.TriggerDelayUnitSeconds), 0, ushort.MaxValue);
+
+        string? Place(List<DeviceBackupCsTerm>? from, CsAutoTerm[] to, string what)
+        {
+            var terms = (from ?? new List<DeviceBackupCsTerm>()).Where(x => x != null).ToList();
+            if (terms.Count > to.Length) return $"this firmware takes {to.Length} {what}s";
+            for (int i = 0; i < terms.Count; i++)
+            {
+                if (EncodeTerm(terms[i], t, fit, $"{subject}, {what} {i + 1}", out var why) is not { } term) return why;
+                to[i] = term;
+            }
+            return null;
+        }
+    }
+
+    private static CsAutoTerm? EncodeTerm(DeviceBackupCsTerm x, CsTargetInfo t, ChannelFit fit, string subject, out string? reason)
+    {
+        if (t.Noun(x.Noun) is not { } nd || x.Index is < 0 or > 255 || !CsNounInfo.WatchableNouns(t.Nouns).Contains(x.Noun))
+        {
+            reason = "a function it reads is not available on this device";
+            return null;
+        }
+        bool range = nd.Kind == CsKind.Continuous;
+        bool op = (CsAutoOp)x.Op is CsAutoOp.Ge or CsAutoOp.Lt ? range : (CsAutoOp)x.Op is CsAutoOp.Eq or CsAutoOp.Ne && !range;
+        if (!op || !UnitsCompatible((CsUnit)x.Unit, nd.Unit) || !TryEncode(ConvertValue(x.Value, (CsUnit)x.Unit, nd.Unit), nd.Unit, out var value)
+            || (range ? value < nd.MinQ || value > nd.MaxQ : value < 0 || value >= (nd.Kind == CsKind.Enum ? nd.EnumCount : 2)))
+        {
+            reason = "a value it compares with is not available on this device";
+            return null;
+        }
+        reason = fit.Fit(x.Noun, x.Index, x.Channels, null, false, subject, out var targets);
+        if (reason != null) return null;
+        return new CsAutoTerm
+        {
+            Noun = (byte)x.Noun, Op = (CsAutoOp)x.Op, Index = (byte)x.Index, Targets = targets, Value = value,
+            Flags = x.RequireAll ? FlagsFor((int)CsFlags.RequireAll, targets) : CsFlags.None,
+        };
+    }
+
+    /// <summary>
+    /// Puts a saved record's channels in the target's numbering. A version 1 record
+    /// names one channel or a group; its conversion matches the firmware's own of
+    /// the stored config.
+    /// </summary>
+    private sealed class ChannelFit
+    {
+        private readonly CsTargetInfo _target;
+        private readonly int _sourceInputs;
+        private readonly Dictionary<int, DeviceBackupCsGroup> _groups;
+
+        public List<string> Skipped { get; }
+
+        /// <summary>The bindings the plan holds so far (containers go first), or null
+        /// when the restore leaves them alone.</summary>
+        public CsBinding[]? PlannedBindings { get; set; }
+
+        public ChannelFit(DeviceBackupControlSurfaces backup, CsTargetInfo target, string? sourcePlatform, List<string> skipped)
+        {
+            _target = target;
+            Skipped = skipped;
+            _sourceInputs = backup.InputChannels ?? sourcePlatform switch
+            {
+                "RP2040" => 2,
+                "RP2350" => 8,
+                _ => target.Layout.InputCount,
+            };
+            _groups = Last(backup.Groups ?? new List<DeviceBackupCsGroup>(), g => g.Slot).ToDictionary(g => g.Slot);
+        }
+
+        /// <summary>A version 1 group's name; null when it had none.</summary>
+        public string? GroupName(int slot) =>
+            _groups.TryGetValue(slot, out var g) && !string.IsNullOrWhiteSpace(g.Name) ? g.Name.Trim() : null;
+
+        /// <summary>The channels to write, or why the record can't be restored.
+        /// Channels the target lacks are left out of a record that keeps others, and
+        /// reported.</summary>
+        public string? Fit(int noun, int band, List<int>? channels, int? oldTarget, bool grouped, string subject, out ushort targets)
+        {
+            targets = 0;
+            if (_target.Noun(noun) is not { IsTargeted: true } nd) return null;
+            if (channels == null)
+            {
+                if (!grouped) channels = oldTarget is int t ? new List<int> { t } : new List<int>();
+                else if (_groups.TryGetValue(oldTarget ?? -1, out var g) && g.Channels is { Count: > 0 }
+                         && (g.Kind == (int)nd.TargetKind || (g.Kind == (int)CsTarget.DspCh && nd.HasBand)))
+                    channels = g.Channels;
+                else return "its channel group was empty or did not suit the function";
+            }
+            channels = channels.Distinct().Order().ToList();
+            if (channels.Count == 0) return "it has no channels selected";
+
+            if (nd.TargetKind == CsTarget.Aux)
+            {
+                int slot = channels[0];
+                bool ok = PlannedBindings != null && slot >= 0 && slot < PlannedBindings.Length
+                          && (noun == (int)CsNoun.AuxLevel ? PlannedBindings[slot].Type == CsType.AuxPwm : PlannedBindings[slot].IsAux);
+                if (!ok) return $"the aux output it switches (slot {slot + 1}) is not restored on this device";
+                targets = CsChannelLayout.Bit(slot);
+                return null;
+            }
+
+            var allowed = _target.Layout.Choices(nd, noun, band);
+            var lost = new List<string>();
+            foreach (int c in channels)
+            {
+                bool dsp = nd.TargetKind is not (CsTarget.InputCh or CsTarget.OutputCh);
+                bool input = dsp ? c < _sourceInputs : nd.TargetKind == CsTarget.InputCh;
+                int number = dsp && !input ? c - _sourceInputs : c;
+                int here = !dsp ? c : input ? (c < _target.Layout.InputCount ? c : -1) : number + _target.Layout.InputCount;
+                if (allowed.Contains(here)) targets |= CsChannelLayout.Bit(here);
+                else lost.Add($"{(input ? "In" : "Out")} {number + 1}");
+            }
+            string names = string.Join(", ", lost);
+            if (targets == 0) return $"{names} not available on this device";
+            if (lost.Count > 0) Skipped.Add(Line($"{subject}: {names}", "not available on this device"));
+            return null;
+        }
+    }
+
+    /// <summary>Whether the target can run this action: its noun, action and enum
+    /// value. Null when it can, else why not.</summary>
+    private static string? CheckAction(DeviceBackupCsAction a, CsTargetInfo t, ushort typeActions)
     {
         string noun = CsNounInfo.Name(a.Noun);
         if (t.Noun(a.Noun) is not { IsBindable: true } nd)
             return $"{noun} is not available on this firmware";
-        if (a.Action > 15 || !typeDesc.SupportsAction((CsAction)a.Action) || !nd.SupportsAction((CsAction)a.Action))
+        if (a.Action > 15 || (typeActions & nd.Actions & (1 << a.Action)) == 0)
             return $"{ActionName(a.Action)} {noun} is not supported by this firmware";
-        if ((a.Flags & (int)CsFlags.Group) != 0)
-        {
-            if (!t.GroupsSupported) return "target groups are not supported by this firmware";
-            if (!groupOk(a.Target)) return $"its target group {a.Target + 1} is not restored on this device";
-        }
-        else if (nd.TargetKind == CsTarget.Aux)
-        {
-            bool level = a.Noun == (int)CsNoun.AuxLevel;
-            bool ok = planned != null && a.Target < planned.Length
-                      && (level ? planned[a.Target].Type == CsType.AuxPwm : planned[a.Target].IsAux);
-            if (!ok) return $"the aux output it switches (slot {a.Target + 1}) is not restored on this device";
-        }
-        else if (nd.IsTargeted && a.Target >= nd.TargetCount)
-            return $"{noun} on channel {a.Target + 1} is not on this device";
 
         bool comparesValue = (CsAction)a.Action is CsAction.Set or CsAction.Momentary
                              or CsAction.IndEquals or CsAction.IndAbove;
@@ -1113,7 +1429,7 @@ public static class DeviceBackupCsPlan
     /// change of unit means the noun changed meaning, and the record is not
     /// restored.</summary>
     private static bool ConvertAction(DeviceBackupCsAction a, CsUnit to, out short value, out short step,
-        out string? reason, List<string> dropped)
+        out string? reason, List<string> skipped, string subject)
     {
         value = step = 0;
         reason = null;
@@ -1132,7 +1448,7 @@ public static class DeviceBackupCsPlan
         {
             if (CsWire.UnitStepsInOctaves(from) != CsWire.UnitStepsInOctaves(to))
             {
-                dropped.Add("its step size uses another scale on this firmware and was reset to the default");
+                skipped.Add(Line(subject, "its step size uses another scale on this firmware and was reset to the default"));
             }
             else
             {
@@ -1168,7 +1484,7 @@ public static class DeviceBackupCsPlan
 
     /// <summary>The display settings to write: the backup's over the device's
     /// own, so one a hand-edited file leaves out stays as the device has it.</summary>
-    private static CsDisplayCfg EncodeDisplayCfg(DeviceBackupCsDisplay d, CsTargetInfo t, List<string> skipped)
+    private static CsDisplayCfg EncodeDisplayCfg(DeviceBackupCsDisplay d, CsTargetInfo t)
     {
         var cfg = t.CurrentDisplayCfg?.Clone() ?? new CsDisplayCfg();
         if (d.Mode is int mode) cfg.Mode = mode is >= 0 and <= 2 ? (CsDisplayMode)mode : CsDisplayMode.Fixed;
@@ -1179,35 +1495,21 @@ public static class DeviceBackupCsPlan
         if (d.EditTimeoutSeconds is double timeout) cfg.EditTimeout = FromTenths(timeout);
         if (d.OverlayAny is bool any) cfg.SetFlag(CsDisplayCfgFlags.OverlayAny, any);
         if (d.EditGated is bool gated) cfg.SetFlag(CsDisplayCfgFlags.EditGated, gated);
-        if (t.CapsVersion >= 11)
-        {
-            if (d.LabelAlign is int la) cfg.LabelAlign = la is >= 0 and <= 2 ? (CsDisplayAlign)la : CsDisplayAlign.Left;
-            if (d.ValueAlign is int va) cfg.ValueAlign = va is >= 0 and <= 2 ? (CsDisplayAlign)va : CsDisplayAlign.Left;
-        }
-        else if (d.LabelAlign is not (null or 0) || d.ValueAlign is not (null or 0))
-        {
-            skipped.Add(Line("display settings", "line alignment is not supported by this firmware and was left out"));
-        }
+        if (d.LabelAlign is int la) cfg.LabelAlign = la is >= 0 and <= 2 ? (CsDisplayAlign)la : CsDisplayAlign.Left;
+        if (d.ValueAlign is int va) cfg.ValueAlign = va is >= 0 and <= 2 ? (CsDisplayAlign)va : CsDisplayAlign.Left;
         if (d.ScrollStepMs is int scrollMs)
         {
             int step = (int)Math.Round(scrollMs / 10.0);
-            if (t.CapsVersion < 24)
-            {
-                if (scrollMs != 0)
-                    skipped.Add(Line("display settings", "the text scroll speed is not supported by this firmware and was left out"));
-            }
-            else
-                cfg.ScrollStep = (byte)(step is >= 10 and <= 250 ? step : 0);
+            cfg.ScrollStep = (byte)(step is >= 10 and <= 250 ? step : 0);
         }
         return cfg;
     }
 
-    private static CsDisplayPage? EncodePage(DeviceBackupCsDisplayPage p, CsTargetInfo t, Func<int, bool> groupOk,
+    private static CsDisplayPage? EncodePage(DeviceBackupCsDisplayPage p, CsTargetInfo t, ChannelFit fit,
         List<string> skipped, string subject, out string? reason)
     {
-        reason = null;
         string noun = CsNounInfo.Name(p.Noun);
-        if (p.Noun is < 0 or > 255 || p.Target is < 0 or > 255 || p.Index is < 0 or > 255)
+        if (p.Noun is < 0 or > 255 || p.Index is < 0 or > 255)
         {
             reason = "the backup's record for it is not valid";
             return null;
@@ -1218,28 +1520,26 @@ public static class DeviceBackupCsPlan
             reason = $"{noun} is not available on this firmware";
             return null;
         }
-        if (t.CapsVersion >= 24 && nd.Actions == TriggerOnly)
+        if (nd.Actions == TriggerOnly)
         {
             reason = $"{noun} can't be shown as a page on this firmware";
             return null;
         }
-        if (p.Grouped)
+        reason = fit.Fit(p.Noun, p.Index, p.Channels, p.Target, p.Grouped, subject, out var targets);
+        if (reason != null) return null;
+        // A page that showed a named group keeps the title the panel drew for it.
+        string label = p.Label
+            ?? (p.Grouped && fit.GroupName(p.Target ?? -1) is { } group ? $"{group} {CsPageLabel.NounLabel(p.Noun)}" : "");
+        var page = new CsDisplayPage
         {
-            if (!t.GroupsSupported) { reason = "target groups are not supported by this firmware"; return null; }
-            if (!groupOk(p.Target)) { reason = $"its target group {p.Target + 1} is not restored on this device"; return null; }
-        }
-        else if (nd.IsTargeted && nd.TargetKind != CsTarget.Aux && p.Target >= nd.TargetCount)
-        {
-            reason = $"{noun} on channel {p.Target + 1} is not on this device";
-            return null;
-        }
-        var page = new CsDisplayPage { Noun = (byte)p.Noun, Target = (byte)p.Target, Index = (byte)p.Index };
+            Noun = (byte)p.Noun, Targets = targets, Index = (byte)p.Index,
+            Label = ChannelNameLimit.Fit(label, CsLimits.PageLabelBytes),
+        };
         page.SetFlag(CsDisplayPageFlags.Active, true);
-        page.SetFlag(CsDisplayPageFlags.Group, p.Grouped);
         page.SetFlag(CsDisplayPageFlags.Large, p.Large);
         if (p.Bar)
         {
-            if (CsNounInfo.BarAllowed(p.Noun, t.Nouns, t.CapsVersion >= 13))
+            if (CsNounInfo.BarAllowed(p.Noun, t.Nouns))
                 page.SetFlag(CsDisplayPageFlags.Bar, true);
             else
                 skipped.Add(Line(subject, "its level bar is not supported by this firmware and was left out"));
@@ -1257,11 +1557,8 @@ public static class DeviceBackupCsPlan
         return string.IsNullOrWhiteSpace(s.Name) ? $"{kind} {s.Slot + 1}" : $"{kind} {s.Slot + 1} \"{s.Name!.Trim()}\"";
     }
 
-    private static string GroupSubject(int slot, string? name) =>
-        string.IsNullOrWhiteSpace(name) ? $"group {slot + 1}" : $"group {slot + 1} \"{name!.Trim()}\"";
-
     private static string MacroSubject(int slot, string? name) =>
-        string.IsNullOrWhiteSpace(name) ? $"macro {slot + 1}" : $"macro {slot + 1} \"{name!.Trim()}\"";
+        string.IsNullOrWhiteSpace(name) ? $"automation {slot + 1}" : $"automation {slot + 1} \"{name!.Trim()}\"";
 
     public static string TypeName(int type) => (CsType)type switch
     {
@@ -1311,19 +1608,18 @@ public enum DeviceBackupLink { Usb, Wifi, Hub }
 /// (<see cref="DeviceBackupWirelessPlan.Build"/>).</summary>
 public enum DeviceBackupWirelessPart { All, Inputs, Network }
 
-/// <summary>
-/// One radio setting a restore will write, in the order they go: country
-/// last, since it restarts the radio.
-/// </summary>
-public enum DeviceBackupWirelessWriteKind { Bluetooth, AirPlay, WifiEnabled, Control, Country }
+/// <summary>One radio setting a restore will write, in the order they go: the
+/// VBAN name first, so an auto switch turned on after it has its stream.</summary>
+public enum DeviceBackupWirelessWriteKind { VbanName, Source, WifiEnabled, Control }
 
 public sealed record DeviceBackupWirelessWrite(
     DeviceBackupWirelessWriteKind Kind,
     bool On = false,
-    string? Country = null,
     byte ControlBits = 0,
     ushort Port = 0,
-    BluetoothConfig? Bluetooth = null);
+    int Source = 0,
+    byte Settings = 0,
+    string? Name = null);
 
 /// <summary>The target's radio, as read when a restore starts.</summary>
 public sealed record DeviceBackupWirelessTarget
@@ -1331,19 +1627,15 @@ public sealed record DeviceBackupWirelessTarget
     /// <summary>The build has the radio page and a radio is fitted.</summary>
     public bool RadioPresent { get; init; }
 
-    /// <summary>The firmware has the Wi-Fi settings (join switch, country,
-    /// control); a Bluetooth-only radio build would not.</summary>
+    /// <summary>The firmware has the Wi-Fi settings (join switch, control); a
+    /// Bluetooth-only radio build would not.</summary>
     public bool WifiSupported { get; init; }
     public bool? WifiEnabled { get; init; }
-    public string? Country { get; init; }
     public WifiControlConfig? Control { get; init; }
-    public bool AirPlaySupported { get; init; }
-    public bool? AirPlayEnabled { get; init; }
-    public bool BluetoothSupported { get; init; }
-    public BluetoothConfig? Bluetooth { get; init; }
-
-    /// <summary>The firmware knows Bluetooth auto switch.</summary>
-    public bool AutoSwitchSupported { get; init; }
+    /// <summary>The wireless sources; null when they would not read.</summary>
+    public WirelessSources? Sources { get; init; }
+    /// <summary>Null when the firmware has no VBAN or the name would not read.</summary>
+    public VbanStreamName? VbanName { get; init; }
 }
 
 /// <summary>The radio part of a restore. Pure.</summary>
@@ -1358,16 +1650,16 @@ public static class DeviceBackupWirelessPlan
     /// <summary>
     /// What to write and what to report. Only settings that differ from the
     /// target's are written. Over Wi-Fi or through a hub nothing is: the
-    /// join switch, the country (which restarts the radio) and Wi-Fi control
-    /// could drop the very connection the restore runs on, and the firmware
-    /// takes Bluetooth and AirPlay changes over USB only; each one that
-    /// differs is reported instead.
+    /// join switch and Wi-Fi control could drop the very connection the
+    /// restore runs on, and the firmware takes the wireless inputs' settings
+    /// over USB only; each one that differs is reported instead.
     ///
     /// A restore runs it in two parts (<paramref name="part"/>): the inputs
-    /// (Bluetooth, AirPlay) before any preset, so a preset whose input is
-    /// Bluetooth finds it on and is saved with it; the network settings last,
-    /// since the country restarts the radio. A board without a radio is
-    /// reported by the inputs part only.
+    /// (Bluetooth, AirPlay, VBAN) before any preset, so a preset whose input is
+    /// one of them finds it on and is saved with it; the network settings last.
+    /// The device keeps its current input switched on, so turning that one off
+    /// waits for the last part, by when the presets have chosen the backup's
+    /// input. A board without a radio is reported by the inputs part only.
     /// </summary>
     public static IReadOnlyList<DeviceBackupWirelessWrite> Build(
         DeviceBackupWireless backup, DeviceBackupWirelessTarget target, DeviceBackupLink link, List<string> skipped,
@@ -1395,62 +1687,16 @@ public static class DeviceBackupWirelessPlan
             _ => notHere,
         };
 
-        if (inputs && backup.Bluetooth is { } bt)
-        {
-            if (!target.BluetoothSupported)
-            {
-                if (bt.Sink == true || bt.AutoSwitch == true) skipped.Add("Bluetooth settings (not supported by this firmware)");
-            }
-            else if (!bt.IsComplete && target.Bluetooth == null)
-            {
-                skipped.Add("Bluetooth settings (the backup does not hold all of them, and the device's own could not be read)");
-            }
-            else
-            {
-                var current = target.Bluetooth ?? new BluetoothConfig();
-                bool autoSwitch = bt.AutoSwitch ?? current.AutoSwitch;
-                if (autoSwitch && !target.AutoSwitchSupported)
-                {
-                    autoSwitch = false;
-                    skipped.Add("Bluetooth auto switch (not supported by this firmware)");
-                }
-                var want = new BluetoothConfig
-                {
-                    Sink = bt.Sink ?? current.Sink,
-                    Discoverable = bt.Discoverable ?? current.Discoverable,
-                    Connectable = bt.Connectable ?? current.Connectable,
-                    AutoSwitch = autoSwitch,
-                    // Bits this app doesn't know stay as the device has them.
-                    OtherBits = current.OtherBits,
-                };
-                if (want != target.Bluetooth)
-                {
-                    if (usbOnly != null) skipped.Add($"Bluetooth settings ({usbOnly})");
-                    else writes.Add(new(DeviceBackupWirelessWriteKind.Bluetooth, Bluetooth: want));
-                }
-            }
-        }
+        if (inputs) AddVbanName(backup.VbanStreamName, target, usbOnly, writes, skipped);
+        AddSources(backup.SourcesToRestore, target.Sources, usbOnly, part, writes, skipped);
 
-        if (inputs && backup.AirPlayEnabled is bool airplay)
-        {
-            if (!target.AirPlaySupported)
-            {
-                if (airplay) skipped.Add("AirPlay (not supported by this firmware)");
-            }
-            else if (airplay != target.AirPlayEnabled)
-            {
-                if (usbOnly != null) skipped.Add($"AirPlay {(airplay ? "on" : "off")} ({usbOnly})");
-                else writes.Add(new(DeviceBackupWirelessWriteKind.AirPlay, On: airplay));
-            }
-        }
-
-        if (!network) return writes.OrderBy(w => w.Kind).ToList();
+        if (!network) return writes;
 
         if (!target.WifiSupported)
         {
-            if (backup.WifiEnabled == true || backup.Control is { Udp: true } || ValidCountry(backup.Country) != null)
+            if (backup.WifiEnabled == true || backup.Control is { Udp: true })
                 skipped.Add("Wi-Fi settings (not supported by this firmware)");
-            return writes.OrderBy(w => w.Kind).ToList();
+            return writes;
         }
 
         if (backup.WifiEnabled is bool join && join != target.WifiEnabled)
@@ -1487,21 +1733,68 @@ public static class DeviceBackupWirelessPlan
             }
         }
 
-        if (ValidCountry(backup.Country) is { } country && country != target.Country)
-        {
-            if (notHere != null) skipped.Add($"Wi-Fi country {country} ({notHere})");
-            else writes.Add(new(DeviceBackupWirelessWriteKind.Country, Country: country));
-        }
-
-        return writes.OrderBy(w => w.Kind).ToList();
+        return writes;
     }
 
-    /// <summary>Two letters A to Z, upper-cased, or null.</summary>
-    public static string? ValidCountry(string? code)
+    private static void AddVbanName(string? name, DeviceBackupWirelessTarget target, string? usbOnly,
+        List<DeviceBackupWirelessWrite> writes, List<string> skipped)
     {
-        if (code == null) return null;
-        code = code.Trim().ToUpperInvariant();
-        return code.Length == 2 && code.All(char.IsAsciiLetterUpper) ? code : null;
+        if (name == null) return;
+        name = VbanStreamName.Sanitize(name);
+        if (target.Sources?.Built(WirelessSources.Vban) == null)
+        {
+            if (name.Length > 0) skipped.Add("VBAN stream name (not in this firmware)");
+        }
+        else if (name != target.VbanName?.InEffect)
+        {
+            if (usbOnly != null) skipped.Add($"VBAN stream name ({usbOnly})");
+            else writes.Add(new(DeviceBackupWirelessWriteKind.VbanName, Name: name));
+        }
+    }
+
+    private static void AddSources(IReadOnlyList<DeviceBackupSourceBits> wanted, WirelessSources? sources, string? usbOnly,
+        DeviceBackupWirelessPart part, List<DeviceBackupWirelessWrite> writes, List<string> skipped)
+    {
+        // The last part only finishes what the first had to leave, and that is
+        // nothing where the link takes none of these.
+        bool finishing = part == DeviceBackupWirelessPart.Network;
+        if (finishing && usbOnly != null) return;
+        var said = finishing ? new List<string>() : skipped;
+
+        foreach (var (index, settings, mask) in wanted)
+        {
+            string name = WirelessSources.Name(index);
+            bool on = (settings & WirelessSources.EnabledBit) != 0;
+            if (sources == null)
+            {
+                if (on) said.Add($"{name} input settings (the device's own could not be read)");
+                continue;
+            }
+            if (sources.Built(index) is not { } row)
+            {
+                if (on) said.Add($"{name} input (not in this firmware)");
+                continue;
+            }
+
+            byte asked = (byte)(settings & mask);
+            if ((asked & WirelessSources.AutoSwitchBit & ~row.WritableBits) != 0)
+                said.Add($"{name} auto switch (not supported by this firmware)");
+            if ((asked & ~WirelessSources.AutoSwitchBit & ~row.WritableBits) != 0)
+                said.Add($"{name} settings this firmware does not know were left out");
+            byte want = (byte)((asked | (row.InEffect & ~mask)) & row.WritableBits);
+            if (want == row.InEffect) continue;
+            if (usbOnly != null)
+            {
+                said.Add($"{name} input settings ({usbOnly})");
+                continue;
+            }
+
+            bool turnsOff = row.Enabled && (want & WirelessSources.EnabledBit) == 0;
+            bool inUse = (row.Live & (WirelessSourceLive.IsInput | WirelessSourceLive.SessionWaiting)) != 0;
+            if (part == DeviceBackupWirelessPart.Inputs && turnsOff && inUse) continue;
+            if (finishing && !turnsOff) continue;
+            writes.Add(new(DeviceBackupWirelessWriteKind.Source, Source: index, Settings: want));
+        }
     }
 }
 

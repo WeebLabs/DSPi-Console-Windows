@@ -31,9 +31,7 @@ public static class BitstreamDecode
     public static string DrcName(byte mode) => mode switch { DrcOff => "Off", DrcHalf => "Half", _ => "Full" };
 }
 
-/// <summary>The three decode settings. They follow output_config_mode like the
-/// output limiter: saved with each preset in with-preset mode, in the directory
-/// in independent mode.</summary>
+/// <summary>The three decode settings, which the device stores by itself.</summary>
 public readonly record struct DecodeConfig(bool Enabled, byte DrcMode, byte DialnormMode)
 {
     public static readonly DecodeConfig Defaults = new(true, BitstreamDecode.DrcFull, BitstreamDecode.DialnormApply);
@@ -58,30 +56,18 @@ public readonly record struct DecodeConfig(bool Enabled, byte DrcMode, byte Dial
             d[2] <= BitstreamDecode.DialnormApply ? d[2] : BitstreamDecode.DialnormApply);
     }
 
-    /// <summary>The bulk section stores each field plus one, so 0 is absent.
-    /// An absent or out-of-range field takes its default.</summary>
-    public static DecodeConfig FromBulk(byte enabledP1, byte drcP1, byte dialnormP1)
-    {
-        var c = Defaults;
-        if (enabledP1 is 1 or 2) c = c with { Enabled = enabledP1 == 2 };
-        if (drcP1 is >= 1 and <= 3) c = c with { DrcMode = (byte)(drcP1 - 1) };
-        if (dialnormP1 is 1 or 2) c = c with { DialnormMode = (byte)(dialnormP1 - 1) };
-        return c;
-    }
+    /// <summary>The bulk section holds the same values. One out of range takes its default.</summary>
+    public static DecodeConfig FromBulk(byte enabled, byte drc, byte dialnorm) =>
+        FromBytes(new byte[] { enabled, drc, dialnorm, 0 }) ?? Defaults;
 
-    /// <summary>A PARAM_CHANGED at bulk offset +0..+2 (plus one); null when the
-    /// value is absent or out of range.</summary>
-    public DecodeConfig? WithNotified(int field, byte raw)
+    /// <summary>A PARAM_CHANGED in the bulk section; null when it is out of range.</summary>
+    public DecodeConfig? WithNotified(int field, byte value) => field switch
     {
-        if (raw == 0) return null;
-        return field switch
-        {
-            0 when raw <= 2 => this with { Enabled = raw == 2 },
-            1 when raw <= 3 => this with { DrcMode = (byte)(raw - 1) },
-            2 when raw <= 2 => this with { DialnormMode = (byte)(raw - 1) },
-            _ => null,
-        };
-    }
+        0 => this with { Enabled = value != 0 },
+        1 when value <= BitstreamDecode.DrcHalf => this with { DrcMode = value },
+        2 when value <= BitstreamDecode.DialnormApply => this with { DialnormMode = value },
+        _ => null,
+    };
 }
 
 /// <summary>INPUT.SPDIF_RX_BITSTREAM_STATUS, the 16-byte view of the S/PDIF

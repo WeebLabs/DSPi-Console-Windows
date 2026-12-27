@@ -45,7 +45,6 @@ public enum VendorAddressKind
     /// <summary><c>(type &lt;&lt; 8) | slot</c>: one Control Surfaces binding slot asked about one type.</summary>
     CsSlotType,
     CsSub,
-    CsGroup,
     CsMacro,
     CsMacroStep,
     CsPage,

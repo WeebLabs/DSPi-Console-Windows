@@ -25,79 +25,6 @@ public sealed partial class LiveCommandSweepTests
         return true;
     }
 
-    /// <summary>Every live Control Surfaces record the app can write back.</summary>
-    private List<(VendorCommand Command, ushort Address, byte[]? Data)> CsRecords()
-    {
-        var keys = new List<(VendorCommand, ushort)> { (VC.CS.DISPLAY_CONFIG, 0) };
-        foreach (var i in Range(CsLimits.MaxMacros)) { keys.Add((VC.CS.GROUP, i)); keys.Add((VC.CS.MACRO, i)); }
-        foreach (var i in Range(CsLimits.MaxBindings)) { keys.Add((VC.CS.BINDING, i)); keys.Add((VC.CS.SLOT_NAME, i)); }
-        foreach (var i in Range(CsLimits.MaxIrCommands)) keys.Add((VC.CS.IR_CMD, i));
-        foreach (var i in Range(CsLimits.MaxDisplayPages)) keys.Add((VC.CS.DISPLAY_PAGE, i));
-        return keys.Select(k => (k.Item1, k.Item2, ReadData(k.Item1, k.Item2))).ToList();
-    }
-
-    private bool? CsDirty() => ReadData(VC.CS.STATUS) is { } s ? s.Length > 3 && s[3] != 0 : null;
-
-    /// <summary>Revert and save while Control Surfaces holds unsaved live edits:
-    /// take the live records, revert (the stored config comes back, dirty
-    /// clears), save (rewrites what is already stored), then put every live
-    /// record back through the app's own setters so the edits survive.</summary>
-    private void CsRevertSaveKeepingLiveEdits()
-    {
-        var live = CsRecords();
-        byte status = _d.CsRevert();
-        var stored = CsRecords();
-        var differing = live.Zip(stored).Where(z => !Same(z.First.Data, z.Second.Data)
-            && !(z.First.Data == null && z.Second.Data == null)).Select(z => z.First).ToList();
-        if (status == CsStatus.Success && CsDirty() == false)
-        {
-            _flashOK.Add(VC.CS.REVERT.Id);
-            Log($"  CS.REVERT: dirty cleared, {differing.Count} live records differed from the stored ones");
-        }
-        else Fail($"CsRevert: status {status}, dirty {CsDirty()}");
-        status = _d.CsSave();
-        if (status == CsStatus.Success && CsDirty() == false
-            && CsRecords().Select(r => Hex(r.Data)).SequenceEqual(stored.Select(r => Hex(r.Data))))
-            _flashOK.Add(VC.CS.SAVE.Id);
-        else Fail($"CsSave of the stored config: status {status}");
-
-        // Groups and macros first: bindings may refer to them.
-        var order = new[] { VC.CS.GROUP, VC.CS.MACRO, VC.CS.DISPLAY_CONFIG, VC.CS.DISPLAY_PAGE, VC.CS.BINDING, VC.CS.SLOT_NAME, VC.CS.IR_CMD };
-        foreach (var cmd in order)
-        {
-            foreach (var rec in differing.Where(r => r.Command == cmd))
-            {
-                if (rec.Data is not { } d) continue;
-                int i = rec.Address;
-                if (cmd == VC.CS.GROUP && CsGroup.FromBytes(d) is { } g) _d.SetCsGroup(i, g);
-                else if (cmd == VC.CS.MACRO && CsMacro.FromBytes(d) is { } m) WriteMacro(i, m);
-                else if (cmd == VC.CS.DISPLAY_CONFIG && CsDisplayCfg.FromBytes(d, 0) is { } c) _d.SetCsDisplayCfg(c);
-                else if (cmd == VC.CS.DISPLAY_PAGE && CsDisplayPage.FromBytes(d) is { } pg) _d.SetCsDisplayPage(i, pg);
-                else if (cmd == VC.CS.BINDING && CsBinding.FromBytes(d) is { } b) _d.SetCsBinding(i, b);
-                else if (cmd == VC.CS.SLOT_NAME) _d.SetCsName(i, Str(d) ?? "");
-                else if (cmd == VC.CS.IR_CMD && IrCommand.FromBytes(d) is { } ir) _d.SetCsIrCommand(i, ir);
-            }
-        }
-        var back = new List<string>();
-        foreach (var rec in differing)
-        {
-            var now = ReadUntil(rec.Command, rec.Address, rec.Data ?? Array.Empty<byte>(), 2);
-            if (Same(now, rec.Data)) _appSetOK.Add(rec.Command.Id);
-            else back.Add($"{Name(rec.Command)}@{rec.Address}: {Hex(now)} want {Hex(rec.Data)}");
-        }
-        // Safety net: whatever the app failed to put back is written raw, so the
-        // live edits survive even when the test has found a bug.
-        foreach (var rec in differing)
-        {
-            if (rec.Data is not { } d || Same(ReadData(rec.Command, rec.Address), d)) continue;
-            WriteRecord(rec.Command, rec.Address, d);
-        }
-        if (back.Count > 0) Fail($"live CS records not restored by the app: {string.Join("; ", back)}");
-        if (differing.Count > 0 && CsDirty() != true) Fail("the restored live edits do not read as unsaved again");
-        Log($"  CS live edits restored through the app: {differing.Count - back.Count} of {differing.Count}"
-            + (back.Count == 0 ? "" : $"; NOT restored: {string.Join("; ", back)}"));
-    }
-
     private byte[]? Directory_() => ReadData(VC.STORE.DIRECTORY);
     private static ushort Occupied(byte[]? dir) => dir is { Length: >= 2 } ? BitConverter.ToUInt16(dir, 0) : (ushort)0;
 
@@ -118,11 +45,11 @@ public sealed partial class LiveCommandSweepTests
 
     /// <summary>
     /// Everything the flash pass needs to put a board back: the image, every
-    /// settable value it can read (names, directory settings, CS records, the
-    /// device-wide IO the image does not carry in independent mode, the radio's
-    /// stored switches), the active slot, the scratch slot it will use and the
-    /// directory. Written to a new, timestamped file before the pass changes
-    /// anything, and read back by <see cref="RestoreFlashBackup"/>.
+    /// settable value it can read (names, save settings, CS records, the
+    /// device-wide wiring the image does not carry), the active slot, whether the
+    /// sound was unchanged, the scratch slot it will use and the directory.
+    /// Written to a new, timestamped file before the pass changes anything, and
+    /// read back by <see cref="RestoreFlashBackup"/>.
     /// </summary>
     private sealed class FlashBackup
     {
@@ -130,8 +57,7 @@ public sealed partial class LiveCommandSweepTests
         public int Active = 0xFF;
         public int Scratch = -1;
         public byte[] Directory = Array.Empty<byte>();
-        public bool CsClean;
-        public bool RadioFitted;
+        public bool SoundClean;
         public List<(VendorCommand Command, ushort Address, byte[] Data)> Records = new();
 
         public ushort Occupied => Directory.Length >= 2 ? BitConverter.ToUInt16(Directory, 0) : (ushort)0;
@@ -149,8 +75,7 @@ public sealed partial class LiveCommandSweepTests
             w.WriteLine($"active {Active}");
             w.WriteLine($"scratch {Scratch}");
             w.WriteLine($"directory {Convert.ToHexString(Directory)}");
-            w.WriteLine($"csclean {(CsClean ? 1 : 0)}");
-            w.WriteLine($"radio {(RadioFitted ? 1 : 0)}");
+            w.WriteLine($"soundclean {(SoundClean ? 1 : 0)}");
             foreach (var r in Records)
                 w.WriteLine($"rec {r.Command.Id:X4} {r.Address} {Convert.ToHexString(r.Data)}");
         }
@@ -170,8 +95,7 @@ public sealed partial class LiveCommandSweepTests
                     case "active": b.Active = int.Parse(Arg(1)); break;
                     case "scratch": b.Scratch = int.Parse(Arg(1)); break;
                     case "directory": b.Directory = Convert.FromHexString(Arg(1)); break;
-                    case "csclean": b.CsClean = Arg(1) == "1"; break;
-                    case "radio": b.RadioFitted = Arg(1) == "1"; break;
+                    case "soundclean": b.SoundClean = Arg(1) == "1"; break;
                     case "rec":
                         b.Records.Add((new VendorCommand(ushort.Parse(Arg(1), System.Globalization.NumberStyles.HexNumber)),
                             ushort.Parse(Arg(2)), Convert.FromHexString(Arg(3))));
@@ -184,95 +108,13 @@ public sealed partial class LiveCommandSweepTests
         }
     }
 
-    private static readonly VendorCommand[] RadioConfigs = { VC.RADIO.CTRL_CONFIG, VC.RADIO.AIRPLAY_CONFIG, VC.RADIO.BT_CONFIG };
-
-    /// <summary>The part of a reply that a write sets. The radio configs carry
-    /// live state and pending flags next to the stored switch; only the stored
-    /// part is compared and written back.</summary>
-    private static byte[] Stored(VendorCommand c, byte[] d)
-    {
-        if (c == VC.RADIO.CTRL_CONFIG && d.Length >= 4) return new[] { d[0], d[2], d[3] };
-        if ((c == VC.RADIO.AIRPLAY_CONFIG || c == VC.RADIO.BT_CONFIG) && d.Length >= 1) return new[] { d[0] };
-        return d;
-    }
-
-    private bool StoredSame(VendorCommand c, ushort a, byte[] want) =>
-        ReadData(c, a) is { } now && Same(Stored(c, now), Stored(c, want));
-
-    /// <summary>Until no radio settings write is queued (RADIO.WIFI_STATUS write
-    /// pending clear, and each config's own queued flag clear), as
-    /// DspDevice.Radio waits after its writes.</summary>
-    private bool WaitRadioIdle(double seconds = 10)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(seconds);
-        while (DateTime.UtcNow < deadline)
-        {
-            bool idle = _d.Get(VC.RADIO.WIFI_STATUS, 0, WifiStatus.Length, out var w) == LinkStatus.Ok
-                && WifiStatus.FromReply(w) is { WritePending: false };
-            if (idle && Implemented(VC.RADIO.CTRL_CONFIG, set: false))
-                idle = ReadData(VC.RADIO.CTRL_CONFIG) is { Length: > 1 } c && (c[1] & 0x02) == 0;
-            if (idle && Implemented(VC.RADIO.AIRPLAY_CONFIG, set: false))
-                idle = ReadData(VC.RADIO.AIRPLAY_CONFIG) is { Length: > 1 } a && (a[1] & 0x01) == 0;
-            if (idle && Implemented(VC.RADIO.BT_CONFIG, set: false))
-                idle = ReadData(VC.RADIO.BT_CONFIG) is { Length: > 1 } b && (b[1] & 0x01) == 0;
-            if (idle) return true;
-            Thread.Sleep(100);
-        }
-        return false;
-    }
-
-    /// <summary>A radio config SET, retried while the radio store is busy, then
-    /// waited on until the flash write has landed.</summary>
-    private LinkStatus RadioWrite(VendorCommand c, byte[] stored)
-    {
-        var payload = c == VC.RADIO.CTRL_CONFIG ? new byte[] { stored[0], 0, stored[2], stored[3] } : new[] { stored[0] };
-        var status = LinkStatus.VcBusy;
-        for (int attempt = 0; attempt < 50; attempt++)
-        {
-            status = _d.SetAndWait(c, 0, payload);
-            if (status is not (LinkStatus.VcBusy or LinkStatus.Busy)) break;
-            Thread.Sleep(100);
-        }
-        if (!WaitRadioIdle()) Fail($"{Name(c)}: radio write still pending after 10 s");
-        return status;
-    }
-
-    /// <summary>Puts the radio's stored switches (wireless control, AirPlay,
-    /// Bluetooth) back after a factory reset turned them off. Returns what is
-    /// still different.</summary>
-    private List<string> RestoreRadio(FlashBackup b)
-    {
-        var left = new List<string>();
-        if (!b.RadioFitted) return left;
-        WaitRadioIdle();
-        foreach (var c in RadioConfigs)
-        {
-            if (b.Record(c) is not { } want || StoredSame(c, 0, want)) continue;
-            var status = RadioWrite(c, want);
-            if (!StoredSame(c, 0, want))
-                left.Add($"{Name(c)}: {Hex(ReadData(c))}, was {Hex(want)} ({status})");
-        }
-        return left;
-    }
-
-    /// <summary>Saved master volume is GET-only: set the live volume to it,
-    /// save, then put the live volume back.</summary>
-    private void RestoreSavedMasterVolume(byte[] saved)
-    {
-        if (Same(ReadData(VC.ROUTE.MASTER_VOLUME_SAVED), saved)) return;
-        var live = ReadData(VC.ROUTE.MASTER_VOLUME);
-        _d.SetAndWait(VC.ROUTE.MASTER_VOLUME, 0, saved);
-        ReadUntil(VC.ROUTE.MASTER_VOLUME, 0, saved);
-        _d.SetAndWait(VC.ROUTE.MASTER_VOLUME_SAVE);
-        ReadUntil(VC.ROUTE.MASTER_VOLUME_SAVED, 0, saved, 3);
-        if (live != null) _d.SetAndWait(VC.ROUTE.MASTER_VOLUME, 0, live);
-    }
+    private bool StoredSame(VendorCommand c, ushort a, byte[] want) => Same(ReadData(c, a), want);
 
     /// <summary>Writes back every backed-up settable record that differs, in
     /// rounds (pins wait on each other). Returns what is still different.</summary>
     private List<string> RestoreRecords(FlashBackup b)
     {
-        var settable = b.Records.Where(r => r.Command != VC.STORE.ALL_PARAMS && !RadioConfigs.Contains(r.Command)
+        var settable = b.Records.Where(r => r.Command != VC.STORE.ALL_PARAMS
             && VendorCommandRegistry.Info(r.Command) is { HasSet: true }).ToList();
         for (int round = 0; round < 4; round++)
         {
@@ -302,12 +144,12 @@ public sealed partial class LiveCommandSweepTests
     /// <summary>
     /// Puts the board back to the backup, whatever state a flash pass left it
     /// in: stops the generator, deletes the scratch preset if it is still
-    /// there, restores the radio switches and the saved master volume, loads
-    /// the starting active slot (an empty one loads the defaults, which the
-    /// image then overwrites), writes the image, then every record the image
-    /// does not carry (in independent IO mode it carries no pins, limiter,
-    /// AC-3 or spatializer), and reverts Control Surfaces when it was clean.
-    /// Idempotent: on a board already back it writes nothing.
+    /// there, loads the starting active slot (an empty one loads the defaults,
+    /// which the image then overwrites), writes the image, then every record the
+    /// image does not carry (a SET of the image leaves the device half alone:
+    /// pins, limiter, decode, volumes), and loads the active slot once more when
+    /// the sound had no unsaved changes at the start, which clears the changed
+    /// flag the writes raised. Idempotent: on a board already back it writes nothing.
     /// </summary>
     private void RestoreFlashState(FlashBackup b)
     {
@@ -321,8 +163,6 @@ public sealed partial class LiveCommandSweepTests
             Log($"  scratch preset {b.Scratch} was still saved: deleted ({del})");
             if (!WaitForSlot(b.Scratch, occupied: false)) Fail($"scratch preset {b.Scratch} could not be deleted");
         }
-        foreach (var r in RestoreRadio(b)) Fail($"radio not restored: {r}");
-        if (b.Record(VC.ROUTE.MASTER_VOLUME_SAVED) is { } saved) RestoreSavedMasterVolume(saved);
         if (b.Active < 10 && ReadData(VC.STORE.PRESET_ACTIVE) is { Length: > 0 } act && act[0] != b.Active)
         {
             byte load = _d.LoadPreset(b.Active);
@@ -336,11 +176,11 @@ public sealed partial class LiveCommandSweepTests
             Log($"  starting image written back ({put})");
         }
         var left = RestoreRecords(b);
-        if (b.CsClean && CsDirty() == true)
+        if (b.SoundClean && b.Active < 10 && _d.GetSaveState()?.Has(SaveFlags.SoundChanged) == true)
         {
-            // Clean at the start: the stored config is the starting one.
-            _d.CsRevert();
-            Settle();
+            // The stored preset is the starting sound; the load can bring its own input and volumes.
+            _d.LoadPreset(b.Active);
+            left = RestoreRecords(b);
         }
         if (left.Count > 0) Log($"  still different after the restore: {string.Join("; ", left)}");
     }
@@ -367,12 +207,12 @@ public sealed partial class LiveCommandSweepTests
 
     /// <summary>Reads everything <see cref="FlashBackup"/> holds. Needs
     /// <see cref="PrepareAddresses"/> first.</summary>
-    private FlashBackup SnapshotFlash(string serial, byte active, int scratch, byte[] dir, bool radioFitted, out bool radioReadable)
+    private FlashBackup SnapshotFlash(string serial, byte active, int scratch, byte[] dir)
     {
         var b = new FlashBackup
         {
-            Serial = serial, Active = active, Scratch = scratch, Directory = dir, RadioFitted = radioFitted,
-            CsClean = CsDirty() == false,
+            Serial = serial, Active = active, Scratch = scratch, Directory = dir,
+            SoundClean = _d.GetSaveState() is { } state && !state.Has(SaveFlags.SoundChanged),
         };
         var keys = new List<(VendorCommand, ushort)> { (VC.STORE.ALL_PARAMS, 0) };
         void All(VendorCommand c)
@@ -381,29 +221,22 @@ public sealed partial class LiveCommandSweepTests
                 keys.AddRange(Addresses(info).Select(a => (c, a)));
         }
         // Every value the identity sweep can write back: this is what holds the
-        // device-wide IO (pins, output types, limiter, AC-3, spatializer) that
-        // the image does not restore in independent IO mode.
+        // device-wide wiring (pins, output types, limiter, decode) that a SET of
+        // the image leaves alone.
         foreach (var info in VendorCommandRegistry.All.Where(i => IdentityEligible(i) && Implemented(i.Command, set: true)
                      && Implemented(i.Command, set: false)))
             All(info.Command);
-        // The flash-backed settings and records the pass writes or a factory
-        // reset or preset load could touch.
+        // The settings the flash pass owns and the records it or a preset load
+        // could touch.
         foreach (var c in new[]
                  {
                      VC.SYS.DEVICE_NAME, VC.INPUT.SOURCE_NAME, VC.STORE.PRESET_NAME, VC.ROUTE.CHANNEL_NAME,
-                     VC.STORE.STARTUP, VC.STORE.OUTPUT_CONFIG_MODE, VC.ROUTE.MASTER_VOLUME_MODE, VC.OUTPUT.LATENCY,
+                     VC.STORE.STARTUP, VC.STORE.SAVE_POLICY, VC.STORE.PRESET_RECALL, VC.ROUTE.STARTUP_VOLUME, VC.OUTPUT.LATENCY,
                      VC.OUTPUT.DAC_MUTE_CONFIG, VC.XPORT.UART_CONFIG, VC.XPORT.I2C_CONFIG, VC.MEAS.RTA_CONFIG, VC.MEAS.SIGGEN_CONFIG,
-                     VC.CS.DISPLAY_CONFIG, VC.CS.GROUP, VC.CS.MACRO, VC.CS.BINDING, VC.CS.SLOT_NAME, VC.CS.IR_CMD, VC.CS.DISPLAY_PAGE,
-                     VC.ROUTE.MASTER_VOLUME_SAVED, VC.ROUTE.MASTER_VOLUME,
+                     VC.CS.DISPLAY_CONFIG, VC.CS.MACRO, VC.CS.BINDING, VC.CS.SLOT_NAME, VC.CS.IR_CMD, VC.CS.DISPLAY_PAGE,
+                     VC.CS.AUTO_TRIGGER, VC.ROUTE.MASTER_VOLUME,
                  })
             All(c);
-        radioReadable = true;
-        if (radioFitted)
-            foreach (var c in RadioConfigs.Where(c => Implemented(c, set: false)))
-            {
-                if (ReadData(c) is { Length: >= 4 }) keys.Add((c, 0));
-                else radioReadable = false;
-            }
         var seen = new HashSet<(ushort, ushort)>();
         foreach (var (c, a) in keys)
             if (seen.Add((c.Id, a)) && ReadData(c, a) is { } data)
@@ -443,9 +276,11 @@ public sealed partial class LiveCommandSweepTests
     }
 
     /// <summary>
-    /// The commands the plain sweep never sends: flash writes, presets, factory
-    /// reset, the generator and the CS save/revert/learn/fire actions. Opt-in on
-    /// its own.
+    /// The commands the plain sweep never sends: the device settings the device
+    /// stores, presets (save, load, clear, undo, recall options), the sound reset,
+    /// save holds, the generator and the CS learn/fire actions. Opt-in on its own.
+    /// STORE.ERASE is never sent with anything to erase; only a zero mask, which
+    /// the board refuses.
     ///
     /// <para>Before anything changes, a backup of the board's state (see
     /// <see cref="FlashBackup"/>) is written to a new timestamped file in the
@@ -455,18 +290,15 @@ public sealed partial class LiveCommandSweepTests
     /// process itself dies, <see cref="RestoreFlashBackup"/> replays the file.</para>
     ///
     /// <para>Speakers: every output is muted and the master volume set to its
-    /// minimum first. A factory reset unmutes the outputs but keeps the master
-    /// volume (flash_factory_reset leaves the ceiling), so the reset defaults
-    /// (no crossovers) never play at level. Still, run it with no audio
-    /// playing.</para>
+    /// minimum first. A sound reset unmutes the outputs but keeps the master
+    /// volume, so the defaults (no crossovers) never play at level; the pass
+    /// mutes them again at once. Still, run it with no audio playing.</para>
     ///
-    /// <para>It persists two things that were live: the IO config
-    /// (OUTPUT_CONFIG_SAVE, sent once the starting IO is live again; in
-    /// independent mode this stores any IO edits that were unsaved at the start)
-    /// and, when Control Surfaces had no unsaved changes, the CS config
-    /// (CS.SAVE, which then equals the stored one).</para>
+    /// <para>The device stores every change by itself, so the pass changes a value
+    /// only to put it back. One preset slot, empty at the start, is saved, loaded,
+    /// cleared and left empty again; that replaces the device's one undo step.</para>
     /// </summary>
-    [LiveSweepFact(LiveSweep.FlashSweep, "writes flash: names, presets, factory reset, CS save; everything is put back")]
+    [LiveSweepFact(LiveSweep.FlashSweep, "writes flash: names, save settings, presets, undo, save holds; everything is put back")]
     public void FlashCommands()
     {
         using var board = LiveBoard.Open();
@@ -486,14 +318,13 @@ public sealed partial class LiveCommandSweepTests
         PrepareAddresses();
         byte active0 = activeRaw[0];
         string serial = board.Device.SelectedDeviceInfo?.Serial ?? "unknown";
-        bool radioFitted = Implemented(VC.RADIO.PRESENCE, set: false) && ReadData(VC.RADIO.PRESENCE) is { Length: > 0 } pr && pr[0] == 0;
         // An empty slot can still hold a name, and a delete clears it, so prefer
         // an unnamed one and put the name back otherwise.
         var empties = Enumerable.Range(0, 10).Where(i => (Occupied(dir0) & (1 << i)) == 0).ToList();
         int? unnamed = empties.Cast<int?>().FirstOrDefault(i => ReadData(VC.STORE.PRESET_NAME, (ushort)i!.Value) is { Length: > 0 } n && n[0] == 0);
         int scratch = unnamed ?? (empties.Count > 0 ? empties[0] : -1);
 
-        var backup = SnapshotFlash(serial, active0, scratch, dir0, radioFitted, out bool radioReadable);
+        var backup = SnapshotFlash(serial, active0, scratch, dir0);
         string backupPath;
         try
         {
@@ -506,13 +337,13 @@ public sealed partial class LiveCommandSweepTests
             Finish("flash sweep");
             return;
         }
-        Log($"Flash pass on {serial}: active preset {active0}, directory {Hex(dir0)}, radio {(radioFitted ? "fitted" : "none")}");
+        Log($"Flash pass on {serial}: active preset {active0}, directory {Hex(dir0)}");
         Log($"  backup of {backup.Records.Count} values written to {backupPath}");
         Log($"  if this run dies, restore with {LiveSweep.FlashRestore}={backupPath}");
 
         try
         {
-            FlashSteps(backup, radioReadable);
+            FlashSteps(backup);
         }
         catch (Exception ex)
         {
@@ -556,7 +387,7 @@ public sealed partial class LiveCommandSweepTests
     }
 
     /// <summary>The flash pass's steps, between the backup and the restore.</summary>
-    private void FlashSteps(FlashBackup backup, bool radioReadable)
+    private void FlashSteps(FlashBackup backup)
     {
         var d = _d;
         var bulk0 = backup.Image!;
@@ -564,24 +395,21 @@ public sealed partial class LiveCommandSweepTests
         int scratch = backup.Scratch;
 
         // --- Speakers: everything muted, master volume at its minimum ---
-        foreach (var o in Range(_shape.Outputs)) d.SetOutputMute(o, true);
-        d.SetMasterVolume(-127f);
-        var quiet = F32(-127f);
-        ReadUntil(VC.ROUTE.MASTER_VOLUME, 0, quiet);
+        MuteAndQuiet();
         Log("  outputs muted and master volume at -127 dB for the pass");
 
         var name0 = backup.Record(VC.SYS.DEVICE_NAME);
         var source0 = backup.Record(VC.INPUT.SOURCE_NAME, 1);
         var startup0 = backup.Record(VC.STORE.STARTUP);
-        var ocm0 = backup.Record(VC.STORE.OUTPUT_CONFIG_MODE);
-        var mvm0 = backup.Record(VC.ROUTE.MASTER_VOLUME_MODE);
+        var policy0 = backup.Record(VC.STORE.SAVE_POLICY);
+        var startVolume0 = backup.Record(VC.ROUTE.STARTUP_VOLUME);
+        var recall0 = backup.Record(VC.STORE.PRESET_RECALL);
         var latency0 = backup.Record(VC.OUTPUT.LATENCY);
-        var mvSaved0 = backup.Record(VC.ROUTE.MASTER_VOLUME_SAVED);
         var siggen0 = backup.Record(VC.MEAS.SIGGEN_CONFIG);
 
-        // --- Names and directory settings, each changed then put back ---
+        // --- Names and device settings, each changed then put back ---
         Log("");
-        Log("== Flash settings");
+        Log("== Device settings");
         if (name0 != null && FlashCheck("SetDeviceName", VC.SYS.DEVICE_NAME, 0, Name32("Sweep Bench"), () => d.SetDeviceName("Sweep Bench")))
             Restore(VC.SYS.DEVICE_NAME, 0, name0, "DEVICE_NAME");
         if (source0 != null && FlashCheck("SetInputSourceName", VC.INPUT.SOURCE_NAME, 1, Name32("Sweep Source"), () => d.SetInputSourceName(1, "Sweep Source")))
@@ -592,17 +420,18 @@ public sealed partial class LiveCommandSweepTests
             if (FlashCheck("SetPresetStartup", VC.STORE.STARTUP, 0, new[] { mode, s[1] }, () => d.SetPresetStartup(mode, s[1])))
                 Restore(VC.STORE.STARTUP, 0, s, "STARTUP");
         }
-        if (ocm0 is { Length: > 0 })
+        if (policy0 is { Length: 2 })
         {
-            byte other = (byte)(ocm0[0] == 1 ? 0 : 1);
-            if (FlashCheck("SetOutputConfigMode", VC.STORE.OUTPUT_CONFIG_MODE, 0, U8(other), () => d.SetOutputConfigMode(other)))
-                Restore(VC.STORE.OUTPUT_CONFIG_MODE, 0, ocm0, "OUTPUT_CONFIG_MODE");
+            var now = SavePolicy.FromReply(policy0)!.Value;
+            var other = new SavePolicy(!now.WhenSilent, now.Seconds == 7 ? 9 : 7);
+            if (FlashCheck("SetSavePolicy", VC.STORE.SAVE_POLICY, 0, other.ToBytes(), () => d.SetSavePolicy(other)))
+                Restore(VC.STORE.SAVE_POLICY, 0, policy0, "SAVE_POLICY");
         }
-        if (mvm0 is { Length: > 0 })
+        if (startVolume0 is { Length: 5 } && StartupVolume.FromReply(startVolume0) is { } volume)
         {
-            byte other = (byte)(mvm0[0] == 1 ? 0 : 1);
-            if (FlashCheck("SetMasterVolumeMode", VC.ROUTE.MASTER_VOLUME_MODE, 0, U8(other), () => d.SetMasterVolumeMode(other)))
-                Restore(VC.ROUTE.MASTER_VOLUME_MODE, 0, mvm0, "MASTER_VOLUME_MODE");
+            var other = new StartupVolume(!volume.Fixed, volume.Db > -40f ? -40f : -41f);
+            if (FlashCheck("SetStartupVolume", VC.ROUTE.STARTUP_VOLUME, 0, other.ToBytes(), () => d.SetStartupVolume(other)))
+                Restore(VC.ROUTE.STARTUP_VOLUME, 0, startVolume0, "STARTUP_VOLUME");
         }
         if (latency0 is { Length: > 0 } && d.GetOutputLatencyStatus() is { } lst
             && d.GetOutputLatencyOptions(lst.OptionCount) is { } table
@@ -652,44 +481,24 @@ public sealed partial class LiveCommandSweepTests
             FlashCheck("SetUartCtrlConfig (own value)", VC.XPORT.UART_CONFIG, 0, uart2, () => d.SetUartCtrlConfig(uartOwn));
         if (ReadData(VC.XPORT.I2C_CONFIG) is { } i2cRaw && I2cCtrlConfig.FromBytes(i2cRaw) is { } i2cOwn)
             FlashCheck("SetI2cCtrlConfig (own value)", VC.XPORT.I2C_CONFIG, 0, i2cRaw, () => d.SetI2cCtrlConfig(i2cOwn));
-        // Master volume save: save a different live value (outputs muted), then
-        // put the saved value back and the live one at the minimum again.
-        if (mvSaved0 != null && F32At(mvSaved0) is { } savedDb)
-        {
-            float probe = savedDb > -120 ? savedDb - 3 : savedDb + 3;
-            d.SetMasterVolume(probe);
-            ReadUntil(VC.ROUTE.MASTER_VOLUME, 0, F32(probe));
-            byte saved = d.SaveMasterVolume();
-            if (saved != PresetResult.Ok) Fail($"SaveMasterVolume: status {saved}");
-            if (saved == PresetResult.Ok && Same(ReadUntil(VC.ROUTE.MASTER_VOLUME_SAVED, 0, F32(probe), 3), F32(probe)))
-                _flashOK.Add(VC.ROUTE.MASTER_VOLUME_SAVE.Id);
-            else Fail("MASTER_VOLUME_SAVED did not follow the save");
-            RestoreSavedMasterVolume(mvSaved0);
-            if (!Same(ReadData(VC.ROUTE.MASTER_VOLUME_SAVED), mvSaved0)) Fail("saved master volume restore");
-            d.SetMasterVolume(-127f);
-            ReadUntil(VC.ROUTE.MASTER_VOLUME, 0, quiet);
-        }
 
-        // --- Control Surfaces: revert, save, IR learn, macro fire ---
+        // --- Save holds and erase ---
+        Log("");
+        Log("== Save holds");
+        if (name0 != null) HoldSteps(name0);
+        // The board refuses to erase nothing, whatever the confirmation: the one
+        // ERASE the pass sends.
+        var erase = d.Erase(EraseScope.None);
+        if (erase == LinkStatus.VcValue)
+        {
+            _flashOK.Add(VC.STORE.ERASE.Id);
+            Log("  STORE.ERASE: a zero mask is refused, as documented");
+        }
+        else Fail($"Erase with nothing to erase: {erase}, expected VcValue");
+
+        // --- Control Surfaces: IR learn, macro fire ---
         Log("");
         Log("== Control Surfaces actions");
-        if (backup.CsClean && ReadData(VC.CS.SLOT_NAME, 3) is { } slotName)
-        {
-            d.SetAndWait(VC.CS.SLOT_NAME, 3, Name32("Sweep Preview"));
-            ReadUntil(VC.CS.SLOT_NAME, 3, Name32("Sweep Preview"));
-            byte status = d.CsRevert();
-            var back = ReadUntil(VC.CS.SLOT_NAME, 3, slotName, 3);
-            bool clean = CsDirty() == false;
-            if (status == CsStatus.Success && Same(back, slotName) && clean) _flashOK.Add(VC.CS.REVERT.Id);
-            else Fail($"CsRevert: status {status}, name {Hex(back)}, clean {clean}");
-            status = d.CsSave();
-            if (status == CsStatus.Success && CsDirty() == false) _flashOK.Add(VC.CS.SAVE.Id);
-            else Fail($"CsSave of an unchanged config: status {status}");
-        }
-        else
-        {
-            CsRevertSaveKeepingLiveEdits();
-        }
         // The facade answers false both when the board has no IR receiver (the
         // documented refusal) and on a fault; the board's status tells them apart.
         if (d.CsIrLearnArm())
@@ -707,8 +516,9 @@ public sealed partial class LiveCommandSweepTests
             ReadData(VC.CS.MACRO, i!.Value) is { } r && CsMacro.FromBytes(r) is { IsConfigured: false });
         if (emptyMacro is { } em)
         {
-            if (d.CsMacroFire(em)) _flashOK.Add(VC.CS.MACRO_FIRE.Id);
-            else Fail($"CsMacroFire on empty macro {em} refused");
+            byte fired = d.CsMacroFire(em);
+            if (fired == CsStatus.Success) _flashOK.Add(VC.CS.MACRO_FIRE.Id);
+            else Fail($"CsMacroFire on empty macro {em} refused: status {fired}");
         }
         else Log("  CS.MACRO_FIRE: every macro is configured, none fired");
 
@@ -738,82 +548,19 @@ public sealed partial class LiveCommandSweepTests
             Restore(VC.MEAS.SIGGEN_CONFIG, 0, siggen0, "SIGGEN_CONFIG");
         }
 
-        // --- Presets and factory reset, on an empty scratch slot ---
+        // --- Presets: recall options on the active one, then an empty scratch slot ---
         Log("");
         Log("== Presets");
-        if (scratch >= 0)
+        if (recall0 is { Length: 1 }) RecallSteps(recall0);
+        if (scratch >= 0) PresetSteps(backup, scratch);
+        else Log("  no empty preset slot; preset save/load/delete/undo and sound reset not sent");
+        // Back to the starting slot, occupied or not (an empty slot loads the
+        // defaults and becomes active; the image below then restores the rest).
+        if (scratch >= 0 && active0 < 10)
         {
-            var scratchName0 = ReadData(VC.STORE.PRESET_NAME, (ushort)scratch);
-            byte status = d.SavePreset(scratch);
-            bool saved = status == PresetResult.Ok && WaitForSlot(scratch, occupied: true);
-            if (!saved) Fail($"SavePreset({scratch}): status {status}");
-            if (saved)
-            {
-                _flashOK.Add(VC.STORE.PRESET_SAVE.Id);
-                if (!WaitActive(scratch, 2)) Fail("a save makes the slot active");
-                FlashCheck("SetPresetName", VC.STORE.PRESET_NAME, (ushort)scratch, Name32("Sweep Scratch"), () => d.SetPresetName(scratch, "Sweep Scratch"));
-                // The loudness reference the scratch slot holds; a marker value
-                // written over it before the reset and the load shows when the
-                // main loop has applied each (the SET only queues them).
-                var refSaved = ReadData(VC.DYN.LOUDNESS_REF);
-                bool markers = refSaved != null && Implemented(VC.DYN.LOUDNESS_REF, set: true);
-
-                if (backup.RadioFitted && !radioReadable)
-                {
-                    // A reset turns wireless control, AirPlay and Bluetooth off,
-                    // and their starting values could not be read to put back.
-                    Log("  STORE.FACTORY_RESET NOT SENT: a radio is fitted but its stored configs could not be read, so they could not be restored");
-                }
-                else
-                {
-                    byte[]? marker = markers ? F32(Marker(F32At(refSaved))) : null;
-                    if (marker != null) { d.SetAndWait(VC.DYN.LOUDNESS_REF, 0, marker); ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker); }
-                    var beforeReset = ReadData(VC.STORE.ALL_PARAMS);
-                    status = d.FactoryReset();
-                    bool applied = marker != null ? WaitChanged(VC.DYN.LOUDNESS_REF, marker)
-                        : beforeReset != null && WaitChanged(VC.STORE.ALL_PARAMS, beforeReset);
-                    if (status == FlashResult.Ok && applied)
-                    {
-                        _flashOK.Add(VC.STORE.FACTORY_RESET.Id);
-                        var reset = ReadData(VC.STORE.ALL_PARAMS);
-                        Log($"  factory reset applied: loudness reference {Hex(ReadData(VC.DYN.LOUDNESS_REF))}, "
-                            + $"{bulk0.Zip(reset ?? Array.Empty<byte>()).Count(z => z.First != z.Second)} bytes of the image changed");
-                    }
-                    else Fail($"FactoryReset: status {status}, applied {applied}");
-                    // The reset turned the radio's stored switches off: back on
-                    // before anything else (their writes cancel a still-queued reset op).
-                    var radioLeft = RestoreRadio(backup);
-                    if (radioLeft.Count > 0) Fail($"radio after the factory reset: {string.Join("; ", radioLeft)}");
-                    else if (backup.RadioFitted) Log("  radio stored configs (control, AirPlay, Bluetooth) put back after the reset");
-                }
-
-                byte[]? marker2 = markers ? F32(Marker(F32At(refSaved), F32At(ReadData(VC.DYN.LOUDNESS_REF)))) : null;
-                if (marker2 != null) { d.SetAndWait(VC.DYN.LOUDNESS_REF, 0, marker2); ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker2); }
-                status = d.LoadPreset(scratch);
-                bool loaded = marker2 != null ? Same(ReadUntil(VC.DYN.LOUDNESS_REF, 0, refSaved!, 5), refSaved) && WaitActive(scratch)
-                    : WaitActive(scratch);
-                if (status == PresetResult.Ok && loaded && ReadData(VC.STORE.ALL_PARAMS) is { } img)
-                {
-                    _flashOK.Add(VC.STORE.PRESET_LOAD.Id);
-                    Log($"  scratch preset loaded (applied); {bulk0.Zip(img).Count(z => z.First != z.Second)} bytes differ from the start "
-                        + "(the mutes and master volume set for the pass, and the IO block when it is kept apart from presets)");
-                }
-                else Fail($"LoadPreset({scratch}): status {status}, applied {loaded}");
-                status = d.DeletePreset(scratch);
-                if (status == PresetResult.Ok && WaitForSlot(scratch, occupied: false)) _flashOK.Add(VC.STORE.PRESET_DELETE.Id);
-                else Fail($"DeletePreset({scratch}): status {status}");
-                if (scratchName0 != null && !Same(ReadData(VC.STORE.PRESET_NAME, (ushort)scratch), scratchName0))
-                    Restore(VC.STORE.PRESET_NAME, (ushort)scratch, scratchName0, "PRESET_NAME of the scratch slot");
-            }
-            // Back to the starting slot, occupied or not (an empty slot loads the
-            // defaults and becomes active; the image below then restores the rest).
-            if (active0 < 10)
-            {
-                status = d.LoadPreset(active0);
-                if (!WaitActive(active0)) Fail($"reload the starting slot {active0}: status {status}, not active");
-            }
+            byte status = d.LoadPreset(active0);
+            if (!WaitActive(active0)) Fail($"reload the starting slot {active0}: status {status}, not active");
         }
-        else Log("  no empty preset slot; preset save/load/delete and factory reset not sent");
 
         // The whole image back. Over USB the hub sends it as ALL_PARAMS_CHUNK
         // SETs (WinUSB caps a control transfer at 4 KB), as the app's own
@@ -821,13 +568,230 @@ public sealed partial class LiveCommandSweepTests
         var put = d.SetAndWait(VC.STORE.ALL_PARAMS, 0, bulk0);
         if (put == LinkStatus.Ok && Same(ReadUntil(VC.STORE.ALL_PARAMS, 0, bulk0, 3), bulk0)) _flashOK.Add(VC.STORE.ALL_PARAMS.Id);
         else Fail($"STORE.ALL_PARAMS SET of the starting image: {put}");
-        // In independent IO mode the image carries no pins, limiter, AC-3 or
-        // spatializer (bulk_params_apply without apply_pins), so those go back
-        // one command at a time from the backup before the IO config is saved.
+        // The image carries no pins, limiter, decode or volumes (the device
+        // half), so those go back one command at a time from the backup.
         var left = RestoreRecords(backup);
-        if (left.Count > 0) Fail($"not restored before OUTPUT_CONFIG_SAVE: {string.Join("; ", left)}");
-        byte ioSaved = d.SaveOutputConfig();
-        if (ioSaved == FlashResult.Ok) _flashOK.Add(VC.STORE.OUTPUT_CONFIG_SAVE.Id);
-        else Fail($"SaveOutputConfig: status {ioSaved}");
+        if (left.Count > 0) Fail($"not restored after the starting image: {string.Join("; ", left)}");
+    }
+
+    /// <summary>Every output muted and the master volume at its minimum.</summary>
+    private void MuteAndQuiet()
+    {
+        foreach (var o in Range(_shape.Outputs)) _d.SetOutputMute(o, true);
+        _d.SetMasterVolume(-127f);
+        ReadUntil(VC.ROUTE.MASTER_VOLUME, 0, F32(-127f));
+    }
+
+    /// <summary>A hold on every save, ended by a discard that puts the changed
+    /// device name back, then by a save that stores it. The name is restored
+    /// after.</summary>
+    private void HoldSteps(byte[] name0)
+    {
+        var d = _d;
+        var held = Name32("Sweep Hold");
+        using (var hold = DeviceSaveHold.Begin(d, out var status))
+        {
+            if (hold == null) { Fail($"SAVE_HOLD: the board did not take the hold ({status})"); return; }
+            var before = d.GetSaveState();
+            d.SetDeviceName("Sweep Hold");
+            bool live = Same(ReadUntil(VC.SYS.DEVICE_NAME, 0, held), held);
+            bool holding = d.GetSaveState()?.Has(SaveFlags.Held) == true;
+            bool discarded = hold.Discard();
+            bool back = Same(ReadUntil(VC.SYS.DEVICE_NAME, 0, name0, 3), name0);
+            var after = d.GetSaveState();
+            if (live && holding && discarded && back && after?.Has(SaveFlags.Held) == false && after?.Saves == before?.Saves)
+            {
+                _flashOK.Add(VC.STORE.SAVE_HOLD.Id);
+                Log("  SAVE_HOLD: a discard put the changed device name back and stored nothing");
+            }
+            else Fail($"SAVE_HOLD discard: live {live}, holding {holding}, discarded {discarded}, name back {back}, "
+                + $"saves {before?.Saves} -> {after?.Saves}, held {after?.Has(SaveFlags.Held)}");
+        }
+        using (var hold = DeviceSaveHold.Begin(d, out var status))
+        {
+            if (hold == null) { Fail($"SAVE_HOLD: the board did not take the hold ({status})"); return; }
+            d.SetDeviceName("Sweep Hold");
+            bool live = Same(ReadUntil(VC.SYS.DEVICE_NAME, 0, held), held);
+            var before = d.GetSaveState();
+            bool saved = hold.Save();
+            var after = d.GetSaveState();
+            if (live && saved && after is { IsPending: false } && after.Value.Saves > before?.Saves && Same(ReadData(VC.SYS.DEVICE_NAME), held))
+                Log("  SAVE_HOLD: ending it with a save stored the changed device name");
+            else Fail($"SAVE_HOLD save: live {live}, saved {saved}, saves {before?.Saves} -> {after?.Saves}, pending {after?.IsPending}");
+        }
+        Restore(VC.SYS.DEVICE_NAME, 0, name0, "DEVICE_NAME");
+    }
+
+    /// <summary>A recall write, tried again while the device is busy with a
+    /// wiring change.</summary>
+    private LinkStatus RecallWrite(PresetRecall recall)
+    {
+        var status = LinkStatus.VcBusy;
+        for (int attempt = 0; attempt < 50 && status is LinkStatus.VcBusy or LinkStatus.Busy; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(100);
+            status = _d.SetPresetRecall(recall);
+        }
+        return status;
+    }
+
+    /// <summary>What the active preset brings back: one option changed and put
+    /// back, then the wiring option, which the save state reports while it is
+    /// on. The preset's recall is restored.</summary>
+    private void RecallSteps(byte[] recall0)
+    {
+        var d = _d;
+        byte was = recall0[0];
+        byte other = (byte)(was ^ (byte)PresetRecall.ListeningVolume);
+        FlashCheck("SetPresetRecall", VC.STORE.PRESET_RECALL, 0, U8(other), () => d.SetPresetRecall((PresetRecall)other));
+        // Own wiring starts as a copy of the device's, so switching it on and off
+        // again changes nothing. A preset that has it already is left alone:
+        // switching it on again would copy the device's wiring over its own.
+        if ((was & (byte)PresetRecall.Wiring) == 0)
+        {
+            var on = RecallWrite((PresetRecall)(was | (byte)PresetRecall.Wiring));
+            bool shown = on == LinkStatus.Ok && d.WaitForSaveState(TimeSpan.FromSeconds(5), st => st.Has(SaveFlags.PresetWiring)) != null;
+            var off = RecallWrite((PresetRecall)was);
+            bool gone = off == LinkStatus.Ok && d.WaitForSaveState(TimeSpan.FromSeconds(5), st => !st.Has(SaveFlags.PresetWiring)) != null;
+            if (shown && gone) Log("  PRESET_RECALL: the wiring option raised the preset-wiring flag, and clearing it dropped the flag");
+            else Fail($"PRESET_RECALL wiring option: on {on}, flag shown {shown}, off {off}, flag gone {gone}");
+        }
+        else Log("  PRESET_RECALL: the active preset has its own wiring, the wiring option is not toggled");
+        Restore(VC.STORE.PRESET_RECALL, 0, recall0, "PRESET_RECALL");
+    }
+
+    /// <summary>What a sound reset must leave alone: the wiring, the input and
+    /// both volumes, read as text.</summary>
+    private string Untouched()
+    {
+        var wiring = new[]
+        {
+            VC.OUTPUT.PIN, VC.OUTPUT.PIN_R, VC.OUTPUT.TYPE, VC.INPUT.SPDIF_RX_PIN, VC.INPUT.I2S_RX_PIN,
+            VC.CLOCK.I2S_BCK_PIN, VC.CLOCK.MCK_PIN, VC.OUTPUT.ADAT_TX_PIN, VC.INPUT.ADAT_RX_PIN,
+        }.Where(c => Implemented(c, set: false))
+            .SelectMany(c => Addresses(VendorCommandRegistry.Info(c)!).Select(a => Hex(ReadData(c, a))));
+        var others = new[] { VC.INPUT.SOURCE, VC.ROUTE.MASTER_VOLUME, VC.ROUTE.USER_VOLUME }.Select(c => Hex(ReadData(c)));
+        return string.Join("|", wiring.Concat(others));
+    }
+
+    /// <summary>Save, undo, reset, load and clear, on a scratch slot that is
+    /// empty at the start, and left empty. The preset's name is set before the
+    /// save and has to come back with it.</summary>
+    private void PresetSteps(FlashBackup backup, int scratch)
+    {
+        var d = _d;
+        var bulk0 = backup.Image!;
+        var slot = (ushort)scratch;
+        var scratchName0 = ReadData(VC.STORE.PRESET_NAME, slot);
+        var named = Name32("Sweep Scratch");
+        // The loudness reference is the sound the steps change and look for: a
+        // marker written over it shows when the main loop has applied a reset or
+        // a load (the SET only queues them).
+        var refStart = ReadData(VC.DYN.LOUDNESS_REF);
+        bool markers = refStart != null && Implemented(VC.DYN.LOUDNESS_REF, set: true);
+        bool ChangedFlag() => d.GetSaveState()?.Has(SaveFlags.SoundChanged) == true;
+        byte[]? Mark(params float?[] avoid)
+        {
+            if (!markers) return null;
+            var marker = F32(Marker(avoid));
+            d.SetAndWait(VC.DYN.LOUDNESS_REF, 0, marker);
+            ReadUntil(VC.DYN.LOUDNESS_REF, 0, marker);
+            return marker;
+        }
+
+        // A sound change raises the changed flag, a save clears it, counts and
+        // makes the slot active, and the name set before it is still there.
+        FlashCheck("SetPresetName", VC.STORE.PRESET_NAME, slot, named, () => d.SetPresetName(scratch, "Sweep Scratch"));
+        Mark(F32At(refStart));
+        if (markers && d.WaitForSaveState(TimeSpan.FromSeconds(3), st => st.Has(SaveFlags.SoundChanged)) == null)
+            Fail("a change to the sound did not raise the changed flag");
+        var refSaved = ReadData(VC.DYN.LOUDNESS_REF);
+        var before = d.GetSaveState();
+        byte status = d.SavePreset(scratch);
+        var after = d.GetSaveState();
+        if (status != PresetResult.Ok || !WaitForSlot(scratch, occupied: true))
+        {
+            Fail($"SavePreset({scratch}): status {status}");
+            return;
+        }
+        _flashOK.Add(VC.STORE.PRESET_SAVE.Id);
+        if (after is not { } a || before is not { } b || a.Saves <= b.Saves) Fail($"a save did not raise the save count: {before?.Saves} -> {after?.Saves}");
+        if (after?.Has(SaveFlags.SoundChanged) != false) Fail("a save did not clear the changed flag");
+        if (!WaitActive(scratch, 2)) Fail("a save makes the slot active");
+        if (!Same(ReadData(VC.STORE.PRESET_NAME, slot), named)) Fail($"the preset name after the save: {Hex(ReadData(VC.STORE.PRESET_NAME, slot))}");
+
+        // Undo of the save empties the slot again (it was empty before); the
+        // slot is active, so its sound plays on, flagged as changed.
+        var offered = d.GetPresetUndo();
+        if (offered != new PresetUndo(true, scratch)) Fail($"after a save, PRESET_UNDO offers {offered}");
+        else
+        {
+            var undone = d.UndoPreset(offered.Value);
+            bool empty = WaitForSlot(scratch, occupied: false);
+            if (undone == PresetUndoResult.Done && empty && d.GetPresetUndo() == null && ChangedFlag()
+                && Same(ReadData(VC.STORE.PRESET_NAME, slot), named))
+            {
+                _flashOK.Add(VC.STORE.PRESET_UNDO.Id);
+                Log("  PRESET_UNDO: undoing the first save emptied the slot and flagged the sound as changed");
+            }
+            else Fail($"UndoPreset of the save: {undone}, slot empty {empty}, undo left {d.GetPresetUndo()}, changed {ChangedFlag()}");
+            // The same sound goes in again.
+            status = d.SavePreset(scratch);
+            if (status != PresetResult.Ok || !WaitForSlot(scratch, occupied: true))
+            {
+                Fail($"SavePreset({scratch}) after the undo: status {status}");
+                return;
+            }
+        }
+
+        // A reset puts the sound back to its defaults and marks it changed;
+        // presets, pins, input and volumes stay.
+        var dirSaved = Directory_();
+        var kept = Untouched();
+        status = d.ResetSound();
+        bool flagged = d.WaitForSaveState(TimeSpan.FromSeconds(5), st => st.Has(SaveFlags.SoundChanged)) != null;
+        bool applied = !markers || WaitChanged(VC.DYN.LOUDNESS_REF, refSaved!);
+        MuteAndQuiet();
+        if (status == FlashResult.Ok && flagged && applied && Same(Directory_(), dirSaved) && Untouched() == kept
+            && Same(ReadData(VC.STORE.PRESET_NAME, slot), named))
+        {
+            _flashOK.Add(VC.STORE.RESET_SOUND.Id);
+            Log("  RESET_SOUND: defaults applied and the sound flagged as changed; presets, pins, input and volumes unchanged");
+        }
+        else Fail($"ResetSound: status {status}, flagged {flagged}, applied {applied}, directory {(Same(Directory_(), dirSaved) ? "same" : "CHANGED")}, "
+            + $"pins and volumes {(Untouched() == kept ? "same" : "CHANGED")}");
+
+        // A load brings the saved sound back (a marker written over it shows
+        // when the main loop has applied the load) and clears the changed flag.
+        var marker2 = Mark(F32At(refSaved), F32At(ReadData(VC.DYN.LOUDNESS_REF)));
+        status = d.LoadPreset(scratch);
+        bool loaded = (marker2 == null || Same(ReadUntil(VC.DYN.LOUDNESS_REF, 0, refSaved!, 5), refSaved)) && WaitActive(scratch);
+        if (status == PresetResult.Ok && loaded && !ChangedFlag() && ReadData(VC.STORE.ALL_PARAMS) is { } img)
+        {
+            _flashOK.Add(VC.STORE.PRESET_LOAD.Id);
+            Log($"  scratch preset loaded (applied); {bulk0.Zip(img).Count(z => z.First != z.Second)} bytes differ from the start "
+                + "(the mutes and master volume set for the pass)");
+        }
+        else Fail($"LoadPreset({scratch}): status {status}, applied {loaded}, changed flag {ChangedFlag()}");
+
+        // A clear empties the slot and its name, and can be undone: the preset
+        // comes back with its name.
+        status = d.DeletePreset(scratch);
+        if (status == PresetResult.Ok && WaitForSlot(scratch, occupied: false)) _flashOK.Add(VC.STORE.PRESET_DELETE.Id);
+        else Fail($"DeletePreset({scratch}): status {status}");
+        if (ReadData(VC.STORE.PRESET_NAME, slot) is { } cleared && cleared.Any(x => x != 0)) Fail($"the name after a clear: {Hex(cleared)}");
+        offered = d.GetPresetUndo();
+        if (offered != new PresetUndo(false, scratch)) Fail($"after a clear, PRESET_UNDO offers {offered}");
+        else
+        {
+            var undone = d.UndoPreset(offered.Value);
+            if (undone == PresetUndoResult.Done && WaitForSlot(scratch, occupied: true) && Same(ReadData(VC.STORE.PRESET_NAME, slot), named))
+                Log("  PRESET_UNDO: undoing the clear brought the preset back with its name");
+            else Fail($"UndoPreset of the clear: {undone}, name {Hex(ReadData(VC.STORE.PRESET_NAME, slot))}");
+            status = d.DeletePreset(scratch);
+            if (status != PresetResult.Ok || !WaitForSlot(scratch, occupied: false)) Fail($"DeletePreset({scratch}) after the undo: status {status}");
+        }
+        if (scratchName0 != null && !Same(ReadData(VC.STORE.PRESET_NAME, slot), scratchName0))
+            Restore(VC.STORE.PRESET_NAME, slot, scratchName0, "PRESET_NAME of the scratch slot");
     }
 }

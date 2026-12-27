@@ -3,26 +3,19 @@ using System;
 namespace DSPiConsole.Core.Models;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Control Surfaces + IR remote (firmware control_surfaces.h; caps v20, config v2,
-// IR config v2, group/macro config v1). Physical GPIO controls (buttons, switches,
-// pots, encoders, LEDs, PWM LEDs), an IR receiver with learned remote commands, and
-// an I2C character/OLED display, each bound to a DSP "noun" (parameter) + "action"
-// (verb). Caps v9 adds target groups (one control drives a named set of channels)
-// and macros (a button fires a short sequence of delayed steps); caps v10 adds the
-// display component, grouped IR commands and four nouns; v11 per-line display
-// alignment, v12 a per-LED brightness ceiling, v13 display level bars; v14-v16
-// the subharmonic synthesizer nouns, v17/v18 aux outputs (named here, configured
-// in a later release), v19 the tube nouns and v20 the output limiter nouns with
-// the MS_LOG unit; v21/v22 Save Preset and Target Latency, v23 the Bluetooth
-// transport triggers and v24 the Bluetooth now-playing items (text nouns shown
-// by display pages only) and the display's text scroll speed. All wire structs
-// are packed, little-endian.
+// Control Surfaces + IR remote (firmware control_surfaces.h, caps v27 and later).
+// Physical GPIO controls (buttons, switches, pots, encoders, LEDs, PWM LEDs, aux
+// outputs), an IR receiver with learned remote commands, an I2C character/OLED
+// display and macros, each bound to a DSP "noun" (parameter), an "action" (verb)
+// and, where the noun belongs to channels, the set of channels it acts on. All
+// wire structs are packed, little-endian, and the device stores every write by
+// itself.
 //
 // The whole editor is CAPS-DRIVEN: the firmware serves a capabilities header, a
-// per-type action/pin table, and a per-noun descriptor table over 0x86; the host
-// builds its pickers from those rather than hardcoding the noun/type tables (they
-// are append-only and versioned). Only a client-side display-name table for nouns
-// is baked in here (the wire format carries no strings for them).
+// per-type action/pin table and a per-noun descriptor table; the host builds its
+// pickers from those rather than hardcoding the noun/type tables (they are
+// append-only and versioned). Only a client-side display-name table for nouns is
+// baked in here (the wire format carries no strings for them).
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// <summary>Physical control component (firmware CsType). Index into the caps
@@ -123,7 +116,10 @@ public enum CsNoun : byte
     BtPlaying = 90,     // bool, read-only
     BtProgress = 91,    // continuous percent 0..100, read-only
     BtNowPlaying = 92,  // text, two lines; its bar plots BtProgress
-    BtTrack = 93        // text, two lines
+    BtTrack = 93,       // text, two lines
+    WifiStatus = 94,    // text
+    // caps v27: switch a wireless input. A record naming one is set over USB only.
+    BtEnable = 99, AirplayEnable = 100
 }
 
 /// <summary>Verb a control performs (firmware CsAction). Value = bit position;
@@ -157,11 +153,10 @@ public enum CsFlags : byte
     Wrap = 0x04,     // enum STEP/INC/DEC wraps around
     Accel = 0x08,    // encoder only: fast rotation multiplies step
     Repeat = 0x10,   // button INC/DEC on press: auto-repeat while held
-    // caps v9. Group re-reads `target` as a group index; the two modifiers
-    // require it and the firmware rejects them without it.
-    Group = 0x20,
-    LinkAbs = 0x40,  // grouped pot ADJUST: drive members identical, not offset-preserving
-    GroupAll = 0x80  // grouped IND_EQUALS/IND_ABOVE: lit when every member matches, not any
+    // 0x20 is refused (it marked a channel group before caps v27). The two below
+    // are refused on a record with fewer than two channels.
+    MatchAbs = 0x40,   // pot ADJUST: drive the channels identical, not offset-preserving
+    RequireAll = 0x80  // IND_EQUALS/IND_ABOVE: lit when every channel matches, not any
 }
 
 /// <summary>Noun value shape (firmware CS_KIND_*).</summary>
@@ -180,10 +175,12 @@ public enum CsUnit : byte
     None = 0, Db = 1, Hz = 2, Q = 3, Percent = 4, Ms = 5,
     /// <summary>caps v20: plain integer ms, log stepping (step in 8.8 octaves),
     /// for spans past 8.8's 127 ms.</summary>
-    MsLog = 6
+    MsLog = 6,
+    /// <summary>caps v26: plain integer kbit/s, linear stepping.</summary>
+    Kbps = 7
 }
 
-/// <summary>What a noun's <c>target</c> addresses (firmware CS_TARGET_*).</summary>
+/// <summary>What a noun's <c>targets</c> bits address (firmware CS_TARGET_*).</summary>
 public enum CsTarget : byte
 {
     None = 0, InputCh = 1, OutputCh = 2, DspCh = 3, DspBand = 4,
@@ -197,20 +194,12 @@ public enum CsPinClass : byte { Any = 0, Adc = 1 }
 /// <summary>IR protocol of a learned code (firmware CS_IR_PROTO_*).</summary>
 public enum CsIrProto : byte { None = 0, Nec = 1, Rc5 = 2, Rc6 = 3, Hash = 4 }
 
-/// <summary>REQ_CS_IR_LEARN wValue action.</summary>
-public static class CsIrLearnAction
-{
-    public const ushort Cancel = 0;
-    public const ushort Arm = 1;
-    public const ushort Read = 2;
-}
-
 /// <summary>IR learn engine state (firmware CS_IR_LEARN_*).</summary>
 public enum CsIrLearnState : byte { Idle = 0, Armed = 1, Done = 2, Timeout = 3 }
 
 /// <summary>Control-surface deferred-apply status codes. 0x00..0x05 reuse the
-/// shared PIN_CONFIG_* namespace (see Usb PinConfigResult); 0x10..0x1E are the
-/// CS extension.</summary>
+/// shared PIN_CONFIG_* namespace (see Usb PinConfigResult); 0x10 and up are the
+/// CS extension; 0xFE and 0xFF are this app's own.</summary>
 public static class CsStatus
 {
     public const byte Success = 0x00;      // PIN_CONFIG_SUCCESS
@@ -229,10 +218,8 @@ public static class CsStatus
     public const byte PwmConflict = 0x19;
     public const byte EventInUse = 0x1A;
     public const byte Busy = 0x1B;
-    public const byte FlashError = 0x1C;
     public const byte IrInUse = 0x1D;
     public const byte NoIr = 0x1E;
-    public const byte InvalidGroup = 0x1F;  // v9: group empty, out of range, or kind-mismatched
     public const byte InvalidMacro = 0x20;  // v9: bad macro index or step count
     public const byte InvalidStep = 0x21;   // v9: macro step record invalid
     public const byte DisplayInUse = 0x22;  // v10: another slot already holds the display
@@ -240,6 +227,14 @@ public static class CsStatus
     public const byte I2cInUse = 0x24;      // v10: that I2C instance belongs to the control interface
     public const byte InvalidPage = 0x25;   // v10: display config or page record invalid
     public const byte InvalidAux = 0x26;    // v17: target slot is not an aux output (or the wrong kind)
+    public const byte InvalidTrigger = 0x27;  // v28: a trigger or condition the device cannot use
+    public const byte ConditionFalse = 0x28;  // v28: a macro run by hand whose conditions do not hold
+
+    /// <summary>App-local: the record names a function that may be set up over USB
+    /// only, and this link is not USB.</summary>
+    public const byte WiredOnly = 0xFE;
+    /// <summary>App-local: the transfer failed, so nothing is known to have changed.</summary>
+    public const byte TransferFailed = 0xFF;
 
     /// <summary>Human-readable message for a CS status code.</summary>
     public static string Message(byte code) => code switch
@@ -254,15 +249,13 @@ public static class CsStatus
         InvalidValue => "Invalid value",
         PinNotAdc => "This control needs an ADC pin (GPIO 26–28)",
         Pending => "Applying…",
-        InvalidTarget => "Invalid channel/band target",
+        InvalidTarget => "A selected channel or band is not available for this function",
         InvalidEvent => "Invalid button event",
         PwmConflict => "PWM slice already driven by another LED",
         EventInUse => "That button gesture is already bound on this pin",
         Busy => "Device busy — try again",
-        FlashError => "Flash write failed",
         IrInUse => "An IR receiver is already configured",
         NoIr => "No IR receiver is active",
-        InvalidGroup => "Group is empty or doesn't match this parameter's channels",
         InvalidMacro => "Invalid macro",
         InvalidStep => "Invalid macro step",
         DisplayInUse => "A display is already configured",
@@ -270,6 +263,10 @@ public static class CsStatus
         I2cInUse => "That I2C bus belongs to the external control interface",
         InvalidPage => "Invalid display setting or page",
         InvalidAux => "That slot does not hold an aux output of this kind",
+        InvalidTrigger => "A trigger or condition isn't valid on this device",
+        ConditionFalse => "Not run: its conditions are not met right now",
+        WiredOnly => "This can only be set up over USB. Connect the DSPi by USB and try again",
+        TransferFailed => "Failed to apply the change",
         _ => $"Error 0x{code:X2}"
     };
 }
@@ -279,23 +276,27 @@ public static class CsLimits
 {
     public const int MaxBindings = 16;
     public const int MaxIrCommands = 16;   // caps v6 doubled the table from 8
-    public const int MaxGroups = 8;        // caps v9
     public const int MaxMacros = 8;        // caps v9
     public const int MaxMacroSteps = 8;    // caps v9
     public const int MaxDisplayPages = 16; // caps v10
+    public const int MaxAutoEvents = 3;     // caps v28, per automation
+    public const int MaxAutoConditions = 3; // caps v28
     public const int NameLen = 32;          // per-slot name buffer, NUL-terminated
+    public const int PageLabelBytes = 18;   // display page label, UTF-8, without its NUL
+    /// <summary>The first caps version whose records hold a channel mask, and the
+    /// only record layout this app reads or writes.</summary>
+    public const int MinCapsVersion = 27;
+    /// <summary>The first caps version with triggers for macros.</summary>
+    public const int AutomationsCapsVersion = 28;
     public const byte GpioUnused = 0xFF;
-    public const ushort CapsAll = 0xFFFF;   // 0x86 wValue selecting the caps header
-    public const byte LastSlotSave = 0xFF;  // CsStatusPacket.LastSlot for save/revert
     public const byte LastSlotIrFlag = 0x80;// high bit of LastSlot marks an IR sub-slot
-    public const byte LastSlotGroupFlag = 0x40; // v9: LastSlot tag for a group SET
     public const byte LastSlotMacroFlag = 0x60; // v9: LastSlot tag for a macro header/step SET
+    public const byte LastSlotAutoFlag = 0x70;  // v28: LastSlot tag for a trigger SET
     /// <summary>v10: LastSlot tag for a display SET — bare for the config,
     /// 0x50 | page for one page. The config and page 0 therefore share a byte,
     /// which is only unambiguous while one display write is in flight.</summary>
     public const byte LastSlotDisplayFlag = 0x50;
     public const byte MacroIdle = 0xFF;     // CsExtStatusPacket.MacroRunning when nothing runs
-    public const ushort MacroFireCancel = 0xFFFF; // 0x25 wValue cancelling the running macro
     public const byte NdfDeferred = 0x01;   // CsNounDesc.dflags
     /// <summary>caps v24: a display page may show the noun although its action
     /// mask is 0 (the Bluetooth now-playing text).</summary>
@@ -314,6 +315,8 @@ public static class CsLimits
     /// <c>on_delay</c>/<c>off_delay</c> pair is in 0.1 s units.</summary>
     public const double MacroDelayUnitSeconds = 0.01;
     public const double IndicatorDelayUnitSeconds = 0.1;
+    /// <summary>A trigger's <c>hold_off</c> and <c>release</c>.</summary>
+    public const double TriggerDelayUnitSeconds = 0.01;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -332,7 +335,7 @@ public static class CsWire
     public static bool UnitStepsInOctaves(CsUnit u) => u is CsUnit.Hz or CsUnit.Q or CsUnit.MsLog;
 
     /// <summary>Encode a value/range operand for a noun's unit. DB/Q/PERCENT/MS
-    /// use 8.8; NONE, HZ and MS_LOG are plain integers.</summary>
+    /// use 8.8; NONE, HZ, MS_LOG and KBPS are plain integers.</summary>
     public static short EncodeValue(double v, CsUnit u) =>
         (short)Math.Round(UnitIsFixedPoint(u) ? v * 256.0 : v);
 
@@ -340,8 +343,8 @@ public static class CsWire
         UnitIsFixedPoint(u) ? raw / 256.0 : raw;
 
     /// <summary>Encode a step operand. Everything except NONE is scaled ×256 —
-    /// for HZ/Q the value is in octaves (256 = 1 octave); for DB/PERCENT/MS it is
-    /// a linear dB/%/ms step. NONE (bool/enum) is a plain position count.</summary>
+    /// for HZ/Q the value is in octaves (256 = 1 octave); for DB/PERCENT/MS/KBPS it is
+    /// a linear step in the unit. NONE (bool/enum) is a plain position count.</summary>
     public static short EncodeStep(double v, CsUnit u) =>
         (short)Math.Round(u == CsUnit.None ? v : v * 256.0);
 
@@ -355,6 +358,7 @@ public static class CsWire
         CsUnit.Q => "Q",
         CsUnit.Percent => "%",
         CsUnit.Ms or CsUnit.MsLog => "ms",
+        CsUnit.Kbps => "kbps",
         _ => ""
     };
 
@@ -365,24 +369,22 @@ public static class CsWire
         CsUnit.Hz or CsUnit.Q or CsUnit.MsLog => 1.0 / 12.0,  // 1/12 octave
         CsUnit.Ms => 0.1,                     // caps v4: ms detents are finer
         CsUnit.None => 1,                     // one enum position
-        _ => 1                                // 1 dB / 1 %
+        _ => 1                                // 1 dB / 1 % / 1 kbps
     };
 
-    /// <summary>Write a NUL-terminated 32-byte name field (group / macro records).
-    /// Truncated to 31 UTF-8 bytes so the terminator always fits.</summary>
-    public static void WriteName(string name, byte[] dest, int offset)
+    /// <summary>Write a NUL-terminated name field of <paramref name="size"/> bytes,
+    /// cut at a character so the terminator always fits.</summary>
+    public static void WriteName(string name, byte[] dest, int offset, int size = CsLimits.NameLen)
     {
         if (string.IsNullOrEmpty(name)) return;
-        var raw = System.Text.Encoding.UTF8.GetBytes(name);
-        int len = Math.Min(raw.Length, CsLimits.NameLen - 1);
-        Array.Copy(raw, 0, dest, offset, len);
+        System.Text.Encoding.UTF8.GetBytes(ChannelNameLimit.Fit(name, size - 1)).CopyTo(dest, offset);
     }
 
-    /// <summary>Read a NUL-terminated 32-byte name field.</summary>
-    public static string ReadName(byte[] src, int offset)
+    /// <summary>Read a NUL-terminated name field of <paramref name="size"/> bytes.</summary>
+    public static string ReadName(byte[] src, int offset, int size = CsLimits.NameLen)
     {
         int end = offset;
-        int limit = Math.Min(src.Length, offset + CsLimits.NameLen);
+        int limit = Math.Min(src.Length, offset + size);
         while (end < limit && src[end] != 0) end++;
         return System.Text.Encoding.UTF8.GetString(src, offset, end - offset);
     }
@@ -656,6 +658,15 @@ public static class CsNounInfo
         return list;
     }
 
+    /// <summary>Nouns a trigger or condition can watch: those an indicator can show,
+    /// less the running macro, which the firmware refuses in a term.</summary>
+    public static List<int> WatchableNouns(IReadOnlyList<CsNounDesc?> descs)
+    {
+        var list = BindableNouns(descs, (1 << (int)CsAction.IndEquals) | (1 << (int)CsAction.IndAbove) | (1 << (int)CsAction.IndLevel));
+        list.Remove((int)CsNoun.Macro);
+        return list;
+    }
+
     /// <summary>Nouns a display page can show: every displayable noun but the
     /// three display nouns and the trigger-only ones, which have no value to show
     /// (caps v24 refuses them; hidden on every version). The macro noun stays: its
@@ -680,6 +691,10 @@ public static class CsNounInfo
     /// the list no longer offers; it still reads by name so it can be replaced.</summary>
     public static string DisplayPageNounLabel(int noun) => Name(noun).Replace("Frequency", "Freq");
 
+    /// <summary>Whether the device takes a record naming this noun, or runs a macro
+    /// holding one, over USB alone (firmware <c>cs_noun_usb_only()</c>).</summary>
+    public static bool UsbOnly(int noun) => (CsNoun)noun is CsNoun.BtEnable or CsNoun.AirplayEnable;
+
     /// <summary>The noun whose range a page's bar plots. Now Playing borrows the
     /// track progress (firmware <c>disp_bar_noun()</c>); its descriptor cannot say so.</summary>
     public static int BarNoun(int noun, IReadOnlyList<CsNounDesc?> descs) =>
@@ -690,9 +705,8 @@ public static class CsNounInfo
 
     /// <summary>Whether a page may carry a level bar (caps v13): the firmware
     /// accepts it only when the bar noun is continuous with a non-empty range.</summary>
-    public static bool BarAllowed(int noun, IReadOnlyList<CsNounDesc?> descs, bool barSupported)
+    public static bool BarAllowed(int noun, IReadOnlyList<CsNounDesc?> descs)
     {
-        if (!barSupported) return false;
         int bar = BarNoun(noun, descs);
         if (bar < 0 || bar >= descs.Count || descs[bar] is not { } nd) return false;
         return nd.Kind == CsKind.Continuous && nd.Max > nd.Min;
@@ -707,9 +721,9 @@ public static class CsNounInfo
 // Wire structs
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// <summary>The 24-byte CsBinding wire struct (REQ_SET/GET_CS_BINDING). A
-/// default (all-zero) instance is the "cleared slot" blob (type = None). A
-/// configured single-pin binding must set <see cref="Gpio1"/> to 0xFF.</summary>
+/// <summary>The 24-byte CsBinding wire struct (CS.BINDING). A default (all-zero)
+/// instance is the "cleared slot" blob (type = None). A configured single-pin
+/// binding must set <see cref="Gpio1"/> to 0xFF.</summary>
 public sealed class CsBinding
 {
     public const int WireSize = 24;
@@ -720,35 +734,36 @@ public sealed class CsBinding
     public CsFlags Flags;       // @3
     public byte Gpio0;          // @4  primary GPIO
     public byte Gpio1 = CsLimits.GpioUnused; // @5  second GPIO (encoder); 0xFF = single-pin
-    public byte Event;          // @6  CsEvent (buttons); 0 otherwise
-    public byte Target;         // @7  channel address
-    public byte Index;          // @8  filter band (DSP_BAND nouns)
-    /// <summary>@9 caps v12: brightness ceiling as a percentage of full duty
-    /// (1..100; 0 = unset = full), carved from the byte that was reserved. It
-    /// scales the computed duty rather than clipping it, so an IND_LEVEL meter
-    /// keeps its whole sweep and only its top end moves. LedPwm only — the
-    /// firmware rejects a non-zero value on any other type, as a pre-v12 device
-    /// does for any value at all.</summary>
+    /// <summary>@6 bit n = channel n in the noun's own target space. 0 on an
+    /// untargeted noun or a container; on a targeted noun 0 is refused in a write,
+    /// but the device may hold such a record: an idle one whose channel group was
+    /// empty when the firmware converted it.</summary>
+    public ushort Targets;
+    public byte Event;          // @8  CsEvent (buttons); 0 otherwise
+    public byte Index;          // @9  filter band (DSP_BAND nouns), display model
+    /// <summary>@10 caps v12: brightness ceiling as a percentage of full duty
+    /// (1..100; 0 = unset = full). It scales the computed duty rather than clipping
+    /// it, so an IND_LEVEL meter keeps its whole sweep and only its top end moves.
+    /// LedPwm only: the firmware rejects a non-zero value on any other type.</summary>
     public byte BaseBright;
-    public short Value;         // @10 SET/MOMENTARY / IND comparand (unit-encoded)
-    public short Step;          // @12 STEP/INC/DEC size; 0 = unit default
-    public short RangeMin;      // @14 pot/IND_LEVEL span low; both 0 = full range
-    public short RangeMax;      // @16 pot/IND_LEVEL span high
-    public ushort OnDelay;      // @18 caps v8: TON filter, 0.1 s units (LED IND_EQUALS/IND_ABOVE only)
-    public ushort OffDelay;     // @20 caps v8: TOF filter, same units and rules
-    /// <summary>@22 caps v18: type extras, <see cref="CsAuxExtras"/> on an aux
+    /// <summary>@11 caps v18: type extras, <see cref="CsAuxExtras"/> on an aux
     /// slot; every other type writes 0.</summary>
     public byte Extras;
-    // @23 reserved2
+    public short Value;         // @12 SET/MOMENTARY / IND comparand (unit-encoded)
+    public short Step;          // @14 STEP/INC/DEC size; 0 = unit default
+    public short RangeMin;      // @16 pot/IND_LEVEL span low; both 0 = full range
+    public short RangeMax;      // @18 pot/IND_LEVEL span high
+    public ushort OnDelay;      // @20 caps v8: TON filter, 0.1 s units (LED IND_EQUALS/IND_ABOVE only)
+    public ushort OffDelay;     // @22 caps v8: TOF filter, same units and rules
 
     /// <summary>Either aux output type (caps v18).</summary>
     public bool IsAux => Type is CsType.AuxOut or CsType.AuxPwm;
 
-    public bool IsConfigured => Type != CsType.None;
+    /// <summary>A type that carries no function of its own: its records live
+    /// elsewhere (IR, display) or name it as their target (aux).</summary>
+    public bool IsContainer => IsAux || Type is CsType.Ir or CsType.Display;
 
-    /// <summary>True when <see cref="Target"/> is a group index rather than a
-    /// channel (caps v9).</summary>
-    public bool IsGrouped => (Flags & CsFlags.Group) != 0;
+    public bool IsConfigured => Type != CsType.None;
 
     /// <summary>A fresh cleared-slot binding (gpio1 = 0 so the blob is all-zero).</summary>
     public static CsBinding Cleared() => new() { Gpio1 = 0 };
@@ -762,17 +777,17 @@ public sealed class CsBinding
         b[3] = (byte)Flags;
         b[4] = Gpio0;
         b[5] = Gpio1;
-        b[6] = Event;
-        b[7] = Target;
-        b[8] = Index;
-        b[9] = BaseBright;
-        BitConverter.GetBytes(Value).CopyTo(b, 10);
-        BitConverter.GetBytes(Step).CopyTo(b, 12);
-        BitConverter.GetBytes(RangeMin).CopyTo(b, 14);
-        BitConverter.GetBytes(RangeMax).CopyTo(b, 16);
-        BitConverter.GetBytes(OnDelay).CopyTo(b, 18);
-        BitConverter.GetBytes(OffDelay).CopyTo(b, 20);
-        b[22] = Extras;
+        BitConverter.GetBytes(Targets).CopyTo(b, 6);
+        b[8] = Event;
+        b[9] = Index;
+        b[10] = BaseBright;
+        b[11] = Extras;
+        BitConverter.GetBytes(Value).CopyTo(b, 12);
+        BitConverter.GetBytes(Step).CopyTo(b, 14);
+        BitConverter.GetBytes(RangeMin).CopyTo(b, 16);
+        BitConverter.GetBytes(RangeMax).CopyTo(b, 18);
+        BitConverter.GetBytes(OnDelay).CopyTo(b, 20);
+        BitConverter.GetBytes(OffDelay).CopyTo(b, 22);
         return b;
     }
 
@@ -787,17 +802,17 @@ public sealed class CsBinding
             Flags = (CsFlags)d[3],
             Gpio0 = d[4],
             Gpio1 = d[5],
-            Event = d[6],
-            Target = d[7],
-            Index = d[8],
-            BaseBright = d[9],
-            Value = BitConverter.ToInt16(d, 10),
-            Step = BitConverter.ToInt16(d, 12),
-            RangeMin = BitConverter.ToInt16(d, 14),
-            RangeMax = BitConverter.ToInt16(d, 16),
-            OnDelay = BitConverter.ToUInt16(d, 18),
-            OffDelay = BitConverter.ToUInt16(d, 20),
-            Extras = d[22],
+            Targets = BitConverter.ToUInt16(d, 6),
+            Event = d[8],
+            Index = d[9],
+            BaseBright = d[10],
+            Extras = d[11],
+            Value = BitConverter.ToInt16(d, 12),
+            Step = BitConverter.ToInt16(d, 14),
+            RangeMin = BitConverter.ToInt16(d, 16),
+            RangeMax = BitConverter.ToInt16(d, 18),
+            OnDelay = BitConverter.ToUInt16(d, 20),
+            OffDelay = BitConverter.ToUInt16(d, 22),
         };
     }
 
@@ -816,31 +831,26 @@ public sealed class CsBinding
     }
 }
 
-/// <summary>The 16-byte IrCommand wire struct (REQ_SET/GET_CS_IR_CMD). A
-/// button-shaped command fired by a learned code instead of a GPIO edge. There
-/// is no gpio/event field — the receiver's pin lives on the container CsBinding
-/// (CS_TYPE_IR). An occupied sub-slot with <see cref="Code"/> == 0 is rejected.</summary>
+/// <summary>The 16-byte IrCommand wire struct (CS.IR_CMD). A button-shaped command
+/// fired by a learned code instead of a GPIO edge. There is no gpio/event field:
+/// the receiver's pin lives on the container CsBinding (CS_TYPE_IR). An occupied
+/// sub-slot with <see cref="Code"/> == 0 is rejected.</summary>
 public sealed class IrCommand
 {
     public const int WireSize = 16;
 
     public byte Noun;           // @0  CsNoun
     public byte Action;         // @1  CsAction (button subset: Inc/Dec/Toggle/Set/Trigger/Momentary)
-    public CsFlags Flags;       // @2  Wrap | Repeat, plus Group since caps v10
-    public byte Target;         // @3  channel address, or a group index under Group
-    public byte Index;          // @4  filter band
-    public CsIrProto Proto;     // @5  0 = empty sub-slot
+    public CsFlags Flags;       // @2  Wrap | Repeat
+    public byte Index;          // @3  filter band
+    public ushort Targets;      // @4  channel bits, as CsBinding.Targets
     public short Value;         // @6  SET/MOMENTARY target (unit-encoded)
     public short Step;          // @8  INC/DEC size; 0 = unit default
-    // @10,11 reserved
+    public CsIrProto Proto;     // @10 0 = empty sub-slot
+    // @11 reserved
     public uint Code;           // @12 learned code, LE; 0 = never learned
 
     public bool IsConfigured => Proto != CsIrProto.None;
-
-    /// <summary>True when <see cref="Target"/> is a group index rather than a
-    /// channel (caps v10). A pre-v10 firmware rejects the record at validation,
-    /// so such a sub-slot simply loads inactive there.</summary>
-    public bool IsGrouped => (Flags & CsFlags.Group) != 0;
 
     public byte[] ToBytes()
     {
@@ -848,12 +858,11 @@ public sealed class IrCommand
         b[0] = Noun;
         b[1] = Action;
         b[2] = (byte)Flags;
-        b[3] = Target;
-        b[4] = Index;
-        b[5] = (byte)Proto;
+        b[3] = Index;
+        BitConverter.GetBytes(Targets).CopyTo(b, 4);
         BitConverter.GetBytes(Value).CopyTo(b, 6);
         BitConverter.GetBytes(Step).CopyTo(b, 8);
-        // b[10],b[11] reserved
+        b[10] = (byte)Proto;
         BitConverter.GetBytes(Code).CopyTo(b, 12);
         return b;
     }
@@ -866,11 +875,11 @@ public sealed class IrCommand
             Noun = d[0],
             Action = d[1],
             Flags = (CsFlags)d[2],
-            Target = d[3],
-            Index = d[4],
-            Proto = (CsIrProto)d[5],
+            Index = d[3],
+            Targets = BitConverter.ToUInt16(d, 4),
             Value = BitConverter.ToInt16(d, 6),
             Step = BitConverter.ToInt16(d, 8),
+            Proto = (CsIrProto)d[10],
             Code = BitConverter.ToUInt32(d, 12),
         };
     }
@@ -893,68 +902,7 @@ public sealed class IrCommand
         : "Not learned";
 }
 
-/// <summary>The 40-byte CsGroup wire struct (REQ_SET/GET_CS_GROUP; caps v9). A
-/// named set of channels one control addresses as a unit. <see cref="Kind"/> 0
-/// marks the slot empty, and the firmware then requires the whole record to be
-/// zero, so <see cref="Cleared"/> is the only legal clear payload.</summary>
-public sealed class CsGroup
-{
-    public const int WireSize = 40;
-
-    public CsTarget Kind;       // @0  InputCh / OutputCh / DspCh; None = empty slot
-    // @1..3 reserved
-    public uint MemberMask;     // @4  bit N = channel N of the kind's space
-    public string Name = "";    // @8  32 bytes, NUL-terminated
-
-    public bool IsConfigured => Kind != CsTarget.None && MemberMask != 0;
-
-    /// <summary>Number of channels in the group.</summary>
-    public int MemberCount
-    {
-        get
-        {
-            int n = 0;
-            for (uint m = MemberMask; m != 0; m &= m - 1) n++;
-            return n;
-        }
-    }
-
-    public static CsGroup Cleared() => new();
-
-    public byte[] ToBytes()
-    {
-        var b = new byte[WireSize];
-        b[0] = (byte)Kind;
-        BitConverter.GetBytes(MemberMask).CopyTo(b, 4);
-        CsWire.WriteName(Name, b, 8);
-        return b;
-    }
-
-    public static CsGroup? FromBytes(byte[] d)
-    {
-        if (d == null || d.Length < WireSize) return null;
-        return new CsGroup
-        {
-            Kind = (CsTarget)d[0],
-            MemberMask = BitConverter.ToUInt32(d, 4),
-            Name = CsWire.ReadName(d, 8),
-        };
-    }
-
-    public CsGroup Clone() => (CsGroup)MemberwiseClone();
-
-    public bool WireEquals(CsGroup other)
-    {
-        if (other == null) return false;
-        var a = ToBytes();
-        var b = other.ToBytes();
-        for (int i = 0; i < WireSize; i++)
-            if (a[i] != b[i]) return false;
-        return true;
-    }
-}
-
-/// <summary>The 12-byte CsMacroStep wire struct (REQ_SET_CS_MACRO_STEP; caps v9).
+/// <summary>The 12-byte CsMacroStep wire struct (CS.MACRO_STEP; caps v9).
 /// A stripped, button-shaped binding fired by the sequencer after
 /// <see cref="PreDelay"/>. An all-zero record is an empty step (skipped).</summary>
 public sealed class CsMacroStep
@@ -963,10 +911,9 @@ public sealed class CsMacroStep
 
     public byte Noun;           // @0  CsNoun (never Macro — no nesting)
     public byte Action;         // @1  CsAction: Set / Toggle / Inc / Dec / Trigger
-    public CsFlags Flags;       // @2  Wrap | Group only
-    public byte Target;         // @3  channel, or group index when Group is set
-    public byte Index;          // @4  filter band for DSP_BAND nouns
-    // @5 reserved
+    public CsFlags Flags;       // @2  Wrap only
+    public byte Index;          // @3  filter band for DSP_BAND nouns
+    public ushort Targets;      // @4  channel bits, as CsBinding.Targets
     public short Value;         // @6  as CsBinding.Value
     public short Step;          // @8  INC/DEC size; 0 = unit default
     public ushort PreDelay;     // @10 delay before this step runs, 10 ms units
@@ -974,10 +921,8 @@ public sealed class CsMacroStep
     /// <summary>An empty step is the all-zero record. Noun 0 with action 0
     /// (ADJUST, which no step may use) never occurs in a written step.</summary>
     public bool IsConfigured =>
-        Noun != 0 || Action != 0 || Flags != CsFlags.None || Target != 0
+        Noun != 0 || Action != 0 || Flags != CsFlags.None || Targets != 0
         || Index != 0 || Value != 0 || Step != 0 || PreDelay != 0;
-
-    public bool IsGrouped => (Flags & CsFlags.Group) != 0;
 
     /// <summary>Delay before this step runs, in seconds.</summary>
     public double PreDelaySeconds
@@ -992,9 +937,8 @@ public sealed class CsMacroStep
         b[0] = Noun;
         b[1] = Action;
         b[2] = (byte)Flags;
-        b[3] = Target;
-        b[4] = Index;
-        // b[5] reserved
+        b[3] = Index;
+        BitConverter.GetBytes(Targets).CopyTo(b, 4);
         BitConverter.GetBytes(Value).CopyTo(b, 6);
         BitConverter.GetBytes(Step).CopyTo(b, 8);
         BitConverter.GetBytes(PreDelay).CopyTo(b, 10);
@@ -1009,8 +953,8 @@ public sealed class CsMacroStep
             Noun = d[off],
             Action = d[off + 1],
             Flags = (CsFlags)d[off + 2],
-            Target = d[off + 3],
-            Index = d[off + 4],
+            Index = d[off + 3],
+            Targets = BitConverter.ToUInt16(d, off + 4),
             Value = BitConverter.ToInt16(d, off + 6),
             Step = BitConverter.ToInt16(d, off + 8),
             PreDelay = BitConverter.ToUInt16(d, off + 10),
@@ -1030,9 +974,9 @@ public sealed class CsMacroStep
     }
 }
 
-/// <summary>One macro slot: the 132-byte CsMacro read back by REQ_GET_CS_MACRO
+/// <summary>One macro slot: the 132-byte CsMacro read back by CS.MACRO
 /// (caps v9). Writing is split — the 36-byte header (name + step count) goes over
-/// REQ_SET_CS_MACRO and each step over REQ_SET_CS_MACRO_STEP, because a whole
+/// CS.MACRO_HEADER and each step over CS.MACRO_STEP, because a whole
 /// macro exceeds the 64-byte vendor SET buffer. Write the steps first and the
 /// header last so a concurrent fire never sees a count past the written steps.</summary>
 public sealed class CsMacro
@@ -1054,7 +998,7 @@ public sealed class CsMacro
         return a;
     }
 
-    /// <summary>The 36-byte REQ_SET_CS_MACRO payload (name + step count).</summary>
+    /// <summary>The 36-byte CS.MACRO_HEADER payload (name + step count).</summary>
     public byte[] HeaderToBytes()
     {
         var b = new byte[HeaderWireSize];
@@ -1095,24 +1039,167 @@ public sealed class CsMacro
     }
 }
 
-/// <summary>The 24-byte CsExtStatusPacket (REQ_GET_CS_EXT_STATUS; caps v9): the
-/// group/macro companion to <see cref="CsStatusPacket"/>.</summary>
-public sealed class CsExtStatusPacket
+/// <summary>How a trigger or condition compares its noun (firmware CS_AUTO_OP_*).
+/// EQ and NE take a bool or an enum, GE and LT a continuous noun.</summary>
+public enum CsAutoOp : byte { None = 0, Eq = 1, Ne = 2, Ge = 3, Lt = 4 }
+
+/// <summary>CsAutoTrigger.flags.</summary>
+[Flags]
+public enum CsAutoFlags : byte
+{
+    None = 0,
+    Enabled = 0x01,
+    GateManual = 0x02,  // the conditions apply to a run by hand too
+    FireAtBoot = 0x04,  // an event already true at start-up counts
+    AllEvents = 0x08    // every event must hold, not any one
+}
+
+/// <summary>One trigger or condition of an automation (8 bytes; caps v28). An empty
+/// term is the all-zero record.</summary>
+public sealed class CsAutoTerm
+{
+    public const int WireSize = 8;
+
+    public byte Noun;           // @0
+    public CsAutoOp Op;         // @1
+    public CsFlags Flags;       // @2  RequireAll only
+    public byte Index;          // @3  filter band
+    public ushort Targets;      // @4  channel bits, as CsBinding.Targets
+    public short Value;         // @6  comparand in the noun's own encoding
+
+    public bool IsConfigured => Op != CsAutoOp.None;
+
+    public void WriteTo(byte[] b, int off)
+    {
+        b[off] = Noun;
+        b[off + 1] = (byte)Op;
+        b[off + 2] = (byte)Flags;
+        b[off + 3] = Index;
+        BitConverter.GetBytes(Targets).CopyTo(b, off + 4);
+        BitConverter.GetBytes(Value).CopyTo(b, off + 6);
+    }
+
+    public static CsAutoTerm FromBytes(byte[] d, int off) => new()
+    {
+        Noun = d[off],
+        Op = (CsAutoOp)d[off + 1],
+        Flags = (CsFlags)d[off + 2],
+        Index = d[off + 3],
+        Targets = BitConverter.ToUInt16(d, off + 4),
+        Value = BitConverter.ToInt16(d, off + 6),
+    };
+
+    public CsAutoTerm Clone() => (CsAutoTerm)MemberwiseClone();
+}
+
+/// <summary>What starts a macro by itself (54 bytes, CS.AUTO_TRIGGER; caps v28): the
+/// trigger with the same number as the macro. All zero = run by hand only.</summary>
+public sealed class CsAutoTrigger
+{
+    public const int WireSize = 54;
+    private const int EventsOffset = 6, ConditionsOffset = 30;
+
+    public CsAutoFlags Flags;   // @0
+    // @1 reserved
+    public ushort HoldOff;      // @2  10 ms units
+    public ushort Release;      // @4  10 ms units; 0 = the 2 s default
+    public CsAutoTerm[] Events = NewTerms(CsLimits.MaxAutoEvents);          // @6
+    public CsAutoTerm[] Conditions = NewTerms(CsLimits.MaxAutoConditions);  // @30
+
+    public bool IsConfigured => ToBytes().Any(b => b != 0);
+    public bool IsEnabled => (Flags & CsAutoFlags.Enabled) != 0;
+
+    private static CsAutoTerm[] NewTerms(int n)
+    {
+        var a = new CsAutoTerm[n];
+        for (int i = 0; i < n; i++) a[i] = new CsAutoTerm();
+        return a;
+    }
+
+    public byte[] ToBytes()
+    {
+        var b = new byte[WireSize];
+        b[0] = (byte)Flags;
+        BitConverter.GetBytes(HoldOff).CopyTo(b, 2);
+        BitConverter.GetBytes(Release).CopyTo(b, 4);
+        for (int i = 0; i < Events.Length; i++) Events[i].WriteTo(b, EventsOffset + i * CsAutoTerm.WireSize);
+        for (int i = 0; i < Conditions.Length; i++) Conditions[i].WriteTo(b, ConditionsOffset + i * CsAutoTerm.WireSize);
+        return b;
+    }
+
+    public static CsAutoTrigger? FromBytes(byte[] d)
+    {
+        if (d == null || d.Length < WireSize) return null;
+        var t = new CsAutoTrigger
+        {
+            Flags = (CsAutoFlags)d[0],
+            HoldOff = BitConverter.ToUInt16(d, 2),
+            Release = BitConverter.ToUInt16(d, 4),
+        };
+        for (int i = 0; i < t.Events.Length; i++)
+            t.Events[i] = CsAutoTerm.FromBytes(d, EventsOffset + i * CsAutoTerm.WireSize);
+        for (int i = 0; i < t.Conditions.Length; i++)
+            t.Conditions[i] = CsAutoTerm.FromBytes(d, ConditionsOffset + i * CsAutoTerm.WireSize);
+        return t;
+    }
+
+    public CsAutoTrigger Clone() => FromBytes(ToBytes())!;
+
+    public bool WireEquals(CsAutoTrigger other) =>
+        other != null && ToBytes().AsSpan().SequenceEqual(other.ToBytes());
+}
+
+/// <summary>What the automations are doing (24 bytes, CS.AUTO_STATUS; caps v28).</summary>
+public sealed class CsAutoStatusPacket
 {
     public const int WireSize = 24;
 
-    public byte MaxGroups;
+    public byte MaxEvents;      // @0
+    public byte MaxConditions;  // @1
+    public bool Armed;          // @2 bit 0: the Automatic Runs switch
+    public bool BootWindow;     // @2 bit 1: still settling after start-up
+    public byte Running = CsLimits.MacroIdle; // @3 automatic runs only
+    public byte PendingMask;    // @4
+    public byte TrippedMask;    // @5 stopped for running too often
+    public byte LastFired = CsLimits.MacroIdle; // @6
+    public byte LastEvent;      // @7
+    public byte[] Status = new byte[CsLimits.MaxMacros];     // @8
+    public byte[] FireCount = new byte[CsLimits.MaxMacros];  // @16, stops at 255
+
+    public static CsAutoStatusPacket? FromBytes(byte[] d)
+    {
+        if (d == null || d.Length < WireSize) return null;
+        var s = new CsAutoStatusPacket
+        {
+            MaxEvents = d[0],
+            MaxConditions = d[1],
+            Armed = (d[2] & 1) != 0,
+            BootWindow = (d[2] & 2) != 0,
+            Running = d[3],
+            PendingMask = d[4],
+            TrippedMask = d[5],
+            LastFired = d[6],
+            LastEvent = d[7],
+        };
+        Array.Copy(d, 8, s.Status, 0, CsLimits.MaxMacros);
+        Array.Copy(d, 16, s.FireCount, 0, CsLimits.MaxMacros);
+        return s;
+    }
+}
+
+/// <summary>The 12-byte CsExtStatusPacket (CS.EXT_STATUS): the macro companion to
+/// <see cref="CsStatusPacket"/>.</summary>
+public sealed class CsExtStatusPacket
+{
+    public const int WireSize = 12;
+
     public byte MaxMacros;
     public byte MaxMacroSteps;
-    public byte MacroRunning;   // running macro index; 0xFF = idle
+    public byte MacroRunning = CsLimits.MacroIdle;   // running macro index
     public byte MacroStep;      // current step index while running
-    public byte[] GroupStatus = new byte[CsLimits.MaxGroups];
     public byte[] MacroStatus = new byte[CsLimits.MaxMacros];
 
     public bool IsMacroRunning => MacroRunning != CsLimits.MacroIdle;
-
-    public byte GroupHealth(int idx) =>
-        idx >= 0 && idx < GroupStatus.Length ? GroupStatus[idx] : (byte)0;
 
     public byte MacroHealth(int idx) =>
         idx >= 0 && idx < MacroStatus.Length ? MacroStatus[idx] : (byte)0;
@@ -1122,14 +1209,12 @@ public sealed class CsExtStatusPacket
         if (d == null || d.Length < WireSize) return null;
         var s = new CsExtStatusPacket
         {
-            MaxGroups = d[0],
-            MaxMacros = d[1],
-            MaxMacroSteps = d[2],
-            MacroRunning = d[3],
-            MacroStep = d[4],
+            MaxMacros = d[0],
+            MaxMacroSteps = d[1],
+            MacroRunning = d[2],
+            MacroStep = d[3],
         };
-        Array.Copy(d, 8, s.GroupStatus, 0, CsLimits.MaxGroups);
-        Array.Copy(d, 16, s.MacroStatus, 0, CsLimits.MaxMacros);
+        Array.Copy(d, 4, s.MacroStatus, 0, CsLimits.MaxMacros);
         return s;
     }
 }
@@ -1139,9 +1224,8 @@ public sealed class CsExtStatusPacket
 //
 // The panel itself is an ordinary binding of type Display — SDA, SCL, a model
 // and an address. What it shows lives apart from it: one device-global config
-// record and a table of pages, each page a {noun, target} drawn from the same
+// record and a table of pages, each page a {noun, channels} drawn from the same
 // noun table the bindings use, so anything a control can drive a page can show.
-// Both are covered by the same live preview and the same CS Save / Revert.
 // -----------------------------------------------------------------------------
 
 /// <summary>What the panel rests on between changes (firmware CsDisplayCfg.mode).</summary>
@@ -1175,7 +1259,6 @@ public enum CsDisplayPageFlags : byte
 {
     None = 0,
     Active = 0x01,  // slot in use
-    Group = 0x02,   // `Target` is a group index
     Large = 0x04,   // pixel-doubled value on the graphic OLEDs
     /// <summary>caps v13: draw a level bar for the value. Continuous nouns only
     /// — the bar plots the value inside the noun's own range, which a bool or an
@@ -1245,15 +1328,13 @@ public static class CsDisplayModels
     public static readonly byte[] CommonAddresses = { 0x27, 0x3C, 0x3D, 0x3E, 0x3F };
 }
 
-/// <summary>The 12-byte CsDisplayCfg wire struct (REQ_SET/GET_CS_DISPLAY_CFG):
+/// <summary>The 12-byte CsDisplayCfg wire struct (CS.DISPLAY_CONFIG):
 /// what the panel rests on when nothing has just changed, how long a change pops
 /// up for, and how the two lines are placed. Timing fields are in 0.1 s units,
 /// like the indicator delays.</summary>
 public sealed class CsDisplayCfg
 {
     public const int WireSize = 12;
-    /// <summary>The GET response is a 4-byte limits header then the config.</summary>
-    public const int GetWireSize = 16;
 
     public CsDisplayMode Mode;          // @0
     public byte HomePage;               // @1  page shown in Fixed mode
@@ -1263,9 +1344,7 @@ public sealed class CsDisplayCfg
     public CsDisplayCfgFlags Flags;     // @7
     public ushort EditTimeout = 100;    // @8  edit auto-disarm, 0.1 s units; 0 = manual
     /// <summary>@10 (caps v24): text page scroll time per column, 10 ms units; 0 =
-    /// the 350 ms default, else 10..250. Kept as read so a rewrite never wipes
-    /// another host's value; zeroed on the way out to a pre-v24 device, where the
-    /// byte was reserved.</summary>
+    /// the 350 ms default, else 10..250.</summary>
     public byte ScrollStep;
     // @11 reserved
 
@@ -1324,37 +1403,23 @@ public sealed class CsDisplayCfg
         return b;
     }
 
-    /// <summary>Parse the config at <paramref name="offset"/> — 0 in a SET
-    /// payload, 4 in the GET response behind its limits header.</summary>
-    public static CsDisplayCfg? FromBytes(byte[] d, int offset = 0)
+    public static CsDisplayCfg? FromBytes(byte[] d)
     {
-        if (d == null || d.Length < offset + WireSize) return null;
+        if (d == null || d.Length < WireSize) return null;
         return new CsDisplayCfg
         {
-            Mode = (CsDisplayMode)d[offset],
-            HomePage = d[offset + 1],
-            Dwell = BitConverter.ToUInt16(d, offset + 2),
-            OverlayHold = BitConverter.ToUInt16(d, offset + 4),
-            Brightness = d[offset + 6],
-            Flags = (CsDisplayCfgFlags)d[offset + 7],
-            EditTimeout = BitConverter.ToUInt16(d, offset + 8),
-            ScrollStep = d[offset + 10],
+            Mode = (CsDisplayMode)d[0],
+            HomePage = d[1],
+            Dwell = BitConverter.ToUInt16(d, 2),
+            OverlayHold = BitConverter.ToUInt16(d, 4),
+            Brightness = d[6],
+            Flags = (CsDisplayCfgFlags)d[7],
+            EditTimeout = BitConverter.ToUInt16(d, 8),
+            ScrollStep = d[10],
         };
     }
 
     public CsDisplayCfg Clone() => (CsDisplayCfg)MemberwiseClone();
-
-    /// <summary>The config as it may be sent to a device at
-    /// <paramref name="capsVersion"/>: byte 10 was reserved before caps v24, which
-    /// refuses a config carrying it, so it goes out as 0 there. Everything else
-    /// goes back as read. Returns this instance when nothing needs changing.</summary>
-    public CsDisplayCfg ForCapsVersion(int capsVersion)
-    {
-        if (capsVersion >= 24 || ScrollStep == 0) return this;
-        var c = Clone();
-        c.ScrollStep = 0;
-        return c;
-    }
 
     public bool WireEquals(CsDisplayCfg other)
     {
@@ -1367,20 +1432,22 @@ public sealed class CsDisplayCfg
     }
 }
 
-/// <summary>The 4-byte CsDisplayPage wire struct (REQ_SET/GET_CS_DISPLAY_PAGE):
-/// one item the panel can rest on or rotate through. An all-zero record clears
-/// the slot, and the firmware requires an inactive record to be exactly that.</summary>
+/// <summary>The 24-byte CsDisplayPage wire struct (CS.DISPLAY_PAGE): one item the
+/// panel can rest on or rotate through. An all-zero record clears the slot, and the
+/// firmware requires an inactive record to be exactly that.</summary>
 public sealed class CsDisplayPage
 {
-    public const int WireSize = 4;
+    public const int WireSize = 24;
 
     public byte Noun;                 // @0  CsNoun to show
-    public byte Target;               // @1  channel, or a group index under Group
-    public byte Index;                // @2  filter band for DSP_BAND nouns
-    public CsDisplayPageFlags Flags;  // @3
+    public byte Index;                // @1  filter band for DSP_BAND nouns
+    public ushort Targets;            // @2  channel bits, as CsBinding.Targets
+    public CsDisplayPageFlags Flags;  // @4
+    /// <summary>@5 the title drawn instead of the automatic one, up to
+    /// <see cref="CsLimits.PageLabelBytes"/> bytes and a NUL; "" = automatic.</summary>
+    public string Label = "";
 
     public bool IsActive => (Flags & CsDisplayPageFlags.Active) != 0;
-    public bool IsGrouped => (Flags & CsDisplayPageFlags.Group) != 0;
     public bool IsLarge => (Flags & CsDisplayPageFlags.Large) != 0;
     public bool HasBar => (Flags & CsDisplayPageFlags.Bar) != 0;
 
@@ -1389,26 +1456,37 @@ public sealed class CsDisplayPage
         if (on) Flags |= f; else Flags &= ~f;
     }
 
-    public byte[] ToBytes() => new[] { Noun, Target, Index, (byte)Flags };
+    public byte[] ToBytes()
+    {
+        var b = new byte[WireSize];
+        b[0] = Noun;
+        b[1] = Index;
+        BitConverter.GetBytes(Targets).CopyTo(b, 2);
+        b[4] = (byte)Flags;
+        CsWire.WriteName(Label, b, 5, CsLimits.PageLabelBytes + 1);
+        return b;
+    }
 
     public static CsDisplayPage? FromBytes(byte[] d)
     {
         if (d == null || d.Length < WireSize) return null;
         return new CsDisplayPage
         {
-            Noun = d[0], Target = d[1], Index = d[2],
-            Flags = (CsDisplayPageFlags)d[3],
+            Noun = d[0],
+            Index = d[1],
+            Targets = BitConverter.ToUInt16(d, 2),
+            Flags = (CsDisplayPageFlags)d[4],
+            Label = CsWire.ReadName(d, 5, CsLimits.PageLabelBytes + 1),
         };
     }
 
     public CsDisplayPage Clone() => (CsDisplayPage)MemberwiseClone();
 
     public bool WireEquals(CsDisplayPage other) =>
-        other != null && Noun == other.Noun && Target == other.Target
-        && Index == other.Index && Flags == other.Flags;
+        other != null && ToBytes().AsSpan().SequenceEqual(other.ToBytes());
 }
 
-/// <summary>The 8-byte CsDisplayStatus (REQ_GET_CS_DISPLAY_STATUS): live panel
+/// <summary>The 8-byte CsDisplayStatus (CS.DISPLAY_STATUS): live panel
 /// state. <see cref="NakCount"/> is how a miswired or absent module announces
 /// itself — the driver keeps retrying, so the abort count climbs rather than the
 /// feature failing silently.</summary>
@@ -1443,22 +1521,13 @@ public sealed class CsDisplayStatus
     }
 }
 
-/// <summary>The whole REQ_GET_CS_DISPLAY_CFG response: the device's own page and
-/// model limits, then the config. The limits are served here rather than in the
-/// caps header, so they arrive alongside the config they bound.</summary>
+/// <summary>The device's own page and model limits (CS.DISPLAY_CAPS) with the config
+/// they bound.</summary>
 public sealed class CsDisplayCfgRead
 {
     public byte MaxPages;
     public byte ModelCount;
     public CsDisplayCfg Cfg = new();
-
-    public static CsDisplayCfgRead? FromBytes(byte[] d)
-    {
-        if (d == null || d.Length < CsDisplayCfg.GetWireSize) return null;
-        var cfg = CsDisplayCfg.FromBytes(d, 4);
-        if (cfg == null) return null;
-        return new CsDisplayCfgRead { MaxPages = d[0], ModelCount = d[1], Cfg = cfg };
-    }
 }
 
 /// <summary>One entry in the caps type table (4 bytes; CsTypeDesc).</summary>
@@ -1476,13 +1545,9 @@ public readonly struct CsTypeDesc
     public bool SupportsAction(CsAction a) => (Actions & (1u << (int)a)) != 0;
 }
 
-/// <summary>The caps header + type table (REQ_GET_CS_CAPS, wValue 0xFFFF). Length
-/// is variable — the v3 tail (<see cref="MaxIrCommands"/>) sits at
-/// <c>4 + 4*TypeCount</c> so a type-table growth won't move it, and the v9
-/// group/macro limits follow it in the three bytes a pre-v9 firmware reserved
-/// (they read 0 there). Caps v10 exercised exactly that: adding the display type
-/// grew the response from 40 bytes to 44. Parse defensively rather than assuming
-/// either length.</summary>
+/// <summary>The caps header + type table (CS.CAPS). Length is variable: the IR and
+/// macro limits sit at <c>4 + 4*TypeCount</c>, so a type-table growth moves them.
+/// Parse defensively rather than assuming a length.</summary>
 public sealed class CsCapsHeader
 {
     public byte CapsVersion;
@@ -1490,16 +1555,20 @@ public sealed class CsCapsHeader
     public byte TypeCount;
     public byte NounCount;
     public CsTypeDesc[] Types = Array.Empty<CsTypeDesc>();
-    public byte MaxIrCommands;   // v3; 0 on a v2 header = IR unavailable
-    public byte MaxGroups;       // v9; 0 on a pre-v9 header = groups unavailable
-    public byte MaxMacros;       // v9
-    public byte MaxMacroSteps;   // v9
+    public byte MaxIrCommands;
+    public byte MaxMacros;
+    public byte MaxMacroSteps;
 
     public bool IsValid => TypeCount > 0 && NounCount > 0;
 
-    /// <summary>Whether this firmware serves the caps-v9 group and macro
-    /// commands (0x20–0x26).</summary>
-    public bool HasGroupsAndMacros => MaxGroups > 0 && MaxMacros > 0;
+    /// <summary>Whether this app can edit the device's control surfaces. Older
+    /// firmware uses other record layouts, so nothing of it is read or shown.</summary>
+    public bool Supported => IsValid && CapsVersion >= CsLimits.MinCapsVersion;
+
+    public bool HasMacros => MaxMacros > 0 && MaxMacroSteps > 0;
+
+    /// <summary>Whether macros can start by themselves (triggers and conditions).</summary>
+    public bool HasAutomations => HasMacros && CapsVersion >= CsLimits.AutomationsCapsVersion;
 
     /// <summary>Whether this firmware offers the I2C display component (caps
     /// v10). Read from the type table rather than the version, the same
@@ -1534,9 +1603,8 @@ public sealed class CsCapsHeader
         }
         int irOff = 4 + h.TypeCount * 4;
         h.MaxIrCommands = irOff < d.Length ? d[irOff] : (byte)0;
-        h.MaxGroups = irOff + 1 < d.Length ? d[irOff + 1] : (byte)0;
-        h.MaxMacros = irOff + 2 < d.Length ? d[irOff + 2] : (byte)0;
-        h.MaxMacroSteps = irOff + 3 < d.Length ? d[irOff + 3] : (byte)0;
+        h.MaxMacros = irOff + 1 < d.Length ? d[irOff + 1] : (byte)0;
+        h.MaxMacroSteps = irOff + 2 < d.Length ? d[irOff + 2] : (byte)0;
         return h;
     }
 
@@ -1548,7 +1616,7 @@ public sealed class CsCapsHeader
     }
 }
 
-/// <summary>One noun's descriptor (12 bytes; CsNounDesc), from 0x86 wValue=noun.</summary>
+/// <summary>One noun's descriptor (12 bytes; CS.NOUN_DESC).</summary>
 public sealed class CsNounDesc
 {
     public const int WireSize = 12;
@@ -1598,22 +1666,20 @@ public sealed class CsNounDesc
     }
 }
 
-/// <summary>The 41-byte CsStatusPacket (REQ_GET_CS_STATUS). The base v2 layout is
-/// 22 bytes; the IR tail is only read when present, and moved at caps v6 (the
-/// active mask widened to a uint16 for 16 sub-slots, pushing the learn state to
-/// 24 and the per-sub-slot status array to 25). A v3..v5 firmware still answers
-/// with the 32-byte layout, so the tail is parsed by length.</summary>
+/// <summary>The 41-byte CsStatusPacket (CS.STATUS).</summary>
 public sealed class CsStatusPacket
 {
+    public const int WireSize = 41;
+
     public byte LastStatus;      // most recent deferred CS SET result
-    public byte LastSlot;        // slot; 0x80|n = IR sub-slot; 0xFF = save/revert
+    public byte LastSlot;        // which record it was for: see CsLimits.LastSlot*
     public byte MaxBindings;
-    public bool Dirty;           // v3; live differs from flash
+    // byte 3 = an edit is waiting to be stored, which the device does by itself
     public ushort ActiveMask;    // bit N = binding N live
     public byte[] SlotStatus = new byte[16];
-    public ushort IrActiveMask;  // v3 (uint16 since v6); bit N = IR command N live
-    public CsIrLearnState IrLearnState; // v3
-    public byte[] IrCmdStatus = new byte[CsLimits.MaxIrCommands]; // v3 (16 since v6)
+    public ushort IrActiveMask;  // bit N = IR command N live
+    public CsIrLearnState IrLearnState;
+    public byte[] IrCmdStatus = new byte[CsLimits.MaxIrCommands];
 
     public bool IsSlotActive(int slot) =>
         slot >= 0 && slot < 16 && (ActiveMask & (1 << slot)) != 0;
@@ -1629,35 +1695,23 @@ public sealed class CsStatusPacket
 
     public static CsStatusPacket? FromBytes(byte[] d)
     {
-        if (d == null || d.Length < 22) return null;
+        if (d == null || d.Length < WireSize) return null;
         var s = new CsStatusPacket
         {
             LastStatus = d[0],
             LastSlot = d[1],
             MaxBindings = d[2],
-            Dirty = d[3] != 0,
             ActiveMask = BitConverter.ToUInt16(d, 4),
         };
         Array.Copy(d, 6, s.SlotStatus, 0, 16);
-        if (d.Length >= 41)
-        {
-            // v6 tail: 16 sub-slots.
-            s.IrActiveMask = BitConverter.ToUInt16(d, 22);
-            s.IrLearnState = (CsIrLearnState)d[24];
-            Array.Copy(d, 25, s.IrCmdStatus, 0, 16);
-        }
-        else if (d.Length >= 24)
-        {
-            // v3..v5 tail: 8 sub-slots, byte-wide mask.
-            s.IrActiveMask = d[22];
-            s.IrLearnState = (CsIrLearnState)d[23];
-            if (d.Length >= 32) Array.Copy(d, 24, s.IrCmdStatus, 0, 8);
-        }
+        s.IrActiveMask = BitConverter.ToUInt16(d, 22);
+        s.IrLearnState = (CsIrLearnState)d[24];
+        Array.Copy(d, 25, s.IrCmdStatus, 0, 16);
         return s;
     }
 }
 
-/// <summary>The 8-byte IR-learn result (REQ_CS_IR_LEARN wValue=2).</summary>
+/// <summary>The 8-byte IR-learn result (CS.IR_LEARN_STATUS).</summary>
 public sealed class CsIrLearnResult
 {
     public const int WireSize = 8;

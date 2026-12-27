@@ -34,9 +34,12 @@ namespace DSPiConsole.Core.Tests.Live;
 /// <item><b>Action SETs.</b> The SET-only commands that are harmless on a bench
 /// board (clip clear, stats reset, RTA start/stop, IR learn arm/cancel ...).</item>
 /// </list>
-/// Nothing that writes flash, reboots, resets or plays sound is sent by this
-/// pass. Every value is restored as soon as it has been checked, and at the end
-/// the whole STORE.ALL_PARAMS image must equal the one taken at the start. A
+/// Nothing that saves a preset, resets, erases, reboots or plays sound is sent by
+/// this pass, and the settings the flash pass owns (names, save policy, startup
+/// choices, DAC mute, control interfaces) are never written. The device stores a
+/// changed device setting by itself a moment later, so every value is restored as
+/// soon as it has been checked, and at the end the whole STORE.ALL_PARAMS image
+/// must equal the one taken at the start. A
 /// report is printed through the test output and written to
 /// <c>DSPI_SWEEP_REPORT</c> (default: the temp folder).
 ///
@@ -53,9 +56,8 @@ namespace DSPiConsole.Core.Tests.Live;
 ///
 /// <para><b>Restoring.</b> Every value a pass writes is noted first; a
 /// <c>finally</c> writes back whatever is still off (in rounds, for pins that
-/// wait on each other), clears the Control Surfaces dirty flag when it was clean
-/// at the start, and writes the starting image back if it still differs (which
-/// is reported as a failure).</para>
+/// wait on each other), and writes the starting image back if it still differs
+/// (which is reported as a failure).</para>
 ///
 /// <para><c>DSPI_SWEEP_SERIAL</c> picks the board when several are connected.</para>
 /// </summary>
@@ -102,7 +104,7 @@ public sealed partial class LiveCommandSweepTests
     /// <summary>The length a GET asks for: the registry's, or plenty for a
     /// variable reply. A bulk command's variable reply (ALL_PARAMS_CHUNK) asks
     /// for one chunk: WinUSB caps a control transfer at 4 KB. The whole-blob
-    /// ALL_PARAMS (5920 fixed) crosses the hub, which reads it in chunks, as
+    /// ALL_PARAMS (5692 fixed) crosses the hub, which reads it in chunks, as
     /// the app's own reads do.</summary>
     private static int ReadLength(VendorCommandInfo? info) =>
         info?.GetLength.Bytes ?? (info?.Flags.HasFlag(VendorCommandFlags.Bulk) == true
@@ -211,7 +213,6 @@ public sealed partial class LiveCommandSweepTests
                 .SelectMany(slot => Enumerable.Range((int)CsType.Button, (int)CsType.AuxPwm - (int)CsType.Button + 1)
                     .Select(t => (ushort)(t << 8 | slot))).ToList(),
             VendorAddressKind.CsSub => Range(CsLimits.MaxIrCommands).ToList(),
-            VendorAddressKind.CsGroup => Range(CsLimits.MaxGroups).ToList(),
             VendorAddressKind.CsMacro => Range(CsLimits.MaxMacros).ToList(),
             VendorAddressKind.CsPage => Range(CsLimits.MaxDisplayPages).ToList(),
             VendorAddressKind.InputOutput => Enumerable.Range(0, _shape.Inputs)
@@ -294,7 +295,6 @@ public sealed partial class LiveCommandSweepTests
             return;
         }
         TakeShape(bulkBefore);
-        bool? csDirtyBefore = ReadData(VC.CS.STATUS) is { } st ? st.Length > 3 && st[3] != 0 : null;
         try
         {
             _auxSlot = Range(CsLimits.MaxBindings).Cast<ushort?>().FirstOrDefault(slot =>
@@ -340,17 +340,6 @@ public sealed partial class LiveCommandSweepTests
             var left = RestoreJournal();
             if (left.Count > 0) Fail($"still not restored after the backstop: {string.Join("; ", left)}");
 
-            // Identity and preview writes mark the Control Surfaces config dirty.
-            // When it was clean before, the stored copy equals the live one, so a
-            // revert only clears the flag. When it was dirty, the touched records
-            // were put back above and the flag stays as it was.
-            if (csDirtyBefore == false && ReadData(VC.CS.STATUS) is { Length: > 3 } now && now[3] != 0)
-            {
-                var status = _d.SetAndWait(VC.CS.REVERT);
-                if (status != LinkStatus.Ok) Fail($"CS.REVERT to clear the dirty flag: {status}");
-                Settle();
-            }
-
             // The whole parameter image must be back where it started. When it
             // is not, that is a failure, and the starting image is written back.
             var bulkAfter = ReadUntil(VC.STORE.ALL_PARAMS, 0, bulkBefore, 2);
@@ -369,8 +358,8 @@ public sealed partial class LiveCommandSweepTests
             if (!Same(bulkAfter, bulkBefore))
             {
                 var put = _d.SetAndWait(VC.STORE.ALL_PARAMS, 0, bulkBefore);
-                // The image does not carry device-wide IO in independent mode:
-                // the noted values go back once more on top of it.
+                // The image does not carry the device half (pins, limiter, decode,
+                // volumes): the noted values go back once more on top of it.
                 RestoreJournal();
                 bool back = Same(ReadUntil(VC.STORE.ALL_PARAMS, 0, bulkBefore, 3), bulkBefore);
                 Log($"  starting image written back ({put}): {(back ? "now identical" : "STILL DIFFERS")}");
@@ -555,13 +544,29 @@ public sealed partial class LiveCommandSweepTests
     /// addition, logged as not written.</summary>
     private static readonly HashSet<ushort> NotIdentity = new() { VC.RADIO.WIFI_SCAN.Id };
 
-    /// <summary>Never written, even with their own value: flash writes and the
-    /// bulk image are out of scope for a bench sweep.</summary>
+    /// <summary>The device settings the flash pass owns: it changes each one,
+    /// reads it back and puts it back. The plain sweep never writes them, not
+    /// even with their own value (the device stores what it is given).</summary>
+    private static readonly HashSet<ushort> FlashPassOwns = new()
+    {
+        VC.SYS.DEVICE_NAME.Id, VC.INPUT.SOURCE_NAME.Id, VC.STORE.PRESET_NAME.Id, VC.STORE.STARTUP.Id,
+        VC.STORE.SAVE_POLICY.Id, VC.STORE.PRESET_RECALL.Id, VC.ROUTE.STARTUP_VOLUME.Id, VC.OUTPUT.LATENCY.Id,
+        VC.OUTPUT.DAC_MUTE_CONFIG.Id, VC.XPORT.UART_CONFIG.Id, VC.XPORT.I2C_CONFIG.Id,
+    };
+
+    /// <summary>One channel's gain or delay, leaving its link behind: the board
+    /// answers VC_ERR_STATE on a channel whose link holds that setting identical,
+    /// so a write of its own value is refused there by design.</summary>
+    private static readonly HashSet<ushort> LinkedChannelWrites = new() { VC.LINK.CHANNEL_GAIN.Id, VC.LINK.CHANNEL_DELAY.Id };
+
+    /// <summary>Never written, even with their own value: flash writes, the
+    /// bulk image and the settings the flash pass owns are out of scope for a
+    /// bench sweep.</summary>
     private static bool IdentityEligible(VendorCommandInfo info)
     {
         if (!info.HasGet || !info.HasSet || info.GetLength.Bytes is not { } n) return false;
         if (info.Flags.HasFlag(VendorCommandFlags.Flash) || info.Flags.HasFlag(VendorCommandFlags.Bulk)) return false;
-        if (NotIdentity.Contains(info.Command.Id)) return false;
+        if (NotIdentity.Contains(info.Command.Id) || FlashPassOwns.Contains(info.Command.Id)) return false;
         return n >= info.SetMin && n <= info.SetMax;
     }
 
@@ -594,6 +599,11 @@ public sealed partial class LiveCommandSweepTests
                 }
                 Note(c, addr, before);
                 var status = _d.SetAndWait(c, addr, before);
+                if (status == LinkStatus.VcState && LinkedChannelWrites.Contains(c.Id))
+                {
+                    Log($"  {Name(c)} @{Addr(addr)}: refused, the channel's link holds this setting identical");
+                    continue;
+                }
                 if (status != LinkStatus.Ok)
                 {
                     allOK = false;
@@ -898,6 +908,13 @@ public sealed partial class LiveCommandSweepTests
             }).ToArray();
             cases.Add(new("SetCsMacroStep", VC.CS.MACRO_STEP, variants.Select(v => v.ToBytes()).ToArray(),
                 i => d.SetCsMacroStep(3, 2, variants[i])) { Address = stepAddr, Neighbour = (3 << 8) | 2 });
+            // A step acts on the outputs in its own set: output 1, then 1 and 2.
+            var sets = new ushort[] { 0x0001, 0x0003 }.Select(t => new CsMacroStep
+            {
+                Noun = (byte)CsNoun.OutputGain, Action = (byte)CsAction.Set, Targets = t, Value = -20,
+            }).ToArray();
+            cases.Add(new("SetCsMacroStep (channel set)", VC.CS.MACRO_STEP, sets.Select(v => v.ToBytes()).ToArray(),
+                i => d.SetCsMacroStep(3, 2, sets[i])) { Address = stepAddr, Neighbour = (3 << 8) | 2 });
         }
 
         cases.AddRange(MoreCases(outCh, appOut, o));
@@ -1078,32 +1095,32 @@ public sealed partial class LiveCommandSweepTests
             cases.Add(new("RtaConfig.ToBytes (RtaSet)", VC.MEAS.RTA_CONFIG, avgs.Select(a => Edited(rtaRaw, 6, U16(a))).ToArray(),
                 i => d.RtaSet(VC.MEAS.RTA_CONFIG.Id, 0, (rta with { AvgMs = avgs[i] }).ToBytes())));
         }
-        if (ReadData(VC.CS.DISPLAY_CONFIG) is { Length: > 0 } dispRaw && dispRaw[0] == 0 && CsDisplayCfg.FromBytes(dispRaw, 0) is { } disp)
+        if (ReadData(VC.CS.DISPLAY_CONFIG) is { Length: > 0 } dispRaw && dispRaw[0] == 0 && CsDisplayCfg.FromBytes(dispRaw) is { } disp)
         {
             var dwells = new ushort[] { 40, 50 };
             cases.Add(new("SetCsDisplayCfg", VC.CS.DISPLAY_CONFIG, dwells.Select(w => Edited(dispRaw, 2, U16(w))).ToArray(),
                 i => { var c = disp.Clone(); c.Dwell = dwells[i]; d.SetCsDisplayCfg(c); }));
         }
-        if (EmptySlot(VC.CS.GROUP, CsLimits.MaxGroups) is { } g)
-        {
-            var masks = new uint[] { 0x03, 0x05 };
-            cases.Add(new("SetCsGroup", VC.CS.GROUP,
-                masks.Select(m => Cat(new[] { (byte)CsTarget.OutputCh, (byte)0, (byte)0, (byte)0 }, U32(m), Name32("Sweep G"))).ToArray(),
-                i => d.SetCsGroup(g, new CsGroup { Kind = CsTarget.OutputCh, MemberMask = masks[i], Name = "Sweep G" })) { Address = g });
-        }
         if (EmptySlot(VC.CS.DISPLAY_PAGE, CsLimits.MaxDisplayPages) is { } p)
         {
             var flags = new[] { CsDisplayPageFlags.Active, CsDisplayPageFlags.Active | CsDisplayPageFlags.Large };
+            static byte[] Page(CsNoun noun, ushort targets, CsDisplayPageFlags f) =>
+                Cat(new[] { (byte)noun, (byte)0 }, U16(targets), new[] { (byte)f }, new byte[CsLimits.PageLabelBytes + 1]);
             cases.Add(new("SetCsDisplayPage", VC.CS.DISPLAY_PAGE,
-                flags.Select(f => new[] { (byte)CsNoun.MasterVolume, (byte)0, (byte)0, (byte)f }).ToArray(),
+                flags.Select(f => Page(CsNoun.MasterVolume, 0, f)).ToArray(),
                 i => d.SetCsDisplayPage(p, new CsDisplayPage { Noun = (byte)CsNoun.MasterVolume, Flags = flags[i] })) { Address = p });
+            // A page watches the channels in its own set: outputs 1, then 1 and 2.
+            var sets = new ushort[] { 0x0001, 0x0003 };
+            cases.Add(new("SetCsDisplayPage (channel set)", VC.CS.DISPLAY_PAGE,
+                sets.Select(t => Page(CsNoun.OutputGain, t, CsDisplayPageFlags.Active)).ToArray(),
+                i => d.SetCsDisplayPage(p, new CsDisplayPage { Noun = (byte)CsNoun.OutputGain, Targets = sets[i], Flags = CsDisplayPageFlags.Active })) { Address = p });
         }
         if (EmptySlot(VC.CS.IR_CMD, CsLimits.MaxIrCommands) is { } sub)
         {
             var codes = new uint[] { 0x00FF12ED, 0x00FF34CB };
             static byte[] Record(uint code) => Cat(
-                new[] { (byte)CsNoun.MasterVolume, (byte)CsAction.Set, (byte)0, (byte)0, (byte)0, (byte)CsIrProto.Nec },
-                BitConverter.GetBytes((short)-20), new byte[4], U32(code));
+                new[] { (byte)CsNoun.MasterVolume, (byte)CsAction.Set, (byte)0, (byte)0 }, U16(0),
+                BitConverter.GetBytes((short)-20), U16(0), new[] { (byte)CsIrProto.Nec, (byte)0 }, U32(code));
             cases.Add(new("SetCsIrCommand", VC.CS.IR_CMD, codes.Select(Record).ToArray(),
                 i => d.SetCsIrCommand(sub, new IrCommand
                 {
@@ -1115,16 +1132,25 @@ public sealed partial class LiveCommandSweepTests
         {
             byte pin = gpios[^1];
             var nouns = new[] { (byte)CsNoun.EqBypass, (byte)CsNoun.Loudness };
-            byte[] Record(byte noun)
+            byte[] Record(byte noun, ushort targets)
             {
                 var r = new byte[CsBinding.WireSize];
                 r[0] = (byte)CsType.Button; r[1] = noun; r[2] = (byte)CsAction.Toggle; r[4] = pin; r[5] = CsLimits.GpioUnused;
+                BitConverter.TryWriteBytes(r.AsSpan(6), targets);
                 return r;
             }
-            cases.Add(new("SetCsBinding", VC.CS.BINDING, nouns.Select(Record).ToArray(),
+            cases.Add(new("SetCsBinding", VC.CS.BINDING, nouns.Select(n => Record(n, 0)).ToArray(),
                 i => d.SetCsBinding(b, new CsBinding
                 {
                     Type = CsType.Button, Noun = nouns[i], Action = (byte)CsAction.Toggle, Gpio0 = pin, Gpio1 = CsLimits.GpioUnused,
+                })) { Address = b });
+            // A binding acts on the outputs in its own set: output 1, then 1 and 2.
+            var sets = new ushort[] { 0x0001, 0x0003 };
+            cases.Add(new("SetCsBinding (channel set)", VC.CS.BINDING, sets.Select(t => Record((byte)CsNoun.OutputMute, t)).ToArray(),
+                i => d.SetCsBinding(b, new CsBinding
+                {
+                    Type = CsType.Button, Noun = (byte)CsNoun.OutputMute, Action = (byte)CsAction.Toggle, Targets = sets[i],
+                    Gpio0 = pin, Gpio1 = CsLimits.GpioUnused,
                 })) { Address = b });
         }
         return cases;
@@ -1219,14 +1245,14 @@ public sealed partial class LiveCommandSweepTests
                 _appSetOK.Add(VC.CS.MACRO_STEP.Id);
             }
             else Fail("SetCsMacro: header not stored");
-            bool fired = _d.CsMacroFire(idx);
+            byte fired = _d.CsMacroFire(idx);
             var flipped = U8((byte)(bypass0[0] == 0 ? 1 : 0));
-            if (fired && Same(ReadUntil(VC.FILTER.EQ_BYPASS, 0, flipped), flipped))
+            if (fired == CsStatus.Success && Same(ReadUntil(VC.FILTER.EQ_BYPASS, 0, flipped), flipped))
             {
                 _actionOK.Add(VC.CS.MACRO_FIRE.Id);
                 Log($"  macro fire: macro {idx} toggled EQ bypass {Hex(bypass0)} -> {Hex(flipped)}");
             }
-            else Fail($"CsMacroFire: accepted {fired}, EQ bypass {Hex(ReadData(VC.FILTER.EQ_BYPASS))}");
+            else Fail($"CsMacroFire: status {fired}, EQ bypass {Hex(ReadData(VC.FILTER.EQ_BYPASS))}");
         }
         finally
         {

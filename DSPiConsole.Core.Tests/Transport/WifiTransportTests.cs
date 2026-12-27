@@ -169,7 +169,7 @@ public class WifiTransportTests
     public void BulkSetIsReassembled()
     {
         var t = Transport();
-        var blob = WifiFakeDevice.MakeBlob(5920);
+        var blob = WifiFakeDevice.MakeBlob(5692);
         blob[100] = 0x5A;
         Assert.Equal(LinkStatus.Ok, t.ControlOut(VC.STORE.ALL_PARAMS.Number, 0, VC.STORE.ALL_PARAMS.WIndex(Iface), blob));
         Assert.Equal(blob, _device.AppliedBlob);

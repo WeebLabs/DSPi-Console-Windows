@@ -72,6 +72,8 @@ public enum LinkDeviceLinkKind
     Unknown = -1,
     [JsonStringEnumMemberName("usb")] Usb,
     [JsonStringEnumMemberName("uart")] Uart,
+    [JsonStringEnumMemberName("wifi")] Wifi,
+    [JsonStringEnumMemberName("ble")] Ble,
 }
 
 [JsonConverter(typeof(LinkOpenEnumConverter<LinkFwPhase>))]

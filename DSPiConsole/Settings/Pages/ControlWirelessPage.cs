@@ -474,7 +474,6 @@ internal sealed class WirelessJoinDialog : ContentDialog
     private readonly PasswordBox _password = new() { Header = "Password" };
     private readonly CheckBox _reveal = new() { Content = "Show password" };
     private readonly ComboBox _security = new() { Header = "Security", HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBox _country = new() { Header = "Country", PlaceholderText = "Automatic", MaxLength = 2 };
     private readonly ProgressRing _ring = new() { Width = 14, Height = 14, IsActive = true, Visibility = Visibility.Collapsed };
     private readonly TextBlock _status = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private bool _started;
@@ -490,7 +489,6 @@ internal sealed class WirelessJoinDialog : ContentDialog
 
         foreach (var (_, label) in Wireless.SecurityChoices) _security.Items.Add(label);
         _security.SelectedIndex = 0;
-        ToolTipService.SetToolTip(_country, Wireless.CountryHelp);
         _name.Text = initialSsid;
 
         var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, MinHeight = 18 };
@@ -501,13 +499,11 @@ internal sealed class WirelessJoinDialog : ContentDialog
         form.Children.Add(_password);
         form.Children.Add(_reveal);
         form.Children.Add(_security);
-        form.Children.Add(_country);
         form.Children.Add(statusRow);
         Content = form;
 
         _name.TextChanged += (_, _) => Validate();
         _password.PasswordChanged += (_, _) => Validate();
-        _country.TextChanged += (_, _) => Validate();
         _security.SelectionChanged += (_, _) =>
         {
             _password.IsEnabled = Security != WifiSecurity.Open && !_vm.WirelessBusy;
@@ -534,18 +530,18 @@ internal sealed class WirelessJoinDialog : ContentDialog
     private void Validate()
     {
         IsPrimaryButtonEnabled = !_vm.WirelessBusy && !_vm.WirelessLocked
-                                 && Wireless.CanJoin(_name.Text, _password.Password, Security, _country.Text);
+                                 && Wireless.CanJoin(_name.Text, _password.Password, Security);
         IsSecondaryButtonEnabled = !_vm.WirelessBusy;
     }
 
     private async Task JoinAsync()
     {
-        if (!Wireless.CanJoin(_name.Text, _password.Password, Security, _country.Text) || _vm.WirelessBusy) return;
+        if (!Wireless.CanJoin(_name.Text, _password.Password, Security) || _vm.WirelessBusy) return;
         _started = true;
         var ssid = _name.Text;
         var password = Security == WifiSecurity.Open ? "" : _password.Password;
         SetInputsEnabled(false);
-        await _vm.JoinWifiAsync(ssid, password, Security, _country.Text);
+        await _vm.JoinWifiAsync(ssid, password, Security);
         SetInputsEnabled(true);
         if (_vm.WirelessFailure == null)
         {
@@ -558,7 +554,7 @@ internal sealed class WirelessJoinDialog : ContentDialog
 
     private void SetInputsEnabled(bool on)
     {
-        _name.IsEnabled = _reveal.IsEnabled = _security.IsEnabled = _country.IsEnabled = on;
+        _name.IsEnabled = _reveal.IsEnabled = _security.IsEnabled = on;
         _password.IsEnabled = on && Security != WifiSecurity.Open;
         Validate();
     }

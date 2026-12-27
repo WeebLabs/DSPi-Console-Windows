@@ -6,11 +6,11 @@ namespace DSPiConsole.Usb.Transport;
 /// <summary>How the WireBulkParams blob (STORE.ALL_PARAMS) moves on each kind of link.</summary>
 public static class BulkRead
 {
-    /// <summary>Under WinUSB's 4096-byte control-transfer cap; three transfers at V38.</summary>
+    /// <summary>Under WinUSB's 4096-byte control-transfer cap; three transfers at V42.</summary>
     public const int ChunkSize = 2048;
 
-    /// <summary>The whole structure at wire format version 38, on both platforms.</summary>
-    public const int BlobLength = 5920;
+    /// <summary>The whole structure at wire format version 42, on both platforms.</summary>
+    public const int BlobLength = 5692;
 
     /// <summary>
     /// The chunked read over USB: STORE.ALL_PARAMS_CHUNK at offset 0 makes the

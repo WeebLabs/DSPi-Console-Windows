@@ -14,12 +14,12 @@
     changes.
 
 .EXAMPLE
-    ./build.ps1 -Repo 'C:\Users\me\Projects\dspi-link' -Commit fb24a67
+    ./build.ps1 -Repo 'C:\Users\me\Projects\dspi-link' -Commit 2f3b7af
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Repo,
-    [string]$Commit = 'fb24a67'
+    [string]$Commit = '2f3b7af'
 )
 
 $ErrorActionPreference = 'Stop'

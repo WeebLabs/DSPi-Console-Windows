@@ -91,12 +91,6 @@ public partial class DspDevice
     /// <summary>RADIO.WIFI_COMMIT: store the staged network and join.</summary>
     public LinkStatus CommitWifi(WifiSecurity security) => SetAndWait(VC.RADIO.WIFI_COMMIT, 0, new[] { (byte)security });
 
-    /// <summary>RADIO.WIFI_COUNTRY SET: two letters A to Z; restarts the radio.</summary>
-    public LinkStatus SetWifiCountry(string code) =>
-        code.Length == 2 && code.All(char.IsAsciiLetterUpper)
-            ? SetAndWait(VC.RADIO.WIFI_COUNTRY, 0, Encoding.ASCII.GetBytes(code))
-            : LinkStatus.VcValue;   // refused here, as the device would
-
     /// <summary>RADIO.WIFI_ENABLE SET (deferred flash write).</summary>
     public LinkStatus SetWifiJoinEnabled(bool on) => SetAndWait(VC.RADIO.WIFI_ENABLE, 0, new[] { (byte)(on ? 1 : 0) });
 
@@ -145,23 +139,16 @@ public partial class DspDevice
     /// to the device and is wiped here; nothing keeps it. An empty password
     /// with Automatic is committed as an open network.
     /// </summary>
-    public RadioSnapshot JoinWifi(string ssid, string password, WifiSecurity security, string? country,
+    public RadioSnapshot JoinWifi(string ssid, string password, WifiSecurity security,
         Func<string, bool> hasToken, Action<WifiJoinStage>? progress = null)
     {
-        if (Wireless.ValidateJoin(ssid, password, security, country) is { } invalid)
+        if (Wireless.ValidateJoin(ssid, password, security) is { } invalid)
             throw new WirelessException(WirelessFailure.Of(invalid));
         var commit = Wireless.CommitSecurity(security, password);
-        var cc = Wireless.CountryCode(country);
         byte[] key = commit == WifiSecurity.Open ? Array.Empty<byte>() : Encoding.ASCII.GetBytes(password);
         try
         {
             EnsureRadio();
-            if (cc != null)
-            {
-                progress?.Invoke(WifiJoinStage.SettingCountry);
-                Write(VC.RADIO.WIFI_COUNTRY, SetWifiCountry(cc));
-                WaitForRadioWrite();
-            }
             progress?.Invoke(WifiJoinStage.SendingNetwork);
             Write(VC.RADIO.WIFI_SSID, SetWifiSsid(Encoding.UTF8.GetBytes(ssid)));
             if (key.Length > 0)

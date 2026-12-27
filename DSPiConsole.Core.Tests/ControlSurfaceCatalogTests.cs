@@ -5,7 +5,7 @@ namespace DSPiConsole.Core.Tests;
 
 /// <summary>The noun catalogue against descriptors read from a caps v24 radio
 /// build (the macOS Console's fixture: RP2040 Pico W bench unit, firmware
-/// e8a1eae), and the older tables derived from it.</summary>
+/// e8a1eae); v1.1.7 appended to the table and renumbered nothing.</summary>
 public class ControlSurfaceCatalogTests
 {
     private const string CapsHex = "18100b5e00000000bc02010040000100010001010200020000050100000d0100bc02010000000200000001000000010010080808";
@@ -62,10 +62,6 @@ public class ControlSurfaceCatalogTests
         }
     }
 
-    private static CsNounDesc?[] V23Radio => V24Radio.Take((int)CsNoun.BtPlayPause + 1).ToArray();
-    private static CsNounDesc?[] V23NoRadio => V24NoRadio.Take((int)CsNoun.BtPlayPause + 1).ToArray();
-    private static CsNounDesc?[] V22 => V24Radio.Take((int)CsNoun.OutputLatency + 1).ToArray();
-
     private static readonly ushort MacroStepMask = (ushort)(
         (1 << (int)CsAction.Set) | (1 << (int)CsAction.Toggle) | (1 << (int)CsAction.Inc)
         | (1 << (int)CsAction.Dec) | (1 << (int)CsAction.Trigger));
@@ -74,19 +70,6 @@ public class ControlSurfaceCatalogTests
     private static IEnumerable<ushort> PickerMasks => Caps.Types.Select(t => t.Actions).Append(MacroStepMask);
 
     private static ushort Bit(CsAction a) => (ushort)(1 << (int)a);
-
-    // The rules as they stood before caps v24, to show older tables are unaffected.
-    /// <summary>The pre-v24 page rule, less the trigger-only nouns now hidden on every version.</summary>
-    private static List<int> OldDisplayPageNouns(CsNounDesc?[] d) =>
-        Enumerable.Range(0, d.Length).Where(n =>
-            d[n]!.Actions != 0 && d[n]!.Actions != Bit(CsAction.Trigger)
-            && n is not ((int)CsNoun.DisplayPage or (int)CsNoun.DisplayEdit or (int)CsNoun.PageValue)).ToList();
-
-    private static List<int> OldBindable(CsNounDesc?[] d, ushort mask) =>
-        Enumerable.Range(0, d.Length).Where(n => (d[n]!.Actions & mask) != 0).ToList();
-
-    private static bool OldBar(int n, CsNounDesc?[] d) =>
-        n < d.Length && d[n]!.Kind == CsKind.Continuous && d[n]!.Max > d[n]!.Min;
 
     [Fact]
     public void FixtureIsCapsV24AndNumberingMatchesFirmware()
@@ -151,8 +134,6 @@ public class ControlSurfaceCatalogTests
         // Clipping clears by trigger but also lights an LED, so it stays a page.
         Assert.Equal(Bit(CsAction.Trigger) | Bit(CsAction.IndEquals), d[(int)CsNoun.Clip]!.Actions);
         Assert.Contains((int)CsNoun.Clip, pages);
-        // Hidden on every caps version, the v22 table included.
-        Assert.DoesNotContain((int)CsNoun.PresetSave, CsNounInfo.DisplayPageNouns(V22));
     }
 
     /// <summary>A page stored before the rule keeps its noun: the picker caption still names it.</summary>
@@ -205,7 +186,6 @@ public class ControlSurfaceCatalogTests
         Assert.DoesNotContain((int)CsNoun.PageValue, pages);
         Assert.True(CsNounInfo.HasTextPages(V24Radio));
         Assert.False(CsNounInfo.HasTextPages(V24NoRadio));
-        Assert.False(CsNounInfo.HasTextPages(V23Radio));
     }
 
     /// <summary>Firmware rule: a bar needs a numeric span, and Now Playing borrows the track progress.</summary>
@@ -213,40 +193,24 @@ public class ControlSurfaceCatalogTests
     public void BarOnlyOnProgressAndNowPlaying()
     {
         var d = V24Radio;
-        Assert.True(CsNounInfo.BarAllowed((int)CsNoun.BtProgress, d, barSupported: true));
-        Assert.True(CsNounInfo.BarAllowed((int)CsNoun.BtNowPlaying, d, barSupported: true));
+        Assert.True(CsNounInfo.BarAllowed((int)CsNoun.BtProgress, d));
+        Assert.True(CsNounInfo.BarAllowed((int)CsNoun.BtNowPlaying, d));
         Assert.Equal((int)CsNoun.BtProgress, CsNounInfo.BarNoun((int)CsNoun.BtNowPlaying, d));
         foreach (var n in new[] { CsNoun.BtTitle, CsNoun.BtArtist, CsNoun.BtAlbum, CsNoun.BtTrack,
                                   CsNoun.BtPlaying, CsNoun.BtPlay })
-            Assert.False(CsNounInfo.BarAllowed((int)n, d, barSupported: true), $"noun {n}");
-        Assert.False(CsNounInfo.BarAllowed((int)CsNoun.BtNowPlaying, d, barSupported: false));
-        Assert.True(CsNounInfo.BarAllowed((int)CsNoun.UserVolume, d, barSupported: true));
-        Assert.False(CsNounInfo.BarAllowed((int)CsNoun.BtNowPlaying, V24NoRadio, barSupported: true));
+            Assert.False(CsNounInfo.BarAllowed((int)n, d), $"noun {n}");
+        Assert.True(CsNounInfo.BarAllowed((int)CsNoun.UserVolume, d));
+        Assert.False(CsNounInfo.BarAllowed((int)CsNoun.BtNowPlaying, V24NoRadio));
     }
 
     [Fact]
-    public void OlderAndNonRadioTablesBehaveAsBefore()
+    public void WithoutTheRadioNoBluetoothItemReachesAPicker()
     {
-        var tables = new (string Label, CsNounDesc?[] D)[]
-        {
-            ("v22", V22), ("v23 radio", V23Radio), ("v23 no radio", V23NoRadio), ("v24 no radio", V24NoRadio),
-        };
-        foreach (var (label, d) in tables)
-        {
-            Assert.True(OldDisplayPageNouns(d).SequenceEqual(CsNounInfo.DisplayPageNouns(d)), label);
-            foreach (ushort mask in PickerMasks)
-                Assert.True(OldBindable(d, mask).SequenceEqual(CsNounInfo.BindableNouns(d, mask)), $"{label} 0x{mask:X}");
-            for (int n = 0; n < d.Length; n++)
-                Assert.True(OldBar(n, d) == CsNounInfo.BarAllowed(n, d, barSupported: true), $"{label} noun {n}");
-        }
-        // Without the radio no Bluetooth item reaches any picker.
-        foreach (var d in new[] { V23NoRadio, V24NoRadio })
-        {
-            Assert.Empty(CsNounInfo.DisplayPageNouns(d).Intersect(Bluetooth));
-            foreach (ushort mask in PickerMasks)
-                Assert.Empty(CsNounInfo.BindableNouns(d, mask).Intersect(Bluetooth));
-        }
-        Assert.All(CsNounInfo.DisplayPageNouns(V22), n => Assert.True(n < (int)CsNoun.BtPlay));
+        var d = V24NoRadio;
+        Assert.Empty(CsNounInfo.DisplayPageNouns(d).Intersect(Bluetooth));
+        Assert.Empty(CsNounInfo.WatchableNouns(d).Intersect(Bluetooth));
+        foreach (ushort mask in PickerMasks)
+            Assert.Empty(CsNounInfo.BindableNouns(d, mask).Intersect(Bluetooth));
     }
 
     [Fact]
@@ -258,7 +222,7 @@ public class ControlSurfaceCatalogTests
         Assert.Null(CsNounInfo.BtTransportCommand((int)CsNoun.PresetSave));
     }
 
-    /// <summary>Byte 10 is the text scroll step (caps v24); byte 11 stays reserved.</summary>
+    /// <summary>Byte 10 is the text scroll step ; byte 11 stays reserved.</summary>
     [Fact]
     public void DisplayCfgCarriesScrollStepThroughARewrite()
     {
@@ -274,30 +238,10 @@ public class ControlSurfaceCatalogTests
         Assert.Equal(0, CsDisplayCfg.FromBytes(raw)!.ToBytes()[11]);
         Assert.Equal(0, new CsDisplayCfg().ToBytes()[10]);
 
-        // The GET response carries it behind the 4-byte limits header.
-        var get = new byte[CsDisplayCfg.GetWireSize];
-        get[0] = 16; get[1] = 9;
-        Array.Copy(Convert.FromHexString("01023200140080036400" + "1900"), 0, get, 4, 12);
-        Assert.Equal(25, CsDisplayCfgRead.FromBytes(get)!.Cfg.ScrollStep);
-
         // A ScrollStep change alone is a config change.
         var stepped = cfg.Clone();
         stepped.ScrollStep = 40;
         Assert.False(stepped.WireEquals(cfg));
-    }
-
-    /// <summary>Before caps v24 the byte was reserved and a set one is refused, so
-    /// it goes out as 0; from v24 it goes back as read.</summary>
-    [Fact]
-    public void ScrollStepIsZeroedOnlyForPreV24Writes()
-    {
-        var cfg = CsDisplayCfg.FromBytes(Convert.FromHexString("01023200140080036400" + "1900"))!;
-        var v23 = cfg.ForCapsVersion(23);
-        Assert.Equal(0, v23.ToBytes()[10]);
-        Assert.Equal(cfg.ToBytes().Take(10), v23.ToBytes().Take(10));
-        Assert.Equal(25, cfg.ScrollStep);   // the caller's copy is untouched
-        Assert.Same(cfg, cfg.ForCapsVersion(24));
-        Assert.Equal(25, cfg.ForCapsVersion(25).ToBytes()[10]);
     }
 
     [Fact]

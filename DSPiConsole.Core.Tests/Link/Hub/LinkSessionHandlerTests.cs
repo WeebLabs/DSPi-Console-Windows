@@ -279,14 +279,14 @@ public sealed class LinkSessionHandlerTests : IDisposable
     [Fact]
     public void AColdSnapshotIsReadOnDemand()
     {
-        var blob = new byte[5920];
-        blob[0] = 38;
+        var blob = new byte[5692];
+        blob[0] = 42;
         _device.Answer = r => r.CommandId == 0x0240 ? new LinkCmdResponse(r.Tag, LinkStatus.Ok, blob) : null!;
         _hub.AttachDevice(_device);
         var c = Hello();
         c.Send(new LinkDeviceSnapshotRequest(6, 0));
         var body = c.NextMessage<LinkOk>().DecodeBody<LinkSnapshotBody>();
-        Assert.Equal(38, body.WireVersion);
+        Assert.Equal(42, body.WireVersion);
         Assert.Equal(blob.Length, Convert.FromBase64String(body.BulkB64!).Length);
     }
 

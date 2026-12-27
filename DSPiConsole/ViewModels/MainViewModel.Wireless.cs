@@ -120,11 +120,11 @@ public partial class MainViewModel
     // ── Actions (UI thread; the device work runs off it) ──
 
     /// <summary>Send a network. The password goes to the device and nowhere else.</summary>
-    public Task JoinWifiAsync(string ssid, string password, WifiSecurity security, string? country)
+    public Task JoinWifiAsync(string ssid, string password, WifiSecurity security)
     {
         WirelessJoinSsid = ssid;
         return RunWireless(WirelessActivity.Joining, WirelessArea.Network, null, () =>
-            _device.JoinWifi(ssid, password, security, country, _wifiTokens.HasToken,
+            _device.JoinWifi(ssid, password, security, _wifiTokens.HasToken,
                 stage => _dispatcher.TryEnqueue(() =>
                 {
                     WirelessJoinStage = stage;

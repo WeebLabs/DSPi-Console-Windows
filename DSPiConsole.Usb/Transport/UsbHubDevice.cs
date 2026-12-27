@@ -8,7 +8,7 @@ namespace DSPiConsole.Usb.Transport;
 /// <summary>
 /// The board this PC has open over USB, as the hub drives it: a tunnelled
 /// request becomes the matching control transfer. A client's whole-blob
-/// STORE.ALL_PARAMS (5920 bytes) can't cross WinUSB's 4 KB control cap, so
+/// STORE.ALL_PARAMS (5692 bytes) can't cross WinUSB's 4 KB control cap, so
 /// it runs as a chunked STORE.ALL_PARAMS_CHUNK read or write inside one
 /// exclusive section of the USB link: the firmware ends a chunk session if
 /// any other request lands between chunks (firmware commands.md 19.2).

@@ -18,23 +18,22 @@ public class BitstreamDecodeTests
     }
 
     [Fact]
-    public void BulkIsPlusOneWithAbsentAsDefault()
+    public void BulkHoldsThePlainValues()
     {
-        Assert.Equal(DecodeConfig.Defaults, DecodeConfig.FromBulk(0, 0, 0));
-        Assert.Equal(new DecodeConfig(false, BitstreamDecode.DrcOff, BitstreamDecode.DialnormIgnore), DecodeConfig.FromBulk(1, 1, 1));
-        Assert.Equal(new DecodeConfig(true, BitstreamDecode.DrcHalf, BitstreamDecode.DialnormApply), DecodeConfig.FromBulk(2, 3, 2));
-        Assert.Equal(DecodeConfig.Defaults, DecodeConfig.FromBulk(5, 9, 9));
+        Assert.Equal(new DecodeConfig(false, BitstreamDecode.DrcOff, BitstreamDecode.DialnormIgnore), DecodeConfig.FromBulk(0, 0, 0));
+        Assert.Equal(new DecodeConfig(true, BitstreamDecode.DrcHalf, BitstreamDecode.DialnormApply), DecodeConfig.FromBulk(1, 2, 1));
+        Assert.Equal(DecodeConfig.Defaults with { Enabled = true }, DecodeConfig.FromBulk(1, 9, 9));
     }
 
     [Fact]
     public void NotifiedFieldsApply()
     {
         var c = DecodeConfig.Defaults;
-        Assert.False(c.WithNotified(0, 1)!.Value.Enabled);
-        Assert.Equal(BitstreamDecode.DrcHalf, c.WithNotified(1, 3)!.Value.DrcMode);
-        Assert.Equal(BitstreamDecode.DialnormIgnore, c.WithNotified(2, 1)!.Value.DialnormMode);
-        Assert.Null(c.WithNotified(0, 0));
-        Assert.Null(c.WithNotified(1, 4));
+        Assert.False(c.WithNotified(0, 0)!.Value.Enabled);
+        Assert.Equal(BitstreamDecode.DrcHalf, c.WithNotified(1, 2)!.Value.DrcMode);
+        Assert.Equal(BitstreamDecode.DialnormIgnore, c.WithNotified(2, 0)!.Value.DialnormMode);
+        Assert.Null(c.WithNotified(1, 3));
+        Assert.Null(c.WithNotified(2, 2));
     }
 
     [Fact]

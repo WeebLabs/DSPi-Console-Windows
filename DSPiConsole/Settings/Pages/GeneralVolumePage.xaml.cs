@@ -122,17 +122,10 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             // so a combo with an unsaved choice keeps showing that choice
             // rather than snapping back to the device value under the user.
 
-            // Master volume mode is available regardless of preset support.
-            if (!IsStaged("general.globals.master-mode"))
-                MasterVolumeModeCombo.SelectedIndex = Vm.MasterVolumeMode == 1 ? 1 : 0;
-
-            // Startup + output-config require presets — hide them behind a
-            // notice when the firmware doesn't expose presets.
             bool presets = Vm.PresetsSupported;
             UnsupportedNotice.Visibility = presets ? Visibility.Collapsed : Visibility.Visible;
             StartupModeCard.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
             DefaultPresetCard.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
-            OutputConfigModeCard.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
             if (!presets) return;
 
             // The preset list is rebuilt for its names, but never under an open
@@ -153,31 +146,8 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
                 DefaultPresetCombo.SelectedIndex = Vm.PresetDefaultSlot;
                 DefaultPresetCombo.IsEnabled = Vm.PresetStartupMode == 0;
             }
-
-            // ComboBoxItem order, as on the Mac: 0=Independent (Tag=0), 1=With Preset (Tag=1).
-            if (!IsStaged("general.globals.output-config-mode"))
-                OutputConfigModeCombo.SelectedIndex = Vm.OutputConfigMode == 1 ? 1 : 0;
         }
         finally { _suppress = false; }
-    }
-
-    private void OnMasterVolumeModeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppress || Vm == null || Tracker == null) return;
-        if (MasterVolumeModeCombo.SelectedItem is not ComboBoxItem item) return;
-        if (!byte.TryParse(item.Tag?.ToString() ?? "0", out var newMode)) return;
-
-        // Flash-persistent — stage rather than commit.
-        var oldMode = Vm.MasterVolumeMode;
-        var vm = Vm;
-        static string Label(byte m) => m == 1 ? "With Preset" : "Independent";
-        Tracker.Stage(new PendingChange(
-            Key: "general.globals.master-mode",
-            PageId: Id,
-            FieldLabel: "Master volume mode",
-            OldDisplay: Label(oldMode),
-            NewDisplay: Label(newMode),
-            Apply: async () => await vm.SetMasterVolumeMode(newMode) ? (byte)0 : (byte)0xFF));
     }
 
     // ── Startup (moved from the former Presets › Startup page) ──────────
@@ -229,25 +199,6 @@ public sealed partial class GeneralVolumePage : SettingsModule, ISettingsPage
             OldDisplay: Describe(oldMode, oldSlot),
             NewDisplay: Describe(newMode, newSlot),
             Apply: async () => await vm.SetPresetStartup(newMode, newSlot) ? (byte)0 : (byte)0xFF));
-    }
-
-    // ── Output config mode (moved from the former Presets › Inclusion page) ──
-    private void OnOutputConfigModeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppress || Vm == null || Tracker == null) return;
-        if (OutputConfigModeCombo.SelectedItem is not ComboBoxItem item) return;
-        if (!byte.TryParse(item.Tag?.ToString() ?? "1", out var newMode)) return;
-
-        var oldMode = Vm.OutputConfigMode;
-        var vm = Vm;
-        static string Label(byte m) => m == 1 ? "With Preset" : "Independent";
-        Tracker.Stage(new PendingChange(
-            Key: "general.globals.output-config-mode",
-            PageId: Id,
-            FieldLabel: "Output configuration",
-            OldDisplay: Label(oldMode),
-            NewDisplay: Label(newMode),
-            Apply: async () => await vm.SetOutputConfigMode(newMode) ? (byte)0 : (byte)0xFF));
     }
 
     // ── Device name (firmware 1.1.6) ────────────────────────────────────

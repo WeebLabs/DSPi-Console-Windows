@@ -50,12 +50,12 @@ public sealed record LinkLockFlow(string Reason, TimeSpan Timeout)
     public static readonly LinkLockFlow ApplyingConfiguration = new("Applying configuration", TimeSpan.FromSeconds(60));
     public static readonly LinkLockFlow SavingPreset = new("Saving preset", TimeSpan.FromSeconds(5));
     public static readonly LinkLockFlow CopyingPreset = new("Copying preset", TimeSpan.FromSeconds(10));
-    public static readonly LinkLockFlow SavingOutputConfiguration = new("Saving output configuration", TimeSpan.FromSeconds(5));
+    public static readonly LinkLockFlow UndoingPreset = new("Undoing a preset change", TimeSpan.FromSeconds(5));
     public static readonly LinkLockFlow SavingToFlash = new("Saving to flash", TimeSpan.FromSeconds(5));
     public static readonly LinkLockFlow LearningIrCode = new("Learning an IR code", TimeSpan.FromSeconds(15));
     public static readonly LinkLockFlow InstallingFirmware = new("Installing firmware", TimeSpan.FromSeconds(60));
     // A backup or restore can outlast the hubs' 60 s cap: it hands the lock
     // back and takes it again between steps (DeviceBackupService).
     public static readonly LinkLockFlow BackingUpDevice = new("Backing up the device", TimeSpan.FromSeconds(60));
-    public static readonly LinkLockFlow RestoringBackup = new("Restoring a device backup", TimeSpan.FromSeconds(60));
+    public static readonly LinkLockFlow RestoringBackup = new("Restoring a backup", TimeSpan.FromSeconds(60));
 }

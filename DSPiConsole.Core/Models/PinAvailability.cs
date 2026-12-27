@@ -31,6 +31,8 @@ public enum PinFunction : byte
     ControlSurface = 12,
     /// <summary>Index: output slot. Role 0 left, 1 right (one PWM slice).</summary>
     PwmOut = 13,
+    /// <summary>The wireless module of a Pico 2 W (GPIO 23, 24, 25 and 29). Role: the order in that list.</summary>
+    Radio = 14,
 }
 
 /// <summary>What a claimed GPIO is doing. The Pin Overview colours and orders by
@@ -74,6 +76,7 @@ public static class PinFunctions
         PinFunction.SpdifRx => "S/PDIF inputs",
         PinFunction.I2sRx => "I2S inputs",
         PinFunction.DacMute => "DAC mute",
+        PinFunction.Radio => "the wireless radio",
         PinFunction.UartCtrl => "UART control",
         PinFunction.I2cCtrl => "I2C control",
         PinFunction.ControlSurface => "control surfaces",
@@ -268,7 +271,8 @@ public sealed record PinClaimsReply(uint Generation, IReadOnlyList<PinClaim> Cla
 }
 
 /// <summary>Board facts the owner names depend on.</summary>
-public readonly record struct PinNaming(int SpdifInputs = 1, int I2sMaxPairs = 1);
+/// <param name="ControlNames">The user's names for the controls, by slot; empty for none.</param>
+public readonly record struct PinNaming(int SpdifInputs = 1, int I2sMaxPairs = 1, IReadOnlyList<string>? ControlNames = null);
 
 /// <summary>How a picker treats pins another function holds.</summary>
 public enum PinPickerMode
@@ -308,8 +312,11 @@ public static class PinOwners
             PinFunction.SpdifRx => naming.SpdifInputs > 1 ? $"S/PDIF {i + 1} RX" : "S/PDIF RX",
             PinFunction.I2sRx => naming.I2sMaxPairs > 1 ? $"I2S RX {i + 1}" : "I2S RX",
             PinFunction.DacMute => "DAC Mute",
-            PinFunction.UartCtrl => "UART Control",
-            PinFunction.I2cCtrl => "I2C Control",
+            PinFunction.Radio => "Wireless Radio",
+            PinFunction.UartCtrl => claim.Role == 1 ? "UART RX" : "UART TX",
+            PinFunction.I2cCtrl => claim.Role == 1 ? "I2C SCL" : "I2C SDA",
+            PinFunction.ControlSurface when i < naming.ControlNames?.Count && !string.IsNullOrWhiteSpace(naming.ControlNames[i]) =>
+                naming.ControlNames[i].Trim(),
             PinFunction.ControlSurface => $"Control Surface {i + 1}",
             _ => $"Function {claim.FunctionId}",
         };

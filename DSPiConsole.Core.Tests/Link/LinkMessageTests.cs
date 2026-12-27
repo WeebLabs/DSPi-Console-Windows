@@ -383,6 +383,8 @@ public class LinkMessageTests
         Assert.Equal("bridge", Wire(LinkHubKind.Bridge));
         Assert.Equal("updating", Wire(LinkDeviceState.Updating));
         Assert.Equal("uart", Wire(LinkDeviceLinkKind.Uart));
+        Assert.Equal("wifi", Wire(LinkDeviceLinkKind.Wifi));
+        Assert.Equal("ble", Wire(LinkDeviceLinkKind.Ble));
         Assert.Equal("rebooting", Wire(LinkFwPhase.Rebooting));
         Assert.Equal("config", Wire(LinkCommandClass.Config));
     }

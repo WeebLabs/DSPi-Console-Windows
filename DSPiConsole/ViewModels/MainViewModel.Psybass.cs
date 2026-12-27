@@ -50,42 +50,36 @@ public partial class MainViewModel
     {
         if (_psybassSuppress) return;
         DeviceWrite(() => _device.SetPsybassEnabled(value));
-        CheckDirty();
     }
 
     partial void OnPsybassCutoffHzChanged(float value)
     {
         if (_psybassSuppress) return;
         DeviceWrite(() => _device.SetPsybassCutoff(value));
-        CheckDirty();
     }
 
     partial void OnPsybassHarmonicsDbChanged(float value)
     {
         if (_psybassSuppress) return;
         DeviceWrite(() => _device.SetPsybassHarmonics(value));
-        CheckDirty();
     }
 
     partial void OnPsybassDriveDbChanged(float value)
     {
         if (_psybassSuppress) return;
         DeviceWrite(() => _device.SetPsybassDrive(value));
-        CheckDirty();
     }
 
     partial void OnPsybassCharacterPctChanged(float value)
     {
         if (_psybassSuppress) return;
         DeviceWrite(() => _device.SetPsybassCharacter(value));
-        CheckDirty();
     }
 
     partial void OnPsybassOriginalDbChanged(float value)
     {
         if (_psybassSuppress) return;
         DeviceWrite(() => _device.SetPsybassOriginal(value));
-        CheckDirty();
     }
 
     partial void OnPsybassOutputMaskChanged(int value)
@@ -93,7 +87,6 @@ public partial class MainViewModel
         if (_psybassSuppress) return;
         ushort mask = (ushort)value;
         DeviceWrite(() => _device.SetPsybassMask(mask));
-        CheckDirty();
     }
 
     /// <summary>Toggle one output channel in the psybass mask.</summary>

@@ -26,8 +26,7 @@ public class PresetDocumentV32Tests
             Subharm = new PresetSubharmBlock { LowDb = -6, TopDb = 3, SelectMode = 2, LinkPairs = false },
             Tube = new PresetTubeBlock { TubeType = 0, BiasPct = -40, Rectifier = 3, XfmrEnabled = false },
         };
-        doc.Meta.MasterVolumeMode = 0;
-        doc.Meta.OutputConfigMode = 1;
+        doc.Global.Recall = (int)(PresetRecall.Input | PresetRecall.Wiring);
         doc.Channels.Add(new PresetChannelBlock
         {
             ChannelId = 2,
@@ -48,8 +47,7 @@ public class PresetDocumentV32Tests
         Assert.Equal(-40f, back.Tube.BiasPct);
         Assert.Equal(3, back.Tube.Rectifier);
         Assert.False(back.Tube.XfmrEnabled);
-        Assert.Equal(0, back.Meta.MasterVolumeMode);
-        Assert.Equal(1, back.Meta.OutputConfigMode);
+        Assert.Equal((int)(PresetRecall.Input | PresetRecall.Wiring), back.Global.Recall);
         var ch = back.Channels[0];
         Assert.Equal(8, ch.EqChannel);
         Assert.Equal(0, ch.OutputIndex);
@@ -64,15 +62,14 @@ public class PresetDocumentV32Tests
     public void KeysMatchTheSharedSchema()
     {
         var doc = new PresetDocument { Subharm = new(), Tube = new() };
-        doc.Meta.MasterVolumeMode = 1;
-        doc.Meta.OutputConfigMode = 1;
+        doc.Global.Recall = 0;
         doc.Channels.Add(new PresetChannelBlock { EqChannel = 0, InputIndex = 0, OutputIndex = 0, OutputDelayMs = 0, Limiter = new() });
         var root = JsonNode.Parse(Write(doc))!.AsObject();
 
         static ISet<string> Keys(JsonNode node) => node.AsObject().Select(p => p.Key).ToHashSet();
 
         Assert.Superset(new HashSet<string> { "subharm", "tube" }, Keys(root));
-        Assert.Superset(new HashSet<string> { "masterVolumeMode", "outputConfigMode" }, Keys(root["meta"]!));
+        Assert.Superset(new HashSet<string> { "recall" }, Keys(root["global"]!));
         Assert.Superset(new HashSet<string>
         {
             "enabled", "lowDb", "highDb", "topDb", "boostDb", "outputMask",
@@ -113,7 +110,7 @@ public class PresetDocumentV32Tests
         Assert.Equal(12, doc.Tube!.TubeType);
         Assert.Equal(TubeLimits.DefaultXfmrResHz, doc.Tube.XfmrResHz);
         Assert.True(doc.Tube.XfmrEnabled);
-        Assert.Null(doc.Meta.OutputConfigMode);
+        Assert.Null(doc.Global.Recall);
         var ch = doc.Channels[0];
         Assert.Equal(4f, ch.OutputDelayMs);
         Assert.Equal(1.5f, ch.DelayMs);

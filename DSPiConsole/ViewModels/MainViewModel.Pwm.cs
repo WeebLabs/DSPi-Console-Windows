@@ -72,7 +72,6 @@ public partial class MainViewModel
             if (before != now)
                 RecordIoUndo(() => SetOutputPinR(slot, before),
                     c => { if (c.OutputPinsR is { } a && slot < a.Length) a[slot] = before; });
-            CheckDirty();
         }
         return status;
     }
@@ -87,7 +86,6 @@ public partial class MainViewModel
         if (before != level)
             RecordIoUndo(() => SetPwmLevel(slot, before),
                 c => { if (c.PwmLevels is { } a && slot < a.Length) a[slot] = before; });
-        CheckDirty();
         return PinConfigResult.Success;
     }
 

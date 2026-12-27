@@ -4,9 +4,9 @@ using DSPiConsole.Usb;
 namespace DSPiConsole.Core.Tests;
 
 /// <summary>
-/// The V38 bulk image (firmware 1.1.7): the section offsets of commands.md
-/// 19.3, the sections that changed shape at V34-V38, and the all-or-nothing
-/// version and length check.
+/// The V42 bulk image (firmware 1.1.7): the section offsets of commands.md
+/// 19.3, the fields of each section, and the all-or-nothing version and length
+/// check.
 /// </summary>
 public class BulkParamsTailTests
 {
@@ -31,20 +31,21 @@ public class BulkParamsTailTests
         // (offset, size) in order, as commands.md 19.3 lists them.
         var sections = new (int Offset, int Size)[]
         {
-            (BulkParamsParser.OffsetHeader, 16), (BulkParamsParser.OffsetGlobal, 16),
-            (BulkParamsParser.OffsetCrossfeed, 16), (BulkParamsParser.OffsetLegacy, 16),
-            (BulkParamsParser.OffsetDelays, 64), (BulkParamsParser.OffsetCrosspoints, 512),
-            (BulkParamsParser.OffsetOutputs, 96), (BulkParamsParser.OffsetPinConfig, 16),
-            (BulkParamsParser.OffsetEq, 3072), (BulkParamsParser.OffsetChannelNames, 512),
-            (BulkParamsParser.OffsetI2S, 16), (BulkParamsParser.OffsetLeveller, 20),
-            (BulkParamsParser.OffsetPreamp, 32), (BulkParamsParser.OffsetMasterVol, 16),
-            (BulkParamsParser.OffsetInputCfg, 16), (BulkParamsParser.OffsetLgSoundSync, 16),
-            (BulkParamsParser.OffsetUserVolume, 16), (BulkParamsParser.OffsetDacHwMute, 16),
-            (BulkParamsParser.OffsetCrossover, 1024), (BulkParamsParser.OffsetAdat, 8),
-            (BulkParamsParser.OffsetPsybass, 24), (BulkParamsParser.OffsetUpmix, 44),
-            (BulkParamsParser.OffsetSubharm, BulkParamsParser.SubharmSize), (BulkParamsParser.OffsetTube, BulkParamsParser.TubeSize),
-            (BulkParamsParser.OffsetLimiter, BulkParamsParser.LimiterSize), (BulkParamsParser.OffsetUpmix2, BulkParamsParser.Upmix2Size),
-            (BulkParamsParser.OffsetSpatial, BulkParamsParser.SpatialSize), (BulkParamsParser.OffsetDecode, BulkParamsParser.DecodeSize),
+            (BulkParamsParser.OffsetHeader, 16), (BulkParamsParser.OffsetBypass, 4),
+            (BulkParamsParser.OffsetLoudness, 12), (BulkParamsParser.OffsetCrossfeed, 16),
+            (BulkParamsParser.OffsetCrosspoints, 512), (BulkParamsParser.OffsetOutputs, 96),
+            (BulkParamsParser.OffsetDelays, 64), (BulkParamsParser.OffsetPreamp, 32),
+            (BulkParamsParser.OffsetEq, 3072), (BulkParamsParser.OffsetCrossover, 512),
+            (BulkParamsParser.OffsetChannelNames, 512), (BulkParamsParser.OffsetLeveller, 20),
+            (BulkParamsParser.OffsetPsybass, 24), (BulkParamsParser.OffsetSubharm, BulkParamsParser.SubharmSize),
+            (BulkParamsParser.OffsetTube, BulkParamsParser.TubeSize), (BulkParamsParser.OffsetSpatial, BulkParamsParser.SpatialSize),
+            (BulkParamsParser.OffsetUpmix, BulkParamsParser.UpmixConfigSize), (BulkParamsParser.OffsetUpmix2, BulkParamsParser.Upmix2Size),
+            (BulkParamsParser.OffsetLinks, BulkParamsParser.LinksSize), (BulkParamsParser.OffsetTone, BulkParamsParser.ToneSize),
+            (BulkParamsParser.OffsetPreset, 4), (BulkParamsParser.OffsetWiring, BulkParamsParser.WiringSize),
+            (BulkParamsParser.OffsetInputSource, 4), (BulkParamsParser.OffsetMasterVol, 16),
+            (BulkParamsParser.OffsetUserVolume, 16), (BulkParamsParser.OffsetLgSoundSync, 16),
+            (BulkParamsParser.OffsetDacHwMute, 16), (BulkParamsParser.OffsetLimiter, BulkParamsParser.LimiterSize),
+            (BulkParamsParser.OffsetDecode, BulkParamsParser.DecodeSize),
         };
         int at = 0;
         foreach (var (offset, size) in sections)
@@ -52,18 +53,18 @@ public class BulkParamsTailTests
             Assert.Equal(at, offset);
             at += size;
         }
-        Assert.Equal(5920, at);
+        Assert.Equal(5692, at);
         Assert.Equal(BulkParamsParser.PacketSize, at);
-        Assert.Equal(4484, BulkParamsParser.OffsetCrossover);
-        Assert.Equal(5912, BulkParamsParser.OffsetDecode);
+        Assert.Equal(BulkParamsParser.PacketSize, Usb.Transport.BulkRead.BlobLength);
     }
 
     [Fact]
-    public void OnlyAWholeV38ImageIsRead()
+    public void OnlyAWholeV42ImageIsRead()
     {
         Assert.NotNull(BulkParamsParser.Parse(Image()));
         Assert.Null(BulkParamsParser.Parse(Image(32, 6136)));   // 1.1.6
-        Assert.Null(BulkParamsParser.Parse(Image(37)));
+        Assert.Null(BulkParamsParser.Parse(Image(38, 5920)));   // 1.1.7 beta 3
+        Assert.Null(BulkParamsParser.Parse(Image(41)));
         Assert.Null(BulkParamsParser.Parse(Image(length: BulkParamsParser.PacketSize - 1)));
     }
 
@@ -71,7 +72,7 @@ public class BulkParamsTailTests
     public void TheHeaderGivesSixteenChannels()
     {
         var p = BulkParamsParser.Parse(Image())!;
-        Assert.Equal(38, p.FormatVersion);
+        Assert.Equal(42, p.FormatVersion);
         Assert.Equal(16, p.NumChannels);
         Assert.Equal(8, p.NumOutputChannels);
         Assert.Equal(8, p.NumInputChannels);
@@ -82,13 +83,14 @@ public class BulkParamsTailTests
     }
 
     [Fact]
-    public void ThePinSectionCarriesPwmRightPinsAndLevels()
+    public void TheWiringCarriesPwmRightPinsAndLevels()
     {
         var b = Image();
-        int o = BulkParamsParser.OffsetPinConfig;
-        b[o] = 4;
-        byte[] pins = { 6, 7, 8, 9 }, right = { 0, 0, 20, 0 }, levels = { 0, 1, 2, 7 };
-        for (int i = 0; i < 4; i++) { b[o + 1 + i] = pins[i]; b[o + 5 + i] = right[i]; b[o + 9 + i] = levels[i]; }
+        const int o = BulkParamsParser.OffsetWiring;
+        byte[] pins = { 6, 7, 8, 9 }, right = { 0, 0, 20, 0 };
+        pins.CopyTo(b, o + BulkParamsParser.Wiring.OutputPins);
+        right.CopyTo(b, o + BulkParamsParser.Wiring.OutputPinsR);
+        new byte[] { 0, 1, 2, 7 }.CopyTo(b, o + BulkParamsParser.Wiring.PwmLevels);
         var p = BulkParamsParser.Parse(b)!;
         Assert.Equal(4, p.NumPinOutputs);
         Assert.Equal(pins, p.Pins);
@@ -96,34 +98,53 @@ public class BulkParamsTailTests
         Assert.Equal(new byte[] { 0, 1, 2, 2 }, p.PwmLevels);   // above 2 applies High
     }
 
-    [Fact]
-    public void TheInputConfigCarriesTheSpdifCountAndBlockSwitches()
+    [Theory]
+    [InlineData(0x00, 4, false)]   // every slot
+    [InlineData(0x02, 2, false)]
+    [InlineData(0x83, 3, true)]
+    [InlineData(0x07, 4, false)]   // more than the board has
+    public void TheOutputBlockCarriesTheSlotCountAndTheMainSwitch(byte block, int slots, bool off)
     {
         var b = Image();
-        int o = BulkParamsParser.OffsetInputCfg;
-        b[o + 8] = 3; b[o + 9] = 4; b[o + 10] = 5;   // S/PDIF 2-4 pins
-        b[o + 11] = 3;                                // three S/PDIF blocks
-        b[o + 12] = 1;                                // I2S slave
-        b[o + 13] = 0;                                // ADAT pin unset
-        b[o + 14] = 0x05 + 1;                         // S/PDIF and ADAT on
-        b[o + 15] = 2;                                // ADAT slave
+        b[BulkParamsParser.OffsetWiring + BulkParamsParser.Wiring.OutputBlock] = block;
+        var p = BulkParamsParser.Parse(b)!;
+        Assert.Equal((slots, off), (p.OutputSlotCount, p.OutputsSwitchedOff));
+    }
+
+    [Fact]
+    public void TheWiringCarriesTheSpdifCountAndBlockSwitches()
+    {
+        var b = Image();
+        const int o = BulkParamsParser.OffsetWiring;
+        b[o + BulkParamsParser.Wiring.SpdifRxPinExt] = 3;
+        b[o + BulkParamsParser.Wiring.SpdifRxPinExt + 1] = 4;
+        b[o + BulkParamsParser.Wiring.SpdifRxPin4] = 5;
+        b[o + BulkParamsParser.Wiring.InputBlocks] = 0x04 | 2;   // S/PDIF on, three blocks
+        b[o + BulkParamsParser.Wiring.I2sClockMode] = 1;
+        b[o + BulkParamsParser.Wiring.AdatInputPin] = 0xFF;
+        b[o + BulkParamsParser.Wiring.AdatInputEnabled] = 1;
+        b[o + BulkParamsParser.Wiring.AdatInputClockMode] = 1;
         var p = BulkParamsParser.Parse(b)!;
         Assert.Equal(new byte[] { 3, 4, 5 }, p.SpdifRxPinExt);
-        Assert.True(p.HasSpdifExtInputs);
         Assert.Equal(3, p.SpdifRxCount);
         Assert.Equal(0b011, p.SpdifRxEnabledExt);    // inputs 2 and 3
         Assert.Equal(1, p.I2sClockMode);
         Assert.Equal(0xFF, p.AdatInputPin);
-        Assert.True(p.HasInputEnable);
         Assert.Equal(0x05, p.InputEnableMask);
         Assert.True(p.AdatInputEnabled);
         Assert.Equal(1, p.AdatInputClockMode);
+    }
 
-        b[o + 11] = 0; b[o + 14] = 0;                 // absent
-        p = BulkParamsParser.Parse(b)!;
-        Assert.False(p.HasSpdifExtInputs);
-        Assert.False(p.HasInputEnable);
-        Assert.False(p.AdatInputEnabled);
+    /// <summary>The crossover section is by output; the parser keeps it by wire channel.</summary>
+    [Fact]
+    public void CrossoverBandsBelongToTheOutputs()
+    {
+        var b = Image();
+        Float(b, BulkParamsParser.OffsetCrossover + (3 * 4 + 1) * 16 + 4, 2500f);
+        var p = BulkParamsParser.Parse(b)!;
+        Assert.Equal(2500f, p.Xover[8 + 3, 1].Frequency);
+        Assert.Equal(0f, p.Xover[3, 1].Gain);
+        Assert.NotEqual(2500f, p.Xover[3, 1].Frequency);
     }
 
     [Theory]
@@ -134,7 +155,7 @@ public class BulkParamsTailTests
         Assert.Equal(mask, BulkParamsParser.SpdifExtMaskFromCount(count));
 
     [Fact]
-    public void TheTailSectionsAreRead()
+    public void TheProcessorSectionsAreRead()
     {
         var b = Image();
         int s = BulkParamsParser.OffsetSubharm;
@@ -169,9 +190,12 @@ public class BulkParamsTailTests
 
         b[BulkParamsParser.OffsetUpmix2] = 0xAB;
         b[BulkParamsParser.OffsetSpatial + 31] = 0xCD;
-        b[BulkParamsParser.OffsetDecode] = 2;
-        b[BulkParamsParser.OffsetDecode + 1] = 3;
+        b[BulkParamsParser.OffsetDecode] = 1;
+        b[BulkParamsParser.OffsetDecode + 1] = 2;
         b[BulkParamsParser.OffsetDecode + 2] = 1;
+        b[BulkParamsParser.OffsetLinks + 287] = 0x3C;
+        b[BulkParamsParser.OffsetTone + 1] = 2;
+        b[BulkParamsParser.OffsetPreset] = 0x05;
 
         var p = BulkParamsParser.Parse(b)!;
 
@@ -198,7 +222,10 @@ public class BulkParamsTailTests
         Assert.Equal(BulkParamsParser.Upmix2Size, p.Upmix2.Length);
         Assert.Equal(0xAB, p.Upmix2[0]);
         Assert.Equal(0xCD, p.Spatial[31]);
-        Assert.Equal((2, 3, 1), (p.DecodeEnabledP1, p.DecodeDrcModeP1, p.DecodeDialnormModeP1));
+        Assert.Equal((1, 2, 1), (p.DecodeEnabled, p.DecodeDrcMode, p.DecodeDialnormMode));
+        Assert.Equal(0x3C, p.Links[^1]);
+        Assert.Equal(2, p.Tone[1]);
+        Assert.Equal(0x05, p.PresetRecall);
     }
 }
 
@@ -274,17 +301,16 @@ public class ControlSurfaceNounTests
     [Fact]
     public void AuxOutputsCarryTheirExtrasAndAreMenuFamilies()
     {
-        // caps v18: extras at @22, the aux types from a 52-byte header (11 types).
         var b = new CsBinding { Type = CsType.AuxPwm, Gpio0 = 14, Value = 12800, Extras = (byte)(CsAuxExtras.BootOn | CsAuxExtras.Linear) };
         var wire = b.ToBytes();
-        Assert.Equal(0x05, wire[22]);
+        Assert.Equal(0x05, wire[11]);
         var back = CsBinding.FromBytes(wire)!;
         Assert.True(back.IsAux);
         Assert.Equal(b.Extras, back.Extras);
         Assert.True(back.WireEquals(b));
 
-        var header = new byte[52];
-        header[0] = 18; header[1] = 16; header[2] = 11; header[3] = 79;
+        var header = new byte[51];
+        header[0] = 28; header[1] = 16; header[2] = 11; header[3] = 79;
         Assert.True(CsCapsHeader.FromBytes(header)!.HasAux);
         header[2] = 9;
         Assert.False(CsCapsHeader.FromBytes(header)!.HasAux);

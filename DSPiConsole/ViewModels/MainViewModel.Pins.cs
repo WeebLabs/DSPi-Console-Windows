@@ -55,7 +55,7 @@ public partial class MainViewModel
             : Array.Empty<int>());
 
     /// <summary>Board facts the owner names depend on.</summary>
-    public PinNaming PinNaming => new(MultiSpdifSupported ? SpdifInputCount : 1, InputI2sSupported ? I2sMaxPairs : 1);
+    public PinNaming PinNaming => new(MultiSpdifSupported ? SpdifInputCount : 1, InputI2sSupported ? I2sMaxPairs : 1, CsNames);
 
     /// <summary>Re-read the pin map (any thread). A forced read ignores an
     /// unchanged generation.</summary>

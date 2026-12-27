@@ -45,7 +45,6 @@ public partial class MainViewModel : IPeqEditorHost
             }
         }
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
         Task.Run(() =>
         {
             lock (_filterWriteGate)
@@ -77,7 +76,6 @@ public partial class MainViewModel : IPeqEditorHost
                 foreach (int band in bands)
                     if (band < filters.Count) filters[band].Bypass = bypass;
         FiltersChanged?.Invoke(this, EventArgs.Empty);
-        CheckDirty();
         var list = bands.ToList();
         Task.Run(() =>
         {

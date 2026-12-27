@@ -9,11 +9,10 @@ namespace DSPiConsole;
 
 /// <summary>
 /// Auxiliary outputs (caps v18) and the pieces the binding pages share with
-/// them: which section shows which slot, the type menu on a card's badge, and
-/// the target pickers that can address an aux output. An aux output is a
-/// container in a binding slot that owns one GPIO, switched (and, dimmable,
-/// levelled) by controls pointed at it through the Aux Switch / Aux Level
-/// nouns. Its live state is runtime only; the card's other rows are the slot's
+/// them: which section shows which slot, and the type menu on a card's badge. An
+/// aux output is a container in a binding slot that owns one GPIO, switched (and,
+/// dimmable, levelled) by controls pointed at it through the Aux Switch / Aux
+/// Level nouns. Its live state acts at once; the card's other rows are the slot's
 /// stored config and share the binding's Apply. After the macOS Console.
 /// </summary>
 public sealed partial class ControlSurfacesPanel
@@ -79,8 +78,8 @@ public sealed partial class ControlSurfacesPanel
             + "A GPIO is a 3.3 V pin good for a few milliamps. Anything real needs a MOSFET, a transistor with a "
             + "flyback diode, or an opto-isolated relay module in between, and a dimmed load should have its own "
             + "supply so its switching noise stays out of the DAC.\n\n"
-            + "Switching an output is instant and never writes to flash. The pin, name and power-on behaviour are "
-            + "stored on the device alongside the controls and share their Save and Revert.";
+            + "Switching an output is instant and never writes to flash. The device stores the pin, name and power-on "
+            + "behaviour by itself, together with the controls.";
         SectionFooter.Visibility = Visibility.Visible;
     }
 
@@ -141,20 +140,9 @@ public sealed partial class ControlSurfacesPanel
         if (type == old) return;
         // The receiver's and the panel's own sections go with the body.
         if (old == CsType.Display) { ClearDisplayHandles(); StopDisplayPoll(); }
-        if (old == CsType.Ir && slot == _irSectionSlot)
-        {
-            _irSectionPanel = null;
-            _irSectionSlot = -1;
-            _addRemoteButton = null;
-            _irCountLabel = null;
-            _irCommandCards.Clear();
-            _irBodies.Clear();
-            _irChips.Clear();
-            _irLearnButtons.Clear();
-            _irTitles.Clear();
-            _irChannelRelabel.Clear();
-        }
+        if (old == CsType.Ir && slot == _irSectionSlot) ClearIrHandles();
         RemoveAuxHandles(slot);
+        RemoveTargetView(SlotKey(slot));
         _drafts[slot] = MakeDefaultBinding(type, slot);
         PaintBadge(slot);
         PopulateSlotBody(slot);
@@ -162,72 +150,6 @@ public sealed partial class ControlSurfacesPanel
         // The display card has no Apply: its wiring applies as it is edited.
         if (type == CsType.Display) ApplyDisplayWiring(slot);
     }
-
-    /// <summary>A save rewrote these slots' stored boot fields (an "as last
-    /// saved" aux output). Take the new boot state into the drafts, keeping any
-    /// other edit still pending, and refill the cards that show them.</summary>
-    private void OnBindingsReread(IReadOnlyList<int> slots)
-    {
-        foreach (int slot in slots)
-        {
-            var live = _vm.CsBindings[slot];
-            var d = _drafts[slot];
-            if (!live.IsAux || !d.IsAux) { SeedDraftFrom(slot); }
-            else
-            {
-                d.Extras = (byte)((d.Extras & ~(byte)CsAuxExtras.BootOn) | (live.Extras & (byte)CsAuxExtras.BootOn));
-                d.Value = live.Value;
-            }
-            if (_slotCards.ContainsKey(slot)) PopulateSlotBody(slot);
-        }
-        RefreshStatusIndicators();
-    }
-
-    // ── Targets ──
-
-    /// <summary>What a noun's target picker offers: every channel, or for an
-    /// aux noun the slots holding a live aux output it can drive (a level
-    /// needs a dimmable one).</summary>
-    private List<int> TargetChoices(int noun, CsNounDesc nd)
-    {
-        if (nd.TargetKind != CsTarget.Aux) return Enumerable.Range(0, nd.TargetCount).ToList();
-        var choices = new List<int>();
-        for (int s = 0; s < Math.Min((int)nd.TargetCount, _vm.CsSlotCount); s++)
-        {
-            var t = _vm.CsBindings[s].Type;
-            if (t == CsType.AuxPwm || (t == CsType.AuxOut && noun != (int)CsNoun.AuxLevel)) choices.Add(s);
-        }
-        return choices;
-    }
-
-    /// <summary>Fill a target picker: the noun's channels (or aux outputs), then
-    /// any compatible group, selecting what the record addresses.</summary>
-    private void FillTargetCombo(ComboBox combo, int noun, CsNounDesc nd, IList<int> groups, bool grouped, int target)
-    {
-        var choices = TargetChoices(noun, nd);
-        foreach (int i in choices)
-            combo.Items.Add(new ComboBoxItem { Content = ChannelLabel(nd.TargetKind, i), Tag = i });
-        foreach (int g in groups)
-            combo.Items.Add(new ComboBoxItem { Content = $"Group: {_vm.CsGroupLabel(g)}", Tag = new GroupTag(g) });
-        int sel = grouped
-            ? (groups.IndexOf(target) is var gi and >= 0 ? choices.Count + gi : -1)
-            : choices.IndexOf(target);
-        // A channel out of range falls back to the first, as before; an aux
-        // target that no longer holds an output shows as unset instead.
-        if (sel < 0 && !grouped && nd.TargetKind != CsTarget.Aux && choices.Count > 0) sel = 0;
-        combo.SelectedIndex = sel;
-    }
-
-    private static string TargetRowLabel(CsNounDesc nd, bool groups) =>
-        nd.TargetKind == CsTarget.Aux ? "Aux output" : groups ? "Target" : "Channel";
-
-    private TextBlock AuxTargetHint(int noun) => new()
-    {
-        Text = noun == (int)CsNoun.AuxLevel
-            ? "No dimmable output to point at yet. Add one on the Auxiliary Outputs page, then choose it here."
-            : "No auxiliary output to point at yet. Add one on the Auxiliary Outputs page, then choose it here.",
-        FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush,
-    };
 
     // ── The aux card ──
 
@@ -291,7 +213,7 @@ public sealed partial class ControlSurfacesPanel
         panel.Children.Add(BuildDelayRows(slot));
         panel.Children.Add(Divider());
 
-        // Power-on: a fixed state, or whatever was live at the last save.
+        // Power-on: a fixed state, or the one it was left in.
         var fixedRows = new StackPanel { Spacing = 8 };
         var startsOn = ExtrasToggle(slot, CsAuxExtras.BootOn, "Starts on");
         ToolTipService.SetToolTip(startsOn, "Leave this off for anything that should never wake with the device, such as an amplifier trigger.");
@@ -314,8 +236,8 @@ public sealed partial class ControlSurfacesPanel
         }
         var savedNote = new TextBlock
         {
-            Text = "Saving takes a copy of the switch and level as they are at that moment, and the output comes back "
-                 + "that way after a restart. Changing them afterwards does not move the stored values until the next save.",
+            Text = "The output comes back with the switch and level a person last gave it. Changes made by an "
+                 + "automation are not remembered.",
             FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush,
         };
         bool saved = ((CsAuxExtras)d.Extras).HasFlag(CsAuxExtras.BootSaved);
@@ -323,7 +245,7 @@ public sealed partial class ControlSurfacesPanel
         savedNote.Visibility = Vis(saved);
         var bootMode = new ComboBox { MinWidth = 160 };
         bootMode.Items.Add("Fixed");
-        bootMode.Items.Add("As last saved");
+        bootMode.Items.Add("As you left it");
         bootMode.SelectedIndex = saved ? 1 : 0;
         bootMode.SelectionChanged += (_, _) =>
         {
@@ -421,13 +343,15 @@ public sealed partial class ControlSurfacesPanel
     private void RefreshAuxDrivenBy(int slot)
     {
         if (!_auxDrivenBy.TryGetValue(slot, out var entry)) return;
-        static bool AuxNoun(byte noun) => noun is (byte)CsNoun.Aux or (byte)CsNoun.AuxLevel;
+        ushort bit = CsChannelLayout.Bit(slot);
+        bool Drives(byte noun, ushort targets) =>
+            noun is (byte)CsNoun.Aux or (byte)CsNoun.AuxLevel && (targets & bit) != 0;
 
         var lines = new List<string>();
         for (int s = 0; s < _vm.CsSlotCount; s++)
         {
             var b = _drafts[s];
-            if (s == slot || !b.IsConfigured || b.IsAux || b.IsGrouped || b.Target != slot || !AuxNoun(b.Noun)) continue;
+            if (s == slot || !b.IsConfigured || b.IsContainer || !Drives(b.Noun, b.Targets)) continue;
             string name = !string.IsNullOrWhiteSpace(_vm.CsNames[s]) ? _vm.CsNames[s].Trim()
                 : TypeName(_vm.CsBindings[s].IsConfigured ? _vm.CsBindings[s].Type : b.Type);
             lines.Add($"{name} - {ActionName((CsAction)b.Action, b.Noun)} on {CsNounInfo.Name(b.Noun, b.Type)}");
@@ -436,14 +360,14 @@ public sealed partial class ControlSurfacesPanel
         if (_vm.CsIrSupported)
         {
             int keys = _vm.CsIrCommands.Take(_vm.CsIrMax)
-                .Count(c => c.IsConfigured && !c.IsGrouped && c.Target == slot && AuxNoun(c.Noun));
+                .Count(c => c.IsConfigured && Drives(c.Noun, c.Targets));
             if (keys > 0) also.Add(keys == 1 ? "1 remote key" : $"{keys} remote keys");
         }
         var macros = new List<string>();
         for (int m = 0; m < _vm.CsMacroMax; m++)
         {
             var mac = _vm.CsMacros[m];
-            if (mac.Steps.Take(mac.StepCount).Any(st => st.IsConfigured && !st.IsGrouped && st.Target == slot && AuxNoun(st.Noun)))
+            if (mac.Steps.Take(mac.StepCount).Any(st => st.IsConfigured && Drives(st.Noun, st.Targets)))
                 macros.Add(_vm.CsMacroLabel(m));
         }
         if (macros.Count > 0) also.Add((macros.Count == 1 ? "the macro " : "the macros ") + string.Join(", ", macros));

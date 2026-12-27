@@ -7,7 +7,7 @@
       "inputs" : 8,
       "link" : "usb",
       "name" : "Living room",
-      "outputs" : 9,
+      "outputs" : 8,
       "platform" : 1,
       "protocol" : {
         "major" : 1,
@@ -15,7 +15,7 @@
       },
       "serial" : "E46058388B1A2E2C",
       "state" : "online",
-      "wire_version" : 32
+      "wire_version" : 42
     }
   ],
   "id" : 5,

@@ -6,7 +6,7 @@ namespace DSPiConsole.Core.Tests.Link.Hub;
 /// place from PARAM_CHANGED, invalidate on anything it can't apply.</summary>
 public class SnapshotCacheTests
 {
-    private static byte[] Blob(byte version = 32, int count = 6136)
+    private static byte[] Blob(byte version = 42, int count = 5692)
     {
         var blob = new byte[count];
         blob[0] = version;
@@ -32,7 +32,7 @@ public class SnapshotCacheTests
         var cache = new SnapshotCache();
         Assert.Null(cache.Snapshot());
         Assert.True(cache.SetBulk(Blob()));
-        Assert.Equal(32, cache.Snapshot()!.WireVersion);
+        Assert.Equal(42, cache.Snapshot()!.WireVersion);
     }
 
     [Fact]
@@ -40,9 +40,10 @@ public class SnapshotCacheTests
     {
         var cache = new SnapshotCache();
         cache.SetBulk(Blob());
-        // The user volume at 4748 (WireBulkParams V32), as DspDevice decodes it.
-        Assert.True(cache.ApplyParamChange(ParamPacket(4748, 0xAA, 0xBB, 0xCC, 0xDD)));
-        Assert.Equal(new byte[] { 0xAA, 0xBB, 0xCC, 0xDD }, cache.Snapshot()!.Bulk[4748..4752]);
+        // The user volume, as DspDevice decodes it.
+        const int at = Usb.BulkParamsParser.OffsetUserVolume;
+        Assert.True(cache.ApplyParamChange(ParamPacket(at, 0xAA, 0xBB, 0xCC, 0xDD)));
+        Assert.Equal(new byte[] { 0xAA, 0xBB, 0xCC, 0xDD }, cache.Snapshot()!.Bulk[at..(at + 4)]);
     }
 
     [Fact]

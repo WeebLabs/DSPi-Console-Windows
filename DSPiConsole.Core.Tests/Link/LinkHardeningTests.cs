@@ -142,7 +142,7 @@ public class LinkHardeningTests
         var list = Assert.IsType<LinkOk>(LinkMessage.Decode("""
             {"t":"ok","id":5,"devices":[
               {"handle":0,"serial":"A","state":"online","link":"usb"},
-              {"handle":1,"serial":"B","state":"sleeping","link":"ble"}]}
+              {"handle":1,"serial":"B","state":"sleeping","link":"zigbee"}]}
             """)).DecodeBody<LinkDeviceListBody>();
         Assert.Equal(2, list.Devices.Count);
         Assert.Equal(LinkDeviceState.Online, list.Devices[0].State);

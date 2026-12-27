@@ -6,13 +6,12 @@
 
     <!--
         The control-surfaces editor body, hosted by three Settings pages (Control
-        Surfaces, Channel Groups, Macros). Each page builds one instance and sets
-        Section, which decides who is visible (Auxiliary Outputs shares the
-        Bindings tree, showing only the slots that hold an aux output); the rest of the tree stays in this
-        one file so the three sections keep sharing the card builders and the caps
-        gate. Persisting to flash isn't here: edits preview live on the device and
-        the settings window's pending-changes prompt writes them, exactly as it
-        does for the System pages.
+        Surfaces, Auxiliary Outputs, Macros). Each page builds one instance and sets
+        Section, which decides who is visible (Auxiliary Outputs shares the Bindings
+        tree, showing only the slots that hold an aux output); the rest of the tree
+        stays in this one file so the sections keep sharing the card builders and
+        the caps gate. An applied edit takes effect at once and the device stores it
+        by itself.
     -->
     <StackPanel Spacing="12">
 
@@ -23,10 +22,20 @@
         <InfoBar x:Name="UnsupportedBar" IsOpen="False" IsClosable="False"
                  Visibility="Collapsed"
                  Severity="Informational" Title="Not available"
-                 Message="This firmware does not include control-surface support."/>
+                 Message="This firmware has no control-surface support this app can use."/>
 
-        <!-- Per-edit feedback (a rejected Apply, a stranded control). Flash-save
-             reporting belongs to the settings window's pending-changes prompt. -->
+        <!-- Not an empty page: nothing here may be edited over records that were
+             not read. -->
+        <InfoBar x:Name="UnreadBar" IsOpen="False" IsClosable="False"
+                 Visibility="Collapsed"
+                 Severity="Warning" Title="Could not be read"
+                 Message="The control surfaces on the device could not be read, so they cannot be edited yet.">
+            <InfoBar.ActionButton>
+                <Button x:Name="TryAgainButton" Content="Try Again" Click="OnTryAgainClick"/>
+            </InfoBar.ActionButton>
+        </InfoBar>
+
+        <!-- Per-edit feedback, such as a rejected Apply. -->
         <InfoBar x:Name="MessageBar" IsOpen="False" IsClosable="True"
                  Visibility="Collapsed" Closed="OnMessageBarClosed"
                  Severity="Informational"/>
@@ -74,43 +83,6 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             </StackPanel>
 
-            <!-- Channel groups (caps v9): one control drives a set of channels -->
-            <StackPanel x:Name="GroupsSection" Spacing="10" Visibility="Collapsed">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Name a set of channels so one knob, button or LED can drive them all at once."
-                               FontSize="11" TextWrapping="Wrap"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock x:Name="GroupsHeading" FontSize="11"
-                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                </StackPanel>
-
-                <!-- Empty state. Same card as the Control Surfaces section, with
-                     that section's chain glyph so the two read as one family. -->
-                <Border x:Name="GroupsEmptyHint" Visibility="Collapsed"
-                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                        CornerRadius="8" Padding="24,32">
-                    <StackPanel Spacing="6" HorizontalAlignment="Center">
-                        <FontIcon Glyph="&#xE71B;" FontSize="28" HorizontalAlignment="Center"
-                                  Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                        <TextBlock Text="No groups yet" FontWeight="SemiBold" FontSize="14"
-                                   HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                        <TextBlock Text="Add a group to get started."
-                                   FontSize="12" TextWrapping="Wrap" TextAlignment="Center"
-                                   HorizontalAlignment="Center" MaxWidth="320"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    </StackPanel>
-                </Border>
-
-                <StackPanel x:Name="GroupsPanel" Spacing="10"/>
-                <Button x:Name="AddGroupButton" HorizontalAlignment="Left" Click="OnAddGroupClick">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE710;" FontSize="13" VerticalAlignment="Center"/>
-                        <TextBlock Text="Add Group" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
-            </StackPanel>
-
             <!-- Macros (caps v9): a button or remote key fires a sequence of steps -->
             <StackPanel x:Name="MacrosSection" Spacing="10" Visibility="Collapsed">
                 <StackPanel Spacing="2">
@@ -147,7 +119,7 @@
             </StackPanel>
 
             <TextBlock
-                Text="Changes preview live on the device once applied."
+                Text="Changes take effect at once and the device stores them by itself."
                 FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         </StackPanel>

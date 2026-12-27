@@ -392,7 +392,7 @@ public sealed class LinkAuthStoreTests : IDisposable
     {
         var store = MakeStore();
         var pairing = PairSucceeding(store);
-        Assert.Null(pairing.Client!.LastSeen);
+        Assert.Equal(_clock.Now, pairing.Client!.LastSeen);   // pairing signs it in
         int changed = 0;
         store.Changed += (_, _) => changed++;
 
@@ -516,7 +516,7 @@ public sealed class LinkAuthStoreTests : IDisposable
         var store = MakeStore();
         var client = PairSucceeding(store).Client!;
         var wire = client.ToWire(online: true);
-        Assert.Equal(new LinkAuthClient(client.Cid, client.Name, client.Role, client.Created, null, true), wire);
+        Assert.Equal(new LinkAuthClient(client.Cid, client.Name, client.Role, client.Created, client.Created, true), wire);
     }
 
     [Fact]

@@ -30,7 +30,7 @@ public class WiredOnlyGateTests
     public static TheoryData<VendorCommand> WiredOnlyWithUi => new()
     {
         VC.XPORT.UART_CONFIG, VC.XPORT.I2C_CONFIG, VC.SYS.ENTER_BOOTLOADER,
-        VC.RADIO.WIFI_SSID, VC.RADIO.CTRL_CONFIG, VC.RADIO.BT_CONFIG,
+        VC.RADIO.WIFI_SSID, VC.RADIO.CTRL_CONFIG, VC.RADIO.WL_SOURCES, VC.RADIO.VBAN_NAME,
     };
 
     [Theory]
@@ -42,15 +42,15 @@ public class WiredOnlyGateTests
     public void FirmwareAllowsTheseOverWifi()
     {
         // 0ae2558: output pin, PWM right pin, ADAT out pin and DAC mute.
-        // 908d029: factory reset, input pins, I2S clocks, MCK, control surface
-        // bindings, Wi-Fi country and Wi-Fi enable.
+        // 908d029: resetting the sound, input pins, I2S clocks, MCK, control
+        // surface bindings and Wi-Fi enable.
         foreach (var command in new[]
                  {
                      VC.OUTPUT.PIN, VC.OUTPUT.PIN_R, VC.OUTPUT.ADAT_TX_PIN, VC.OUTPUT.DAC_MUTE_CONFIG,
-                     VC.STORE.FACTORY_RESET, VC.INPUT.SPDIF_RX_PIN, VC.INPUT.I2S_RX_PIN, VC.INPUT.ADAT_RX_PIN,
+                     VC.STORE.RESET_SOUND, VC.INPUT.SPDIF_RX_PIN, VC.INPUT.I2S_RX_PIN, VC.INPUT.ADAT_RX_PIN,
                      VC.CLOCK.I2S_BCK_PIN, VC.CLOCK.I2S_CLOCK_MODE, VC.CLOCK.I2S_CLOCK_PIN_MODE,
                      VC.CLOCK.MCK_ENABLE, VC.CLOCK.MCK_PIN, VC.CLOCK.MCK_MULTIPLIER, VC.CS.BINDING,
-                     VC.RADIO.WIFI_COUNTRY, VC.RADIO.WIFI_ENABLE,
+                     VC.RADIO.WIFI_ENABLE,
                  })
             Assert.True(WiredOnlyGate.CanWrite(command, overWifi: true), command.ToString());
         // The bulk preset load is chunked over Wi-Fi rather than refused.
@@ -79,7 +79,8 @@ public class WiredOnlyGateTests
     [Fact]
     public void EveryPinFunctionHasASetCommand()
     {
-        foreach (var f in Enum.GetValues<PinFunction>())
+        // The radio's pins are the board's own.
+        foreach (var f in Enum.GetValues<PinFunction>().Where(f => f != PinFunction.Radio))
             Assert.NotNull(VendorCommandRegistry.Info(WiredOnlyGate.PinSetCommand(f)));
     }
 

@@ -108,7 +108,6 @@ public class WirelessModelsTests
     [Fact]
     public void JoiningLines()
     {
-        Assert.Equal("Setting the country...", Wireless.JoiningText(WifiJoinStage.SettingCountry, "X"));
         Assert.Equal("Sending the network...", Wireless.JoiningText(WifiJoinStage.SendingNetwork, "X"));
         Assert.Equal("Saving to the device...", Wireless.JoiningText(WifiJoinStage.Saving, "X"));
         Assert.Equal("Connecting to ExampleNet...", Wireless.JoiningText(WifiJoinStage.Connecting, "ExampleNet"));
@@ -195,50 +194,45 @@ public class WirelessModelsTests
     // ── Join dialog ──
 
     [Theory]
-    [InlineData("ExampleNet", "", WifiSecurity.Auto, "", null)]                       // open network
-    [InlineData("ExampleNet", "anything", WifiSecurity.Open, "", null)]               // None ignores the password
-    [InlineData("ExampleNet", "12345678", WifiSecurity.Wpa2, "gb", null)]
-    [InlineData("ExampleNet", "short", WifiSecurity.Wpa2, "", WirelessErrorKind.InvalidPassphrase)]
-    [InlineData("ExampleNet", "", WifiSecurity.Wpa3, "", WirelessErrorKind.InvalidPassphrase)]
-    [InlineData("", "12345678", WifiSecurity.Auto, "", WirelessErrorKind.InvalidSsid)]
-    [InlineData("ExampleNet", "12345678", WifiSecurity.Auto, "G1", WirelessErrorKind.InvalidCountry)]
-    [InlineData("ExampleNet", "12345678", WifiSecurity.Auto, "GBR", WirelessErrorKind.InvalidCountry)]
-    [InlineData("ExampleNet", "pässwörd-1", WifiSecurity.Auto, "", WirelessErrorKind.InvalidPassphrase)]   // printable ASCII only
-    public void JoinValidation(string ssid, string password, WifiSecurity security, string country, WirelessErrorKind? expected)
+    [InlineData("ExampleNet", "", WifiSecurity.Auto, null)]                       // open network
+    [InlineData("ExampleNet", "anything", WifiSecurity.Open, null)]               // None ignores the password
+    [InlineData("ExampleNet", "12345678", WifiSecurity.Wpa2, null)]
+    [InlineData("ExampleNet", "short", WifiSecurity.Wpa2, WirelessErrorKind.InvalidPassphrase)]
+    [InlineData("ExampleNet", "", WifiSecurity.Wpa3, WirelessErrorKind.InvalidPassphrase)]
+    [InlineData("", "12345678", WifiSecurity.Auto, WirelessErrorKind.InvalidSsid)]
+    [InlineData("ExampleNet", "pässwörd-1", WifiSecurity.Auto, WirelessErrorKind.InvalidPassphrase)]   // printable ASCII only
+    public void JoinValidation(string ssid, string password, WifiSecurity security, WirelessErrorKind? expected)
     {
-        Assert.Equal(expected, Wireless.ValidateJoin(ssid, password, security, country));
-        Assert.Equal(expected == null, Wireless.CanJoin(ssid, password, security, country));
+        Assert.Equal(expected, Wireless.ValidateJoin(ssid, password, security));
+        Assert.Equal(expected == null, Wireless.CanJoin(ssid, password, security));
     }
 
     [Fact]
     public void NameAndPasswordLengths()
     {
-        Assert.Null(Wireless.ValidateJoin(new string('a', 32), "12345678", WifiSecurity.Auto, null));
-        Assert.Equal(WirelessErrorKind.InvalidSsid, Wireless.ValidateJoin(new string('a', 33), "12345678", WifiSecurity.Auto, null));
+        Assert.Null(Wireless.ValidateJoin(new string('a', 32), "12345678", WifiSecurity.Auto));
+        Assert.Equal(WirelessErrorKind.InvalidSsid, Wireless.ValidateJoin(new string('a', 33), "12345678", WifiSecurity.Auto));
         // 32 bytes of UTF-8 is the limit, not 32 characters.
-        Assert.Equal(WirelessErrorKind.InvalidSsid, Wireless.ValidateJoin(new string('é', 17), "12345678", WifiSecurity.Auto, null));
-        Assert.Null(Wireless.ValidateJoin(new string('é', 16), "12345678", WifiSecurity.Auto, null));
+        Assert.Equal(WirelessErrorKind.InvalidSsid, Wireless.ValidateJoin(new string('é', 17), "12345678", WifiSecurity.Auto));
+        Assert.Null(Wireless.ValidateJoin(new string('é', 16), "12345678", WifiSecurity.Auto));
 
-        Assert.Null(Wireless.ValidateJoin("N", new string('x', 63), WifiSecurity.Wpa2, null));
-        Assert.NotNull(Wireless.ValidateJoin("N", new string('x', 64), WifiSecurity.Wpa2, null));   // 64 but not hex
+        Assert.Null(Wireless.ValidateJoin("N", new string('x', 63), WifiSecurity.Wpa2));
+        Assert.NotNull(Wireless.ValidateJoin("N", new string('x', 64), WifiSecurity.Wpa2));   // 64 but not hex
         var hex = string.Concat(Enumerable.Repeat("0123456789abcDEF", 4));
-        Assert.Null(Wireless.ValidateJoin("N", hex, WifiSecurity.Wpa2, null));
-        Assert.Null(Wireless.ValidateJoin("N", hex, WifiSecurity.Auto, null));
+        Assert.Null(Wireless.ValidateJoin("N", hex, WifiSecurity.Wpa2));
+        Assert.Null(Wireless.ValidateJoin("N", hex, WifiSecurity.Auto));
         // A PMK cannot do WPA3 (the firmware refuses it at commit).
-        Assert.NotNull(Wireless.ValidateJoin("N", hex, WifiSecurity.Wpa3, null));
-        Assert.NotNull(Wireless.ValidateJoin("N", hex, WifiSecurity.Wpa2Wpa3, null));
-        Assert.NotNull(Wireless.ValidateJoin("N", new string('x', 65), WifiSecurity.Wpa2, null));
+        Assert.NotNull(Wireless.ValidateJoin("N", hex, WifiSecurity.Wpa3));
+        Assert.NotNull(Wireless.ValidateJoin("N", hex, WifiSecurity.Wpa2Wpa3));
+        Assert.NotNull(Wireless.ValidateJoin("N", new string('x', 65), WifiSecurity.Wpa2));
     }
 
     [Fact]
-    public void CommitSecurityAndCountry()
+    public void AutomaticWithNoPasswordCommitsAsOpen()
     {
         // The stage starts from the stored record, so Automatic with no password commits as open.
         Assert.Equal(WifiSecurity.Open, Wireless.CommitSecurity(WifiSecurity.Auto, ""));
         Assert.Equal(WifiSecurity.Auto, Wireless.CommitSecurity(WifiSecurity.Auto, "12345678"));
         Assert.Equal(WifiSecurity.Wpa3, Wireless.CommitSecurity(WifiSecurity.Wpa3, "12345678"));
-        Assert.Equal("GB", Wireless.CountryCode(" gb "));
-        Assert.Null(Wireless.CountryCode(""));
-        Assert.Null(Wireless.CountryCode(null));
     }
 }

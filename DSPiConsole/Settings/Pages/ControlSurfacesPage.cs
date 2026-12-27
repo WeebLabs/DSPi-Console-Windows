@@ -7,13 +7,13 @@ namespace DSPiConsole.Settings.Pages;
 /// Control › Control Surfaces. The physical-control bindings half of the
 /// control-surface editor: buttons, switches, pots, encoders, LEDs and the IR
 /// receiver. The editor body itself is <see cref="ControlSurfacesPanel"/>, shared
-/// with the Channel Groups and Macros pages — this class is only the registry
+/// with the Auxiliary Outputs and Macros pages — this class is only the registry
 /// entry that picks a section.
 ///
 /// <para>
 /// These three are plain ISettingsPage implementations rather than
-/// <see cref="SettingsModule"/> subclasses: the panel manages its own device
-/// state through the Save/Revert bar, so it has nothing to stage with the
+/// <see cref="SettingsModule"/> subclasses: an applied edit goes to the device,
+/// which stores it by itself, so the panel has nothing to stage with the
 /// pending-change tracker and nothing for the shell's RefreshFromShell to do.
 /// </para>
 /// </summary>

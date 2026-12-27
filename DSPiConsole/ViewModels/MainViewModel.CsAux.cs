@@ -5,10 +5,10 @@ namespace DSPiConsole.ViewModels;
 
 /// <summary>
 /// Control Surfaces auxiliary outputs (caps v18): the live on/off flag and level
-/// of each slot holding an aux output. These are runtime values, never part of
-/// the preview or of Save (the boot values live in the binding), read with the
-/// rest of the config and kept current by NOTIFY_EVT_CS_AUX, which carries both
-/// values whatever moved them: the editor, a bound control, a macro.
+/// of each slot holding an aux output. These are runtime values (the boot
+/// values live in the binding), read with the rest of the config and kept
+/// current by NOTIFY_EVT_CS_AUX, which carries both values whatever moved them:
+/// the editor, a bound control, a macro.
 /// </summary>
 public partial class MainViewModel
 {
@@ -30,10 +30,6 @@ public partial class MainViewModel
     /// <summary>A slot's live aux state changed (argument: the slot); raised on
     /// the UI thread.</summary>
     public event Action<int>? CsAuxChanged;
-
-    /// <summary>Slots whose stored binding a save rewrote (an aux output's
-    /// boot fields); raised on the UI thread.</summary>
-    public event Action<IReadOnlyList<int>>? CsBindingsReread;
 
     private void HookCsAuxNotifications()
     {
@@ -62,8 +58,7 @@ public partial class MainViewModel
         });
     }
 
-    /// <summary>Switch an aux output now. Runtime only: saving folds it into the
-    /// boot state only for a slot set to remember it.</summary>
+    /// <summary>Switch an aux output now.</summary>
     public void SetCsAuxOn(int slot, bool on)
     {
         if (slot < 0 || slot >= CsLimits.MaxBindings) return;

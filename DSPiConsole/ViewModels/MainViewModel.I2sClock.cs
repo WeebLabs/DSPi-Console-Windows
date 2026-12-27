@@ -5,11 +5,11 @@ using DSPiConsole.Usb.Protocol;
 namespace DSPiConsole.ViewModels;
 
 /// <summary>
-/// I2S clock master/slave mode (0x88/0x89/0x8A) and clock-pin unified/split mode
-/// (0xFE/0xFF) with a role-indexed slave BCK pair (0xC2/0xC3). In slave mode an
+/// I2S clock master/slave mode and clock-pin unified/split mode
+/// with a role-indexed slave BCK pair. In slave mode an
 /// external master drives BCK/LRCLK and the rate is auto-detected. SPLIT routes the
-/// slave role to its own pin pair. All three are IO-block state: setters apply live,
-/// record an undo, and mark the output config dirty.
+/// slave role to its own pin pair. All three are IO-block state: setters apply live
+/// and record an undo; the device stores them.
 /// </summary>
 public partial class MainViewModel
 {
@@ -132,7 +132,6 @@ public partial class MainViewModel
             OnPropertyChanged(nameof(I2sSlaveActive));
             OnPropertyChanged(nameof(I2sSlaveStatus));
         });
-        CheckDirty();
     }
 
     /// <summary>Set the I2S clock-pin mode (0=unified, 1=split). Returns the firmware
@@ -151,7 +150,6 @@ public partial class MainViewModel
                 OnPropertyChanged(nameof(I2sClockPinMode));
                 OnPropertyChanged(nameof(I2sClockSplit));
             });
-            CheckDirty();
         }
         return status;
     }
@@ -167,7 +165,6 @@ public partial class MainViewModel
             _i2sBckPinSlave = pin;
             if (before != pin) RecordIoUndo(() => SetI2sBckPinSlave(before), c => { if (c.BckPins is { } a) a[1] = before; });
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(I2sBckPinSlave)));
-            CheckDirty();
         }
         return status;
     }

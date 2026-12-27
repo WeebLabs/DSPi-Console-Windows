@@ -1,9 +1,9 @@
 # DSPi Link ESP32 Bridge Specification
 
 *Version: 1.0 (draft)*
-*Implements: DSPi Link protocol 1.3 (`spec/dspi_link_protocol_spec.md`), against DSPi firmware 1.1.7 or later*
+*Implements: DSPi Link protocol 1.3 (`spec/dspi_link_protocol_spec.md`), against DSPi firmware 1.1.7 beta 4 or later. Earlier 1.1.7 betas still attach (Link spec 10)*
 *Status: draft; implemented in `bridge/esp32`, whose `PLAN.md` gives the state of each part.*
-*Last updated: 2026-12-09*
+*Last updated: 2026-12-24*
 
 The ESP32 bridge is the reference implementation of a DSPi Link bridge hub.
 It is a firmware image for common ESP32 boards. Wired to a DSPi's UART
@@ -29,7 +29,7 @@ The bridge:
 
 - serves one DSPi, connected over UART;
 - implements a Link 1.3 hub of kind `bridge` with the capabilities in
-  section 8.1, for a DSPi running firmware 1.1.7 or later;
+  section 8.1, for a DSPi running firmware 1.1.7;
 - joins a 2.4 GHz Wi-Fi network, set up from a phone or computer through a
   setup network and captive portal;
 - serves the DSPi control web page and its own settings page;
@@ -209,8 +209,9 @@ in:
 | Baud | 1,000,000 |
 | Notifications | On |
 
-The DSPi saves this setting, and it survives reboots and DSPi factory
-resets.
+The DSPi saves this setting by itself within a few seconds, and it survives
+reboots and a sound reset (`STORE.RESET_SOUND`). Erasing the DSPi's device
+settings over USB (`STORE.ERASE`) turns it off again.
 
 The bridge checks the result rather than trusting it:
 
@@ -225,7 +226,7 @@ The bridge checks the result rather than trusting it:
   clients fall back to polling and react more slowly. The pages show a
   warning explaining how to turn notifications on in Console.
 - **Slow baud rate.** Below 921600 baud the bridge works, but bulk reads take
-  longer (515 ms at 115200) and the poll budget shrinks. The pages recommend
+  longer (494 ms at 115200) and the poll budget shrinks. The pages recommend
   1,000,000.
 
 ---
@@ -474,7 +475,8 @@ one-at-a-time use.
   the largest possible response at the current baud rate. At 1 Mbaud that is
   about 160 ms for an ordinary command and about 280 ms for a bulk read. The
   150 ms margin covers the DSPi's flash-write blackout of about 45 ms and
-  its internal 50 ms busy retry. Bytes that arrived before the deadline
+  its internal 50 ms busy retry. The DSPi saves its settings by itself (Link
+  spec 7.16), so the blackout can meet any command. Bytes that arrived before the deadline
   still count when they are parsed after it, so a briefly delayed uart task
   does not turn a real answer into a timeout.
 - **Resynchronising.** A frame that fails its CRC, claims more payload than
@@ -677,13 +679,15 @@ that applies:
 2. `NO_DEVICE` if handle is not 0 or the device is offline.
 3. `TOO_LARGE` if the payload exceeds `max_payload`.
 4. `DENIED` if the session's role does not permit the command's class,
-   looked up by command ID `(wIndex & 0xFF00) | bRequest` and direction.
+   looked up by command ID `(wIndex & 0xFF00) | bRequest` and direction. A
+   bulk SET (0x0240 or 0x0241) whose payload has the device flag on is
+   *config* whatever the table says (Link spec 6.3).
 5. `LOCKED` if another session holds the lock.
 6. `RATE_LIMITED` if the session already has `max_inflight` commands queued.
 7. `BUSY` (0x01) if a firmware update is in progress and the command is a
    GET whose `wLength` is 0 or exceeds 2048 bytes, half the UART's receive
    buffer (section 14.2). A `wLength` of 0 asks the DSPi for its whole
-   reply, which may be the 5920-byte blob. The command has not run, so the
+   reply, which may be the 5692-byte blob. The command has not run, so the
    client may retry.
 
 A SET payload over 64 bytes answers `OVERSIZE` (0x06) before it is queued,
@@ -693,9 +697,11 @@ alone and never by the registry's `BULK` flag, which also covers the
 USB-only chunked command.
 
 Then the command joins the uart task's queue and its response returns to the
-session with the client's `tag`. The hub never interprets payloads.
+session with the client's `tag`. The hub looks at no part of a payload but
+the device flag in step 4.
 
-The one exception is the analyser STOP rule of Link spec 7.15. A session
+One command does not always reach the DSPi, by the analyser STOP rule of
+Link spec 7.15. A session
 watches the analyser for 5 s after it reads bands or bins (`MEAS.RTA_BANDS`
 0x0923, `MEAS.RTA_BINS` 0x0924, `MEAS.RTA_BANDS_ALL` 0x0926) or sends
 `MEAS.RTA_START` (0x0928), and for as long as it holds a poll of one of
@@ -723,10 +729,13 @@ a name write claims its own echo. The hub's own name writes (section 8.7)
 join the queue too: a rename as the session that asked, an adoption as
 session 0.
 
-A DSPi with a radio may at the same time be controlled over Wi-Fi by
-another host, which the UART never blocks. That host's changes arrive with
-source `UDP` (10), take no entry, and are relayed with `origin` 0 (Link
-spec 8.3).
+A DSPi with a radio may at the same time be controlled over Wi-Fi or
+Bluetooth LE by another host, which the UART never blocks. That host's
+changes arrive with source `UDP` (10) or `BLE` (11), take no entry, and are
+relayed with `origin` 0 (Link spec 8.3). So are changes an automation on the
+DSPi makes, whose source is `AUTOMATION` (12), and the events
+`NOTIFY_EVT_CS_AUTOMATION` (0x17) and `NOTIFY_EVT_SAVE_STATE` (0x18), which
+carry no source byte.
 
 The hub also watches the notification `seq` byte. On a gap it sends RESYNC
 with reason 0 to every session and marks the snapshot cache stale.
@@ -750,7 +759,7 @@ cache stale. When the DSPi has
 snapshot re-reads the blob.
 
 Every `device.snapshot` request gets a fresh `MEAS.LEVELS` read (0x0910), plus a `STORE.ALL_PARAMS` read
-when the cache is stale, which takes about 59 ms at 1 Mbaud. A request that
+when the cache is stale, which takes about 57 ms at 1 Mbaud. A request that
 arrives while a status read is already under way waits for the next one,
 so its answer never predates it. The hub matches each read's answer to the
 read by its tag, so an answer that arrives after the device went offline
@@ -796,8 +805,8 @@ found, which gives `wire_version` for the device object.
     the hub writes it to the board with the `SYS.DEVICE_NAME` SET at attach. The saved entry is
     deleted as soon as the board accepts that write, so adoption runs at
     most once even if the confirming 0x10 is lost, and a later deliberate
-    clear is never undone. The write restarts the board's outputs briefly,
-    and only boards already named on this bridge get it.
+    clear is never undone. Only boards already named on this bridge get the
+    write. The board stores the name by itself a little later.
 - `hub.stats` adds a `bridge` object:
 
 ```json

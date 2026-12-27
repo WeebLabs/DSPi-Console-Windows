@@ -100,6 +100,13 @@ public class LinkPolicyTests
     [InlineData(0x0610, LinkDirection.Get, LinkCommandClass.Read)]
     [InlineData(0x0710, LinkDirection.Set, LinkCommandClass.Control)] // DYN.LIMITER_ENABLE
     [InlineData(0x0910, LinkDirection.Get, LinkCommandClass.Read)]    // MEAS.LEVELS
+    // Numbers given to other commands since beta 3, or new since.
+    [InlineData(0x0230, LinkDirection.Set, LinkCommandClass.Control)] // STORE.RESET_SOUND
+    [InlineData(0x0231, LinkDirection.Set, LinkCommandClass.Config)]  // STORE.ERASE
+    [InlineData(0x0220, LinkDirection.Set, LinkCommandClass.Config)]  // STORE.SAVE_POLICY
+    [InlineData(0x0D49, LinkDirection.Get, LinkCommandClass.Read)]    // RADIO.WL_SOURCES
+    [InlineData(0x0D49, LinkDirection.Set, LinkCommandClass.Config)]
+    [InlineData(0x0D4B, LinkDirection.Set, LinkCommandClass.Config)]  // RADIO.VBAN_NAME
     public void SpotChecks(ushort id, LinkDirection direction, LinkCommandClass expected) =>
         Assert.Equal(expected, Policy.Classify(id, direction));
 
@@ -130,6 +137,53 @@ public class LinkPolicyTests
         Assert.Equal(LinkCommandClass.Control, policy.Classify(1808, LinkDirection.Set));
         Assert.Equal(LinkCommandClass.Config, policy.Classify(2320, LinkDirection.Set));
     }
+
+    /// <summary>Every name is the registry's too, so a reused number never
+    /// keeps the class its last command had.</summary>
+    [Fact]
+    public void NamesAreTheRegistrys()
+    {
+        foreach (var info in VendorCommandRegistry.All)
+            Assert.Equal($"{info.PageName}.{info.Name}", Policy.Entry(info.Command.Id)?.Name);
+    }
+
+    // ── A bulk write is judged by its flags too (spec 6.3) ──
+
+    private static LinkCmdRequest Bulk(ushort id, ushort offset, int length, byte flags, LinkDirection direction = LinkDirection.Set)
+    {
+        var payload = new byte[length];
+        int at = id == 0x0241 ? 12 - offset : 12;   // only a chunk starts at its wValue
+        if (at >= 0 && at < length) payload[at] = flags;
+        return new LinkCmdRequest(1, 0, direction, (byte)id, offset, (ushort)((id & 0xFF00) | 2), 0, payload);
+    }
+
+    [Theory]
+    [InlineData(0x0240, 0, 5692, 0x00, LinkCommandClass.Control)]
+    [InlineData(0x0240, 0, 5692, 0x01, LinkCommandClass.Config)]
+    [InlineData(0x0240, 0, 5692, 0x02, LinkCommandClass.Control)]    // another flag
+    [InlineData(0x0240, 0, 12, 0x00, LinkCommandClass.Control)]      // too short to have flags; the device refuses it
+    [InlineData(0x0240, 512, 5692, 0x01, LinkCommandClass.Config)]   // ALL_PARAMS has no offset
+    [InlineData(0x0241, 0, 512, 0x01, LinkCommandClass.Config)]
+    [InlineData(0x0241, 0, 512, 0x00, LinkCommandClass.Control)]
+    [InlineData(0x0241, 12, 4, 0x01, LinkCommandClass.Config)]       // the chunk starts on the flags
+    [InlineData(0x0241, 8, 4, 0x01, LinkCommandClass.Control)]       // and ends just before them
+    [InlineData(0x0241, 13, 512, 0x01, LinkCommandClass.Control)]
+    [InlineData(0x0241, 512, 512, 0x01, LinkCommandClass.Control)]
+    [InlineData(0x0610, 0, 16, 0x01, LinkCommandClass.Control)]      // FILTER.BAND: not a bulk write
+    public void ABulkWriteOfTheDevicePartIsConfig(ushort id, ushort offset, int length, byte flags, LinkCommandClass expected)
+    {
+        var request = Bulk(id, offset, length, flags);
+        Assert.Equal(expected, Policy.Classify(request));
+        Assert.Equal(expected == LinkCommandClass.Control, Policy.IsAllowed(LinkRole.Control, request));
+        Assert.True(Policy.IsAllowed(LinkRole.Admin, request));
+        Assert.False(Policy.IsAllowed(LinkRole.Viewer, request));
+    }
+
+    [Theory]
+    [InlineData(0x0240)]
+    [InlineData(0x0241)]
+    public void ABulkReadIsARead(ushort id) =>
+        Assert.Equal(LinkCommandClass.Read, Policy.Classify(Bulk(id, 0, 0, 0, LinkDirection.Get)));
 
     // ── Roles ──
 

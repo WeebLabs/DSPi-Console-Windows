@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.1.7",
+    "headline": "Settings that save themselves",
+    "items": [
+      "With firmware 1.1.7 the DSPi stores its own settings. Pins, inputs, limiters, controls and names are kept as soon as they are changed, and there is no Save to Flash. Only the sound is saved by hand, with Save Preset.",
+      "A preset holds the sound. It can also bring back the input, the listening volume, the master volume and its own wiring.",
+      "The last save or clear of a preset can be undone from the preset menu.",
+      "Reset Sound puts filters, mixer and effects back to their defaults and leaves presets, pins and controls alone.",
+      "Device backups cover the new settings, put the input and volumes back afterwards, and stop safely when the connection is lost.",
+      "Exporting and importing files works when Console runs as administrator.",
+      "The Pin Overview shows the names of your controls again."
+    ]
+  },
+  {
     "version": "1.1.7-beta3",
     "headline": "Wi-Fi control, Bluetooth audio and PWM outputs",
     "items": [

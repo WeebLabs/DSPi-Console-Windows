@@ -327,21 +327,18 @@ public sealed partial class MainWindow : Window
         PresetComboBox.RightTapped += OnPresetComboRightTapped;
 
 
-        // Right-click slider to reset. Master: snap back to the saved snapshot
-        // value (or 0 if no snapshot yet). User: 0 dB via REQ_SET_USER_VOLUME,
-        // matches macOS UserVolumeSection.onRightClick.
+        // Right-click the slider for 0 dB, as on the Mac.
         MasterVolumeSlider.RightTapped += (s, e) =>
         {
             e.Handled = true;
             if (_sidebarVolumeIsMaster)
-                ViewModel.MasterVolumeDb = ViewModel.SavedSnapshot?.MasterVolumeDb ?? 0f;
+                ViewModel.MasterVolumeDb = 0f;
             else
                 ViewModel.UserVolumeDb = 0f;
         };
 
         // Multi-device: register unsaved changes dialog
         ViewModel.ShowUnsavedChangesDialog = ShowUnsavedChangesDialogAsync;
-        ViewModel.PromptForPresetName = PromptForPresetNameAsync;
 
         // Multi-device: update device selector when available devices change
         ViewModel.PropertyChanged += (s, e) =>
@@ -3233,11 +3230,11 @@ public sealed partial class MainWindow : Window
                     UpdateLinkIndicator();
                     UpdateStatusNotices();
                     break;
-                case nameof(MainViewModel.CanFactoryReset):
-                    // STORE.FACTORY_RESET is wired-only over Wi-Fi: disabled up front.
-                    FactoryResetMenuItem.IsEnabled = ViewModel.CanFactoryReset;
-                    ToolTipService.SetToolTip(FactoryResetMenuItem,
-                        ViewModel.CanFactoryReset ? null : DSPiConsole.Core.Models.Wireless.WiredOnlyHelp);
+                case nameof(MainViewModel.CanResetSound):
+                    // Wired-only over Wi-Fi: disabled up front.
+                    ResetSoundMenuItem.IsEnabled = ViewModel.CanResetSound;
+                    ToolTipService.SetToolTip(ResetSoundMenuItem,
+                        ViewModel.CanResetSound ? null : DSPiConsole.Core.Models.Wireless.WiredOnlyHelp);
                     break;
                 case nameof(MainViewModel.MasterVolumeDb):
                 case nameof(MainViewModel.UserVolumeDb):
@@ -3638,32 +3635,6 @@ public sealed partial class MainWindow : Window
         else
             ids = AllLinkedInputIds();
         BodePlot.SetLinkedInputs(ids);
-    }
-
-    private async Task<UnsavedAction> ShowUnsavedChangesDialogAsync(string? summary)
-    {
-        var message = summary != null
-            ? $"You have unsaved changes to the current preset:\n\n{summary}\n\nSave before switching devices?"
-            : "You have unsaved changes to the current preset.\n\nSave before switching devices?";
-
-        var dialog = new ContentDialog
-        {
-            Title = "Unsaved Changes",
-            Content = message,
-            PrimaryButtonText = "Save",
-            SecondaryButtonText = "Discard",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        var result = await dialog.ShowAsync();
-        return result switch
-        {
-            ContentDialogResult.Primary => UnsavedAction.Save,
-            ContentDialogResult.Secondary => UnsavedAction.Discard,
-            _ => UnsavedAction.Cancel
-        };
     }
 
     private DispatcherTimer? _curveFadeTimer;
@@ -4770,499 +4741,10 @@ public sealed partial class MainWindow : Window
         SourceComboBox.Background = new SolidColorBrush(Colors.Transparent);
     }
 
-    private bool _presetSwitchInProgress;
-
-    private async void OnPresetSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isUpdatingPresetCombo) return;
-        if (PresetComboBox.SelectedItem is not ComboBoxItem item || item.Tag is not int slot) return;
-
-        if (!ViewModel.IsDeviceConnected) return;
-
-        // Prevent re-entry: if a previous switch is mid-flight (dialog open or
-        // LoadPreset awaiting), ignore new selection changes. Without this, a
-        // second click can race the first and crash during the refresh.
-        if (_presetSwitchInProgress) { RevertPresetCombo(); return; }
-        _presetSwitchInProgress = true;
-        try
-        {
-            await PresetSwitchAsync(slot);
-        }
-        finally
-        {
-            _presetSwitchInProgress = false;
-        }
-    }
-
-    private async Task PresetSwitchAsync(int slot)
-    {
-
-        // If dirty, ask about unsaved changes
-        if (ViewModel.PresetsDirty && ViewModel.ActivePreset >= 0)
-        {
-            var summary = ViewModel.GetChangeSummary();
-            var message = summary != null
-                ? $"You have unsaved changes to the current preset:\n\n{summary}"
-                : "You have unsaved changes to the current preset.";
-
-            var dialog = new ContentDialog
-            {
-                Title = "Unsaved Changes",
-                Content = message,
-                PrimaryButtonText = "Save & Switch",
-                SecondaryButtonText = "Discard & Switch",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = Content.XamlRoot
-            };
-
-            var result = await dialog.ShowAsync();
-            if (result == ContentDialogResult.Primary)
-            {
-                // Save current preset first; prompt for a name if it's empty.
-                string? name = null;
-                if (!ViewModel.IsPresetOccupied(ViewModel.ActivePreset))
-                {
-                    name = await PromptForPresetNameAsync(ViewModel.ActivePreset);
-                    if (name == null) { RevertPresetCombo(); return; }
-                }
-                var saveResult = await ViewModel.SavePreset(ViewModel.ActivePreset, name);
-                if (saveResult != Usb.PresetResult.Ok)
-                {
-                    await ShowErrorDialog("Failed to save current preset");
-                    RevertPresetCombo();
-                    return;
-                }
-            }
-            else if (result == ContentDialogResult.None)
-            {
-                // Cancel — revert combo
-                RevertPresetCombo();
-                return;
-            }
-        }
-
-        // Load the selected preset
-        var loadResult = await ViewModel.LoadPreset(slot);
-        if (loadResult != Usb.PresetResult.Ok)
-        {
-            await ShowErrorDialog("Failed to load preset");
-            RevertPresetCombo();
-        }
-    }
-
-    private void RevertPresetCombo()
-    {
-        _isUpdatingPresetCombo = true;
-        if (ViewModel.ActivePreset >= 0 && ViewModel.ActivePreset < PresetComboBox.Items.Count)
-            PresetComboBox.SelectedIndex = ViewModel.ActivePreset;
-        else
-            PresetComboBox.SelectedIndex = -1;
-        _isUpdatingPresetCombo = false;
-    }
-
-    private async Task CopyPresetToSlot(int slot)
-    {
-        if (!ViewModel.IsDeviceConnected)
-        {
-            await ShowErrorDialog("Not connected to device");
-            return;
-        }
-
-        string? name;
-        if (ViewModel.IsPresetOccupied(slot))
-        {
-            var confirm = new ContentDialog
-            {
-                Title = "Overwrite Preset",
-                Content = $"Overwrite \"{ViewModel.GetPresetName(slot)}\" with the current configuration?",
-                PrimaryButtonText = "Overwrite",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = Content.XamlRoot
-            };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-            name = null; // keep existing name
-        }
-        else
-        {
-            name = await PromptForPresetNameAsync(slot);
-            if (name == null) return;
-        }
-
-        var result = await ViewModel.CopyToPreset(slot, name);
-        if (result != Usb.PresetResult.Ok)
-            await ShowErrorDialog("Failed to copy preset");
-    }
-
-    /// <summary>
-    /// "Save to..." — persist the current (modified) live state into the chosen
-    /// slot and switch the active preset to it, leaving the original preset
-    /// untouched on disk. Prompts for a name and, when the target is occupied,
-    /// confirms the overwrite (both in one dialog). Offered only while dirty.
-    /// </summary>
-    private async Task SavePresetToSlot(int slot)
-    {
-        if (!ViewModel.IsDeviceConnected)
-        {
-            await ShowErrorDialog("Not connected to device");
-            return;
-        }
-
-        bool occupied = ViewModel.IsPresetOccupied(slot);
-
-        // Default the name to the current preset's name (the state being saved)
-        // so the user can keep or tweak it; fall back to a slot label.
-        string defaultName = ViewModel.ActivePreset >= 0
-            ? ViewModel.GetPresetName(ViewModel.ActivePreset)
-            : $"Preset {slot + 1}";
-
-        var nameBox = new TextBox { Text = defaultName, MaxLength = 31 };
-        nameBox.SelectAll();
-
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(nameBox);
-        if (occupied)
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = $"This will overwrite “{ViewModel.GetPresetName(slot)}”.",
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-            });
-        }
-
-        var dialog = new ContentDialog
-        {
-            Title = occupied
-                ? $"Save to {ViewModel.GetPresetName(slot)}"
-                : $"Save to Slot {slot + 1}",
-            Content = panel,
-            PrimaryButtonText = occupied ? "Overwrite" : "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-
-        var name = nameBox.Text.Trim();
-        if (string.IsNullOrEmpty(name)) name = $"Preset {slot + 1}";
-
-        // SavePreset writes the live state to the slot, switches the active
-        // preset to it, and clears the dirty flag (Save-As semantics).
-        var result = await ViewModel.SavePreset(slot, name);
-        if (result != Usb.PresetResult.Ok)
-            await ShowErrorDialog("Failed to save preset");
-    }
-
-    private void OnPresetComboRightTapped(object sender, RightTappedRoutedEventArgs e)
-    {
-        e.Handled = true;
-        var flyout = new MenuFlyout();
-
-        flyout.Items.Add(new MenuFlyoutItem
-        {
-            Text = "Save",
-            Icon = new FontIcon { Glyph = "\uE74E" }
-        });
-        ((MenuFlyoutItem)flyout.Items[0]).Click += async (s, _) => await QuickSavePreset();
-
-        // Dirty → "Save to..." (save the modified live state into another slot
-        // and switch to it, leaving the original untouched). Clean → "Copy to..."
-        // (duplicate the saved preset to another slot, active unchanged). One
-        // submenu; the label and per-slot action depend on the dirty state,
-        // captured once here so the click matches the label the user saw.
-        bool presetDirty = ViewModel.PresetsDirty;
-        var copyToSub = new MenuFlyoutSubItem
-        {
-            Text = presetDirty ? "Save to..." : "Copy to...",
-            Icon = new FontIcon { Glyph = "" },
-        };
-        for (int i = 0; i < MainViewModel.PresetSlotCount; i++)
-        {
-            if (i == ViewModel.ActivePreset) continue;
-            int slot = i;
-            // Save-to lists slots distinguishably (so an unused target is easy
-            // to pick); copy-to keeps the existing name-or-"Empty" labels.
-            string label = !presetDirty
-                ? ViewModel.GetPresetDisplayName(slot)
-                : ViewModel.IsPresetOccupied(slot)
-                    ? $"Slot {slot + 1}: {ViewModel.GetPresetName(slot)}"
-                    : $"Slot {slot + 1} (empty)";
-            var item = new MenuFlyoutItem { Text = label };
-            item.Click += async (s, _) =>
-            {
-                if (presetDirty) await SavePresetToSlot(slot);
-                else await CopyPresetToSlot(slot);
-            };
-            copyToSub.Items.Add(item);
-        }
-        flyout.Items.Add(copyToSub);
-
-        if (ViewModel.ActivePreset >= 0 && ViewModel.IsPresetOccupied(ViewModel.ActivePreset))
-        {
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = "Reload",
-                Icon = new FontIcon { Glyph = "\uE72C" }
-            });
-            ((MenuFlyoutItem)flyout.Items[^1]).Click += async (s, _) =>
-            {
-                var result = await ViewModel.LoadPreset(ViewModel.ActivePreset);
-                if (result != Usb.PresetResult.Ok)
-                    await ShowErrorDialog("Failed to reload preset");
-            };
-
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = "Rename...",
-                Icon = new FontIcon { Glyph = "\uE8AC" }
-            });
-            ((MenuFlyoutItem)flyout.Items[^1]).Click += async (s, _) => await ShowRenamePresetDialog(ViewModel.ActivePreset);
-
-            bool isAlreadyDefault = ViewModel.PresetStartupMode == 0 && ViewModel.PresetDefaultSlot == ViewModel.ActivePreset;
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = "Set as Default",
-                Icon = new FontIcon { Glyph = "\uE735" },
-                IsEnabled = !isAlreadyDefault
-            });
-            ((MenuFlyoutItem)flyout.Items[^1]).Click += async (s, _) =>
-            {
-                await ViewModel.SetPresetStartup(0, (byte)ViewModel.ActivePreset);
-            };
-
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = "Clear This Preset",
-                Icon = new FontIcon { Glyph = "\uE74D" }
-            });
-            ((MenuFlyoutItem)flyout.Items[^1]).Click += async (s, _) =>
-            {
-                var dialog = new ContentDialog
-                {
-                    Title = "Clear Preset",
-                    Content = $"Delete \"{ViewModel.GetPresetName(ViewModel.ActivePreset)}\"?",
-                    PrimaryButtonText = "Delete",
-                    CloseButtonText = "Cancel",
-                    DefaultButton = ContentDialogButton.Close,
-                    XamlRoot = Content.XamlRoot
-                };
-                if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-                {
-                    var result = await ViewModel.DeletePreset(ViewModel.ActivePreset);
-                    if (result != Usb.PresetResult.Ok)
-                        await ShowErrorDialog("Failed to delete preset");
-                }
-            };
-        }
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        flyout.Items.Add(new MenuFlyoutItem
-        {
-            Text = "Clear All Presets",
-            Icon = new FontIcon { Glyph = "\uE750" }
-        });
-        ((MenuFlyoutItem)flyout.Items[^1]).Click += async (s, _) =>
-        {
-            var dialog = new ContentDialog
-            {
-                Title = "Clear All Presets",
-                Content = "Delete all presets from device flash? This cannot be undone.",
-                PrimaryButtonText = "Delete All",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = Content.XamlRoot
-            };
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            {
-                var result = await ViewModel.ClearAllPresets();
-                if (result != Usb.PresetResult.Ok)
-                    await ShowErrorDialog("Failed to clear presets");
-            }
-        };
-
-        flyout.ShowAt(PresetComboBox, new FlyoutShowOptions
-        {
-            Position = e.GetPosition(PresetComboBox)
-        });
-    }
-
-    private async Task QuickSavePreset()
-    {
-        if (!ViewModel.IsDeviceConnected) return;
-
-        if (ViewModel.ActivePreset >= 0)
-        {
-            // Quick-save to active slot. Empty slots have no stored name yet,
-            // so prompt the user to name it before writing.
-            string? name = null;
-            if (!ViewModel.IsPresetOccupied(ViewModel.ActivePreset))
-            {
-                name = await PromptForPresetNameAsync(ViewModel.ActivePreset);
-                if (name == null) return; // user cancelled
-            }
-            var result = await ViewModel.SavePreset(ViewModel.ActivePreset, name);
-            if (result != Usb.PresetResult.Ok)
-                await ShowErrorDialog("Failed to save preset");
-        }
-        else
-        {
-            // No active preset — show slot picker
-            await ShowSaveToSlotDialog();
-        }
-    }
-
-    /// <summary>
-    /// Prompt the user for a name when saving into an empty slot. Returns the
-    /// chosen name (or default fallback) on Save, or null if the user cancelled.
-    /// </summary>
-    private async Task<string?> PromptForPresetNameAsync(int slot)
-    {
-        var nameBox = new TextBox
-        {
-            PlaceholderText = $"Preset {slot + 1}",
-            MaxLength = 31
-        };
-
-        var dialog = new ContentDialog
-        {
-            Title = $"Name Preset {slot + 1}",
-            Content = nameBox,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
-        return string.IsNullOrWhiteSpace(nameBox.Text) ? $"Preset {slot + 1}" : nameBox.Text.Trim();
-    }
-
-    private async Task SaveToPresetSlot(int slot)
-    {
-        // Prompt for name
-        var nameBox = new TextBox
-        {
-            PlaceholderText = $"Preset {slot + 1}",
-            MaxLength = 31,
-            Text = ViewModel.IsPresetOccupied(slot) ? ViewModel.GetPresetName(slot) : ""
-        };
-
-        var dialog = new ContentDialog
-        {
-            Title = $"Save to Preset {slot + 1}",
-            Content = nameBox,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            var name = string.IsNullOrWhiteSpace(nameBox.Text) ? $"Preset {slot + 1}" : nameBox.Text.Trim();
-            var result = await ViewModel.SavePreset(slot, name);
-            if (result != Usb.PresetResult.Ok)
-                await ShowErrorDialog("Failed to save preset");
-        }
-        else
-        {
-            RevertPresetCombo();
-        }
-    }
-
-    private async Task ShowSaveToSlotDialog()
-    {
-        var panel = new StackPanel { Spacing = 12 };
-
-        var slotCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        for (int i = 0; i < MainViewModel.PresetSlotCount; i++)
-        {
-            slotCombo.Items.Add(new ComboBoxItem
-            {
-                Content = ViewModel.GetPresetDisplayName(i),
-                Tag = i
-            });
-        }
-        slotCombo.SelectedIndex = 0;
-
-        var nameBox = new TextBox
-        {
-            PlaceholderText = "Preset name",
-            MaxLength = 31
-        };
-
-        panel.Children.Add(new TextBlock { Text = "Save to slot:" });
-        panel.Children.Add(slotCombo);
-        panel.Children.Add(nameBox);
-
-        var dialog = new ContentDialog
-        {
-            Title = "Save Preset",
-            Content = panel,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            if (slotCombo.SelectedItem is ComboBoxItem item && item.Tag is int slot)
-            {
-                var name = string.IsNullOrWhiteSpace(nameBox.Text) ? $"Preset {slot + 1}" : nameBox.Text.Trim();
-                var result = await ViewModel.SavePreset(slot, name);
-                if (result != Usb.PresetResult.Ok)
-                    await ShowErrorDialog("Failed to save preset");
-            }
-        }
-    }
-
-    private async Task ShowRenamePresetDialog(int slot)
-    {
-        var nameBox = new TextBox
-        {
-            Text = ViewModel.GetPresetName(slot),
-            MaxLength = 31
-        };
-        nameBox.SelectAll();
-
-        var dialog = new ContentDialog
-        {
-            Title = "Rename Preset",
-            Content = nameBox,
-            PrimaryButtonText = "Rename",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            var name = nameBox.Text.Trim();
-            if (!string.IsNullOrEmpty(name))
-            {
-                var ok = await ViewModel.RenamePreset(slot, name);
-                if (!ok) await ShowErrorDialog("Failed to rename preset");
-            }
-        }
-    }
-
     private void OnMainMenuOpening(object? sender, object e)
     {
-        // "Save Master Volume" only applies when master volume is not stored
-        // per-preset. In with-preset mode, regular Save Preset already does it.
-        SaveMasterVolumeMenuItem.IsEnabled =
-            ViewModel.IsDeviceConnected && ViewModel.MasterVolumeMode == 0;
-        // Same shape for "Save Output Config" — only meaningful in independent
-        // mode (otherwise IO travels with the preset and is captured by Save
-        // Preset). See output_config_independent_load_spec.md.
-        SaveOutputConfigMenuItem.IsEnabled =
-            ViewModel.IsDeviceConnected && ViewModel.OutputConfigMode == 0;
+        UndoPresetMenuItem.Visibility = ViewModel.OfferedPresetUndo is null ? Visibility.Collapsed : Visibility.Visible;
+        UndoPresetMenuItem.Text = ViewModel.OfferedPresetUndo?.Title ?? "";
         // A whole-device configuration is captured from, and pushed to, live
         // device state — neither direction means anything while disconnected.
         ImportPresetMenuItem.IsEnabled = ViewModel.IsDeviceConnected;
@@ -5270,96 +4752,6 @@ public sealed partial class MainWindow : Window
         UpdateDeviceBackupMenuItems();
         // While the wizard has the window, only Help, Settings and Exit act.
         ApplyWizardMenuState();
-    }
-
-    private async void OnSaveMasterVolumeClick(object sender, RoutedEventArgs e)
-    {
-        if (!ViewModel.IsDeviceConnected)
-        {
-            await ShowErrorDialog("Not connected to device");
-            return;
-        }
-        var status = await ViewModel.SaveMasterVolume();
-        if (status != 0)
-            await ShowErrorDialog($"Failed to save master volume (status 0x{status:X2})");
-    }
-
-    private async void OnSaveOutputConfigClick(object sender, RoutedEventArgs e)
-    {
-        if (!ViewModel.IsDeviceConnected)
-        {
-            await ShowErrorDialog("Not connected to device");
-            return;
-        }
-        var status = await ViewModel.SaveOutputConfig();
-        if (status != 0)
-            await ShowErrorDialog($"Failed to save output config (status 0x{status:X2})");
-    }
-
-    private async void OnSavePresetClick(object sender, RoutedEventArgs e)
-    {
-        if (!ViewModel.IsDeviceConnected)
-        {
-            await ShowErrorDialog("Not connected to device");
-            return;
-        }
-
-        if (ViewModel.PresetsSupported)
-        {
-            await QuickSavePreset();
-        }
-        else
-        {
-            // Legacy: fall back to SaveParams
-            var flashResult = await ViewModel.SaveParams();
-            if (flashResult == Usb.FlashResult.Ok)
-                await ShowSuccessDialog("Parameters saved successfully");
-            else
-                await ShowErrorDialog("Failed to save parameters");
-        }
-    }
-
-    private async void OnRevertPresetClick(object sender, RoutedEventArgs e)
-    {
-        if (!ViewModel.IsDeviceConnected)
-        {
-            await ShowErrorDialog("Not connected to device");
-            return;
-        }
-
-        if (ViewModel.PresetsSupported && ViewModel.ActivePreset >= 0)
-        {
-            var summary = ViewModel.GetChangeSummary();
-            var message = summary != null
-                ? $"Revert to saved \"{ViewModel.GetPresetName(ViewModel.ActivePreset)}\"?\n\nPending changes:\n{summary}"
-                : $"Revert to saved \"{ViewModel.GetPresetName(ViewModel.ActivePreset)}\"?";
-
-            var dialog = new ContentDialog
-            {
-                Title = "Revert Preset",
-                Content = message,
-                PrimaryButtonText = "Revert",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = Content.XamlRoot
-            };
-
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            {
-                var result = await ViewModel.LoadPreset(ViewModel.ActivePreset);
-                if (result != Usb.PresetResult.Ok)
-                    await ShowErrorDialog("Failed to revert preset");
-            }
-        }
-        else
-        {
-            // Pre-preset firmware (V2 and earlier) is no longer supported here:
-            // the 0x52 opcode that used to mean REQ_LOAD_PARAMS has been
-            // repurposed by current firmware to REQ_SAVE_OUTPUT_CONFIG. There
-            // is no safe "revert" path against legacy firmware without that
-            // opcode, so surface a clear message instead.
-            await ShowInfoDialog("Revert is unavailable on this firmware. Update the firmware to use presets.");
-        }
     }
 
     /// <summary>
@@ -5452,94 +4844,18 @@ public sealed partial class MainWindow : Window
             && !await settings.TryCloseAsync())
             return false;
 
-        if (!ViewModel.PresetsDirty || !ViewModel.IsDeviceConnected) return true;
+        await ViewModel.SettleUnsavedStateAsync();
+        if (!ViewModel.IsDeviceConnected || !(ViewModel.PresetsDirty || ViewModel.DeviceWaitsForSilence)) return true;
         // A prompt follows, on this window: from the notification area it
         // comes back to show it.
         if (Services.BackgroundMode.Shared.IsMinimised) Services.BackgroundMode.Shared.Restore();
         // Only one ContentDialog can be open on the window; the user is
         // still in another one, so the unsaved-changes prompt can't be shown.
         if (IsContentDialogOpen()) return false;
-        return await ConfirmCloseWithUnsavedChangesAsync();
-    }
-
-    /// <summary>The unsaved-changes prompt: true to quit (after saving, when
-    /// asked), false to stay.</summary>
-    private async Task<bool> ConfirmCloseWithUnsavedChangesAsync()
-    {
-        var summary = ViewModel.GetChangeSummary();
-        var message = summary != null
-            ? $"You have unsaved changes:\n\n{summary}"
-            : "You have unsaved changes.";
-
-        var dialog = new ContentDialog
-        {
-            Title = "Unsaved Changes",
-            Content = message,
-            PrimaryButtonText = ViewModel.PresetsSupported && ViewModel.ActivePreset >= 0 ? "Save & Quit" : "Quit",
-            SecondaryButtonText = ViewModel.PresetsSupported && ViewModel.ActivePreset >= 0 ? "Discard & Quit" : null,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
-
-        var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary && ViewModel.PresetsSupported && ViewModel.ActivePreset >= 0)
-        {
-            string? name = null;
-            if (!ViewModel.IsPresetOccupied(ViewModel.ActivePreset))
-            {
-                name = await PromptForPresetNameAsync(ViewModel.ActivePreset);
-                if (name == null) return false; // user cancelled — abort close
-            }
-            var saveResult = await ViewModel.SavePreset(ViewModel.ActivePreset, name);
-            if (saveResult != Usb.PresetResult.Ok)
-            {
-                await ShowErrorDialog("Failed to save preset. Close anyway?");
-            }
-            return true;
-        }
-        return result is ContentDialogResult.Primary or ContentDialogResult.Secondary;
+        return await ConfirmQuitUnsavedAsync();
     }
 
     #endregion
-
-    private async void OnFactoryResetClick(object sender, RoutedEventArgs e)
-    {
-        var dialog = new ContentDialog
-        {
-            Title = "Factory Reset",
-            Content = "Do you wish to clear all active parameters?\n\nThis will not overwrite your saved presets.",
-            PrimaryButtonText = "Reset",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Content.XamlRoot
-        };
-
-        var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary)
-        {
-            if (!ViewModel.IsDeviceConnected)
-            {
-                await ShowErrorDialog("Not connected to device");
-                return;
-            }
-            if (!ViewModel.CanFactoryReset)
-            {
-                await ShowErrorDialog("Factory reset is available over USB only.");
-                return;
-            }
-
-            var flashResult = await ViewModel.FactoryResetParams();
-            if (flashResult == Usb.FlashResult.Ok)
-            {
-                await ShowSuccessDialog("Factory reset complete");
-            }
-            else
-            {
-                await ShowErrorDialog("Failed to reset parameters");
-            }
-        }
-    }
 
     private async Task ShowSuccessDialog(string message)
     {
@@ -5558,6 +4874,12 @@ public sealed partial class MainWindow : Window
         // A save or copy turned away by another console's device lock didn't
         // fail: say what happened (the status row shows it too).
         bool locked = ViewModel.Device.LockRefusedRecently;
+        // Only one dialog can be open: the status row says it then.
+        if (IsContentDialogOpen())
+        {
+            Usb.Transport.DeviceRefusal.Show(message, null);
+            return;
+        }
         var dialog = new ContentDialog
         {
             Title = locked ? "Device in use" : "Error",
@@ -6032,19 +5354,11 @@ public sealed partial class MainWindow : Window
         if (result == ContentDialogResult.Secondary)
         {
             // Import file
-            var picker = new FileOpenPicker();
-            picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-            picker.FileTypeFilter.Add(".json");
-
-            var hwnd = WindowNative.GetWindowHandle(this);
-            InitializeWithWindow.Initialize(picker, hwnd);
-
-            var file = await picker.PickSingleFileAsync();
-            if (file != null)
+            if (await PickFileToOpenAsync("AutoEQ Database", ".json") is { } file)
             {
                 try
                 {
-                    var json = await Windows.Storage.FileIO.ReadTextAsync(file);
+                    var json = await File.ReadAllTextAsync(file);
                     // Validate by attempting to deserialize
                     var testParse = System.Text.Json.JsonSerializer.Deserialize<AutoEQDatabase>(json, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                     if (testParse?.Entries == null || testParse.Entries.Count == 0)
@@ -6148,21 +5462,36 @@ public sealed partial class MainWindow : Window
 
     #region Import/Export Handlers
 
+    /// <summary>The path, or null when cancelled or when the dialog would not
+    /// open, which has then been said.</summary>
+    private Task<string?> PickFileToSaveAsync(string suggestedName, string typeName, string extension) =>
+        PickFileAsync(FileDialogs.SaveAsync(WindowNative.GetWindowHandle(this), suggestedName, typeName, extension));
+
+    private Task<string?> PickFileToOpenAsync(string typeName, params string[] extensions) =>
+        PickFileAsync(FileDialogs.OpenAsync(WindowNative.GetWindowHandle(this), typeName, extensions));
+
+    private async Task<string?> PickFileAsync(Task<string?> dialog)
+    {
+        try { return await dialog; }
+        catch (Exception ex)
+        {
+            Settings.SettingsWindow.WriteCrashLog("MainWindow.PickFile", ex);
+            await ShowErrorDialog($"The file dialog could not be opened ({DescribeError(ex)}).");
+            return null;
+        }
+    }
+
+    /// <summary>An exception from Windows can come without a message.</summary>
+    private static string DescribeError(Exception ex) =>
+        string.IsNullOrWhiteSpace(ex.Message) ? $"error 0x{ex.HResult:X8}" : ex.Message.Trim();
+
     private async void OnImportFiltersClick(object sender, RoutedEventArgs e)
     {
-        var picker = new FileOpenPicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.FileTypeFilter.Add(".txt");
-
-        var hwnd = WindowNative.GetWindowHandle(this);
-        InitializeWithWindow.Initialize(picker, hwnd);
-
-        var file = await picker.PickSingleFileAsync();
-        if (file == null) return;
+        if (await PickFileToOpenAsync("Text Files", ".txt") is not { } file) return;
 
         try
         {
-            var contents = await Windows.Storage.FileIO.ReadTextAsync(file);
+            var contents = await File.ReadAllTextAsync(file);
             var result = FilterFileService.ParseFile(contents, ViewModel.ActiveOutputs);
 
             if (result.Format == FilterFileFormat.Unknown)
@@ -6466,16 +5795,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnExportFiltersClick(object sender, RoutedEventArgs e)
     {
-        var picker = new FileSavePicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.SuggestedFileName = "DSPi Filters";
-        picker.FileTypeChoices.Add("Text Files", new List<string> { ".txt" });
-
-        var hwnd = WindowNative.GetWindowHandle(this);
-        InitializeWithWindow.Initialize(picker, hwnd);
-
-        var file = await picker.PickSaveFileAsync();
-        if (file == null) return;
+        if (await PickFileToSaveAsync("DSPi Filters", "Text Files", ".txt") is not { } file) return;
 
         try
         {
@@ -6495,7 +5815,7 @@ public sealed partial class MainWindow : Window
             });
 
             var output = FilterFileService.GenerateExportString(inputs.ToList(), outputs.ToList());
-            await Windows.Storage.FileIO.WriteTextAsync(file, output);
+            await File.WriteAllTextAsync(file, output);
             await ShowSuccessDialog("Filters exported successfully");
         }
         catch (Exception ex)
@@ -6514,22 +5834,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var picker = new FileSavePicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.SuggestedFileName = "DSPi Preset";
-        picker.FileTypeChoices.Add("DSPi Preset File",
-            new List<string> { PresetFileService.FileExtension });
-
-        var hwnd = WindowNative.GetWindowHandle(this);
-        InitializeWithWindow.Initialize(picker, hwnd);
-
-        var file = await picker.PickSaveFileAsync();
-        if (file == null) return;
+        if (await PickFileToSaveAsync("DSPi Preset", "DSPi Preset File", PresetFileService.FileExtension) is not { } file) return;
 
         try
         {
             var doc = PresetFileService.Capture(
-                ViewModel, System.IO.Path.GetFileNameWithoutExtension(file.Name));
+                ViewModel, System.IO.Path.GetFileNameWithoutExtension(file));
 
             // Firmware version is only available from the device, and the fetch
             // is a blocking control transfer — keep it off the UI thread and
@@ -6542,7 +5852,7 @@ public sealed partial class MainWindow : Window
                     doc.Meta.Platform = info.Value.Platform;
             }
 
-            await Windows.Storage.FileIO.WriteTextAsync(file, PresetFileService.Serialize(doc));
+            await File.WriteAllTextAsync(file, PresetFileService.Serialize(doc));
 
             int bands = doc.Channels.Sum(c => c.Eq.Count(b => b.Type != 0));
             int xover = doc.Channels.Sum(c => c.Crossover.Count(b => b.Type != 0));
@@ -6565,21 +5875,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var picker = new FileOpenPicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.FileTypeFilter.Add(PresetFileService.FileExtension);
-        picker.FileTypeFilter.Add(".json");
-
-        var hwnd = WindowNative.GetWindowHandle(this);
-        InitializeWithWindow.Initialize(picker, hwnd);
-
-        var file = await picker.PickSingleFileAsync();
-        if (file == null) return;
+        if (await PickFileToOpenAsync("DSPi Preset Files", PresetFileService.FileExtension, ".json") is not { } file) return;
 
         PresetDocument doc;
         try
         {
-            var json = await Windows.Storage.FileIO.ReadTextAsync(file);
+            var json = await File.ReadAllTextAsync(file);
             doc = PresetFileService.Deserialize(json);
         }
         catch (Exception ex)
@@ -6609,7 +5910,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        await ShowPresetImportResult(report);
+        await ShowPresetImportResult(report, options);
     }
 
     /// <summary>
@@ -6619,8 +5920,12 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task<PresetApplyOptions?> AskPresetImportOptions(PresetDocument doc)
     {
-        var volumeCheck = new CheckBox { Content = "Volume levels (master / listening volume)" };
-        var ioCheck = new CheckBox { Content = "Hardware I/O configuration (GPIO pins, clocks, ADAT, inputs, AC-3/DTS decoding)" };
+        var volumeCheck = new CheckBox { Content = "Listening volume" };
+        var ioCheck = new CheckBox { Content = new TextBlock
+        {
+            Text = "Hardware I/O (GPIO pins, clocks, ADAT, inputs, output limiters, AC-3/DTS decoding, LG Sound Sync)",
+            TextWrapping = TextWrapping.Wrap,
+        } };
 
         var panel = new StackPanel { Spacing = 8 };
 
@@ -6726,7 +6031,7 @@ public sealed partial class MainWindow : Window
         return report;
     }
 
-    private async Task ShowPresetImportResult(PresetApplyReport report)
+    private async Task ShowPresetImportResult(PresetApplyReport report, PresetApplyOptions options)
     {
         if (report.LockRefused)
         {
@@ -6749,11 +6054,12 @@ public sealed partial class MainWindow : Window
             lines.Add($"The device did not accept: {string.Join(", ", report.NotWritten)}. " +
                       "Those bands show the imported values but the device kept its own.");
 
-        // Everything landed in RAM. Saying so avoids the trap of power-cycling
-        // and losing the whole import. "Preset slot" rather than "preset", to
-        // keep it distinct from the file that was just imported.
-        lines.Add("These changes are live but not yet stored on the device. " +
-                  "Save them to a preset slot to keep them.");
+        string note = "The imported sound is live but not yet stored on the device. Save it to a preset slot to keep it.";
+        if (options.HardwareIo)
+            note += ViewModel.WiringIsPresets
+                ? " Its pins, inputs and outputs went to this preset's own wiring and are saved with it. The other hardware settings are stored on the device automatically."
+                : " The hardware settings are stored on the device automatically.";
+        lines.Add(note);
 
         // Anything the device refused or couldn't do isn't a success, so don't
         // put a "Success" heading over it.

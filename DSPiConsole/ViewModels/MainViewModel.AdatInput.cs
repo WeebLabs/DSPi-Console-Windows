@@ -8,9 +8,9 @@ namespace DSPiConsole.ViewModels;
 /// <summary>
 /// ADAT optical INPUT (firmware wire V24, RP2350 only) — a selectable 8-channel
 /// input source (INPUT_SOURCE_ADAT = 3) with its own RX pin and master/slave clock
-/// mode. Opcodes 0x68–0x6E. Distinct from the ADAT output (0xCA–0xCE). Enable/pin/
-/// clock are IO-block state: setters apply live, record an undo, and mark the output
-/// config dirty, exactly like the ADAT output and the SPDIF/I2S input pins.
+/// mode. Distinct from the ADAT output. Enable/pin/clock are IO-block state:
+/// setters apply live and record an undo, like the ADAT output and the S/PDIF and
+/// I2S input pins; the device stores them.
 /// </summary>
 public partial class MainViewModel
 {
@@ -40,8 +40,7 @@ public partial class MainViewModel
         _adatInputSupported = Platform == "RP2350" && Has(VC.INPUT.ADAT_RX_ENABLE);
         if (!_adatInputSupported) return;
         _adatInputEnabled = bp.AdatInputEnabled;
-        // 0xFF is "unset"; GPIO 0 is a real pin.
-        if (bp.AdatInputPin != 0xFF) _adatInputPin = bp.AdatInputPin;
+        _adatInputPin = bp.AdatInputPin;   // AdatInputPinUnset for none; GPIO 0 is a real pin
         _adatInputClockMode = bp.AdatInputClockMode;
         _dispatcher.TryEnqueue(() =>
         {
@@ -114,7 +113,6 @@ public partial class MainViewModel
                 OnPropertyChanged(nameof(AdatInputEnabled));
                 OnPropertyChanged(nameof(AdatInputSelectable));
             });
-            CheckDirty();
         }
         return status;
     }
@@ -133,7 +131,6 @@ public partial class MainViewModel
                 OnPropertyChanged(nameof(AdatInputPin));
                 OnPropertyChanged(nameof(AdatInputSelectable));
             });
-            CheckDirty();
         }
         return status;
     }
@@ -149,7 +146,6 @@ public partial class MainViewModel
             _adatInputClockMode = want;
             if (before != want) RecordIoUndo(() => SetAdatInputClockMode(before), c => c.AdatInClockMode = before);
             _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(AdatInputClockMode)));
-            CheckDirty();
         }
         return status;
     }

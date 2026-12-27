@@ -19,16 +19,15 @@ namespace DSPiConsole;
 /// The I2C display component (firmware caps v10; control_surfaces_display_spec).
 /// A panel is a container binding like the IR receiver — SDA, SCL, a model and an
 /// address — and everything it shows lives apart from it: one device-global
-/// config record and a table of pages, each page a {noun, target} drawn from the
+/// config record and a table of pages, each page a {noun, channels} drawn from the
 /// same noun table the bindings use.
 ///
 /// <para>
 /// The whole card applies as it is edited. The wiring fields are each valid
 /// alone - any model, pair and address make a lawful binding - so there is no
 /// batch for an Apply button to hold together, and the config and page halves
-/// were live already. A refused edit stays on the card with the reason stated,
-/// and Save and Revert still govern whether any of it sticks, through the
-/// settings window's pending-changes prompt.
+/// were live already. A refused edit stays on the card with the reason stated;
+/// a page still waiting for a channel is held here until it has one.
 /// </para>
 /// </summary>
 public sealed partial class ControlSurfacesPanel
@@ -67,6 +66,15 @@ public sealed partial class ControlSurfacesPanel
     // the user is still using.
     private int _displayWrites;
     private bool DisplayApplying => _displayWrites > 0;
+    private bool _displayCfgWritten;
+
+    /// <summary>Pages as last edited, until the device has them: one being written,
+    /// or one the device would refuse for want of a channel.</summary>
+    private readonly Dictionary<int, CsDisplayPage> _pageDrafts = new();
+    private readonly HashSet<int> _pageWriting = new();
+
+    private CsDisplayPage PageAt(int index) =>
+        _pageDrafts.TryGetValue(index, out var draft) ? draft : _vm.CsDisplayPages[index];
 
     // The panel's own live state (which page is up, whether editing is armed) is
     // the one piece of display state the firmware doesn't push a notification
@@ -88,6 +96,12 @@ public sealed partial class ControlSurfacesPanel
         _displayStateLabel = null;
         _displayStateDetail = null;
         _displayStateDot = null;
+        ClearDisplayPageRows();
+    }
+
+    private void ClearDisplayPageRows()
+    {
+        foreach (int index in _displayPageRows.Keys) _targetViews.Remove(PageKey(index));
         _displayPageRows.Clear();
         _displayPageMarkers.Clear();
     }
@@ -119,9 +133,7 @@ public sealed partial class ControlSurfacesPanel
 
     /// <summary>Build (or rebuild) the whole live-applying half of the display
     /// card. Its three parts refresh independently afterwards — see the field
-    /// declarations — so this runs only when the card itself is built, or when
-    /// something outside it moves everything at once (a group edit, which every
-    /// page's target picker lists).</summary>
+    /// declarations — so this runs only when the card itself is built.</summary>
     private void PopulateDisplayHost()
     {
         var host = _displayHost;
@@ -161,6 +173,7 @@ public sealed partial class ControlSurfacesPanel
             host.Children.Clear();
             _displayHomePageCombo = null;
             var cfg = _vm.CsDisplayCfg;
+            _displayCfgShown = cfg.Clone();
 
             var behavior = new StackPanel { Spacing = 8 };
             behavior.Children.Add(SectionHeading("Behavior"));
@@ -201,15 +214,12 @@ public sealed partial class ControlSurfacesPanel
             var appearance = new StackPanel { Spacing = 8 };
             appearance.Children.Add(SectionHeading("Appearance"));
             appearance.Children.Add(BuildDisplayBrightnessRow(cfg));
-            if (_vm.CsDisplayAlignSupported)
-            {
-                appearance.Children.Add(BuildDisplayAlignRow(
-                    "Name Alignment", "Horizontal placement of the current page's name.",
-                    cfg.LabelAlign, (c, a) => c.LabelAlign = a));
-                appearance.Children.Add(BuildDisplayAlignRow(
-                    "Value Alignment", "Horizontal placement of the current page's value.",
-                    cfg.ValueAlign, (c, a) => c.ValueAlign = a));
-            }
+            appearance.Children.Add(BuildDisplayAlignRow(
+                "Name Alignment", "Horizontal placement of the current page's name.",
+                cfg.LabelAlign, (c, a) => c.LabelAlign = a));
+            appearance.Children.Add(BuildDisplayAlignRow(
+                "Value Alignment", "Horizontal placement of the current page's value.",
+                cfg.ValueAlign, (c, a) => c.ValueAlign = a));
             if (_vm.CsDisplayScrollSupported) appearance.Children.Add(BuildDisplayScrollRow(cfg));
 
             // Side by side rather than stacked: each section is a handful of
@@ -240,8 +250,8 @@ public sealed partial class ControlSurfacesPanel
         try
         {
             host.Children.Clear();
-            _displayPageRows.Clear();
-            _displayPageMarkers.Clear();
+            ClearDisplayPageRows();
+            NoteDisplayPagesShown();
 
             host.Children.Add(SectionHeading("Dashboard Pages",
                 $"{ActiveDisplayPages().Count()} of {_vm.CsDisplayPageCount}"));
@@ -321,7 +331,7 @@ public sealed partial class ControlSurfacesPanel
         var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         int model = _displaySlot >= 0 ? _drafts[_displaySlot].Index : 0;
         if (CsDisplayModels.IsGraphic(model)) options.Children.Add(Title("Large", PageOptionWidth));
-        if (_vm.CsDisplayBarSupported) options.Children.Add(Title("Bar", PageOptionWidth));
+        options.Children.Add(Title("Bar", PageOptionWidth));
         options.Children.Add(new Border { Width = PageRemoveWidth });
         Grid.SetColumn(options, 2);
         grid.Children.Add(options);
@@ -684,14 +694,16 @@ public sealed partial class ControlSurfacesPanel
 
     /// <summary>One page, on one row: its ordinal and a marker for the page the
     /// panel is showing, what it shows, and the options that apply to the value.
-    /// A page is a {noun, target} and two flags — a card per page spent six rows
+    /// A page is a {noun, channels} and two flags — a card per page spent six rows
     /// on four fields, and a list of them is easier to read across than down.</summary>
     private FrameworkElement BuildDisplayPageRow(int index)
     {
-        var page = _vm.CsDisplayPages[index];
+        var page = PageAt(index);
         var nd = _vm.CsNounDescFor(page.Noun);
+        _targetViews.Remove(PageKey(index));
 
-        var grid = new Grid { ColumnSpacing = 12 };
+        // The tag is what the row's pickers were built for.
+        var grid = new Grid { ColumnSpacing = 12, Tag = page.Noun };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PageNumberWidth) });     // number
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // pickers
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });                    // options + remove
@@ -711,8 +723,8 @@ public sealed partial class ControlSurfacesPanel
         Grid.SetColumn(number, 0);
         grid.Children.Add(number);
 
-        // The parameter, then the channel and band. A row too narrow for them
-        // all moves the channel and band under the parameter.
+        // The parameter, then the channels and band. A row too narrow for them
+        // all moves the channels and band under the parameter.
         var pickers = new CommunityToolkit.WinUI.Controls.WrapPanel
         {
             Orientation = Orientation.Horizontal,
@@ -722,13 +734,26 @@ public sealed partial class ControlSurfacesPanel
         };
         void AddPicker(FrameworkElement e) => pickers.Children.Add(e);
         AddPicker(BuildDisplayPageNounMenu(index, page));
+        var shows = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        shows.Children.Add(pickers);
         if (nd != null && nd.IsTargeted)
         {
-            AddPicker(BuildDisplayPageTargetCombo(index, page, nd));
-            if (nd.HasBand) AddPicker(BuildDisplayPageBandCombo(index, page));
+            var view = CreateTargetView(PageTargets(index), nd);
+            foreach (var (picker, width) in new (Control?, double)[] { ((Control)view.Picker, 160), (view.Band, 120) })
+            {
+                if (picker == null) continue;
+                // A set width, so the columns line up down the rows.
+                (picker.MinWidth, picker.Width, picker.FontSize) = (0, width, 12);
+                picker.IsEnabled = _vm.IsDeviceConnected;
+                AddPicker(picker);
+            }
+            shows.Children.Add(view.Names);
+            if (view.Band != null) shows.Children.Add(view.BandNote);
+            shows.Children.Add(view.Dropped);
+            shows.Children.Add(view.Problem);
         }
-        Grid.SetColumn(pickers, 1);
-        grid.Children.Add(pickers);
+        Grid.SetColumn(shows, 1);
+        grid.Children.Add(shows);
 
         // The value options sit in the header's columns as bare checkboxes.
         var options = new StackPanel
@@ -744,17 +769,14 @@ public sealed partial class ControlSurfacesPanel
         if (CsDisplayModels.IsGraphic(model))
             options.Children.Add(DisplayPageFlagToggle(index, CsDisplayPageFlags.Large, "Large value",
                 "Renders the value pixel-doubled.", true));
-        if (_vm.CsDisplayBarSupported)
-        {
-            // Greyed rather than hidden on a noun that cannot carry a bar: the box
-            // keeps its place, and the tooltip says why it is out instead of
-            // leaving a silent gap.
-            bool allowed = DisplayPageBarAllowed(page.Noun);
-            options.Children.Add(DisplayPageFlagToggle(index, CsDisplayPageFlags.Bar, "Level bar",
-                allowed ? DisplayBarTip(CsDisplayModels.IsGraphic(model), model)
-                        : "Only a value with a range can be drawn as a bar.",
-                allowed));
-        }
+        // Greyed rather than hidden on a noun that cannot carry a bar: the box
+        // keeps its place, and the tooltip says why it is out instead of leaving
+        // a silent gap.
+        bool allowed = DisplayPageBarAllowed(page.Noun);
+        options.Children.Add(DisplayPageFlagToggle(index, CsDisplayPageFlags.Bar, "Level bar",
+            allowed ? DisplayBarTip(CsDisplayModels.IsGraphic(model), model)
+                    : "Only a value with a range can be drawn as a bar.",
+            allowed));
         var del = new Button
         {
             Content = new FontIcon { Glyph = "\uE74D", FontSize = 12 },
@@ -763,7 +785,6 @@ public sealed partial class ControlSurfacesPanel
             Padding = new Thickness(6, 4, 6, 4),
             Width = PageRemoveWidth,
             VerticalAlignment = VerticalAlignment.Center,
-            IsEnabled = !DisplayApplying,
         };
         ToolTipService.SetToolTip(del, "Remove this page");
         del.Click += (_, _) => _ = ApplyDisplayPageAsync(index, new CsDisplayPage());
@@ -788,92 +809,26 @@ public sealed partial class ControlSurfacesPanel
         // and replaced.
         button.Content = CsNounInfo.DisplayPageNounLabel(page.Noun);
         button.FontSize = 12;
-        button.IsEnabled = !DisplayApplying && _vm.IsDeviceConnected;
+        button.IsEnabled = _vm.IsDeviceConnected;
         ToolTipService.SetToolTip(button, "What this page shows.");
         return button;
     }
 
     private void SetDisplayPageNoun(int index, int noun)
     {
-        if (noun == _vm.CsDisplayPages[index].Noun) return;
-        {
-            var next = _vm.CsDisplayPages[index].Clone();
-            next.Noun = (byte)noun;
-            next.Target = 0;
-            next.Index = 0;
-            next.SetFlag(CsDisplayPageFlags.Group, false);
-            // An aux noun addresses an output, and the page applies at once:
-            // point it at one the device will accept, or leave the page alone.
-            if (_vm.CsNounDescFor(noun) is { TargetKind: CsTarget.Aux } nd)
-            {
-                var aux = TargetChoices(noun, nd);
-                if (aux.Count == 0)
-                {
-                    ShowToast("Add an auxiliary output first; a page on it needs one to show.");
-                    DispatcherQueue.TryEnqueue(() => RefreshDisplayPageRow(index));
-                    return;
-                }
-                next.Target = (byte)aux[0];
-            }
-            // A bar needs a range to plot inside; switching to a switch or a mode
-            // leaves it with none, and the device rejects the whole page rather
-            // than ignoring the flag.
-            if (!DisplayPageBarAllowed((byte)noun)) next.SetFlag(CsDisplayPageFlags.Bar, false);
-            _ = ApplyDisplayPageAsync(index, next);
-        }
+        var next = PageAt(index).Clone();
+        if (noun == next.Noun) return;
+        (next.Targets, next.Index) = Retarget(PageKey(index), next.Noun, noun, next.Targets, next.Index);
+        next.Noun = (byte)noun;
+        // A bar needs a range to plot inside; switching to a switch or a mode
+        // leaves it with none, and the device rejects the whole page rather
+        // than ignoring the flag.
+        if (!DisplayPageBarAllowed((byte)noun)) next.SetFlag(CsDisplayPageFlags.Bar, false);
+        _ = ApplyDisplayPageAsync(index, next);
+        // Held for want of a channel: the row has to show the pickers to give it one.
+        if (_pageDrafts.ContainsKey(index) && !_pageWriting.Contains(index))
+            DispatcherQueue.TryEnqueue(() => RefreshDisplayPageRow(index));
     }
-
-    private ComboBox BuildDisplayPageTargetCombo(int index, CsDisplayPage page, CsNounDesc nd)
-    {
-        var groups = CompatibleGroups(nd).ToList();
-        var combo = DisplayPageCombo(160);
-        FillTargetCombo(combo, page.Noun, nd, groups, page.IsGrouped, page.Target);
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (combo.SelectedItem is not ComboBoxItem it) return;
-            var next = _vm.CsDisplayPages[index].Clone();
-            if (it.Tag is int ch) { next.SetFlag(CsDisplayPageFlags.Group, false); next.Target = (byte)ch; }
-            else if (it.Tag is GroupTag g) { next.SetFlag(CsDisplayPageFlags.Group, true); next.Target = (byte)g.Index; }
-            _ = ApplyDisplayPageAsync(index, next);
-        };
-        ToolTipService.SetToolTip(combo,
-            groups.Count > 0 ? "Which channel or group this page shows." : "Which channel this page shows.");
-        return combo;
-    }
-
-    private ComboBox BuildDisplayPageBandCombo(int index, CsDisplayPage page)
-    {
-        var combo = DisplayPageCombo(120);
-        var opts = BandOptions(page.Noun).ToList();
-        int sel = 0;
-        for (int i = 0; i < opts.Count; i++)
-        {
-            combo.Items.Add(new ComboBoxItem { Content = opts[i].label, Tag = opts[i].band });
-            if (opts[i].band == page.Index) sel = i;
-        }
-        combo.SelectedIndex = sel;
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (combo.SelectedItem is not ComboBoxItem it || it.Tag is not int band) return;
-            var next = _vm.CsDisplayPages[index].Clone();
-            next.Index = (byte)band;
-            _ = ApplyDisplayPageAsync(index, next);
-        };
-        ToolTipService.SetToolTip(combo, "Which filter band this page shows.");
-        return combo;
-    }
-
-    /// <summary>A picker sized for the page list: a set width so the columns line
-    /// up down the rows, and the compact height the row depends on.</summary>
-    private ComboBox DisplayPageCombo(double width) => new()
-    {
-        Width = width,
-        MinWidth = 0,
-        FontSize = 12,
-        IsEnabled = !DisplayApplying && _vm.IsDeviceConnected,
-    };
 
     private CheckBox DisplayPageFlagToggle(int index, CsDisplayPageFlags flag, string label,
                                            string tip, bool enabled)
@@ -885,15 +840,15 @@ public sealed partial class ControlSurfacesPanel
             Width = PageOptionWidth,
             Padding = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Center,
-            IsChecked = (_vm.CsDisplayPages[index].Flags & flag) != 0,
-            IsEnabled = enabled && !DisplayApplying,
+            IsChecked = (PageAt(index).Flags & flag) != 0,
+            IsEnabled = enabled,
             VerticalAlignment = VerticalAlignment.Center,
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cb, label);
         void Toggle(bool on)
         {
             if (_building) return;
-            var next = _vm.CsDisplayPages[index].Clone();
+            var next = PageAt(index).Clone();
             next.SetFlag(flag, on);
             _ = ApplyDisplayPageAsync(index, next);
         }
@@ -929,17 +884,16 @@ public sealed partial class ControlSurfacesPanel
                     new TextBlock { Text = "Add Page", VerticalAlignment = VerticalAlignment.Center },
                 },
             },
-            IsEnabled = free >= 0 && _vm.IsDeviceConnected && !DisplayApplying,
+            IsEnabled = free >= 0 && _vm.IsDeviceConnected,
         };
         add.Click += (_, _) =>
         {
             int slot = FirstFreeDisplayPage();
-            if (slot < 0) return;
-            var page = new CsDisplayPage
-            {
-                Noun = (byte)DisplayPageNouns().FirstOrDefault(),
-                Flags = CsDisplayPageFlags.Active,
-            };
+            // Still being written: a second click would only send it again.
+            if (slot < 0 || _pageWriting.Contains(slot)) return;
+            int noun = DisplayPageNouns().FirstOrDefault();
+            var page = new CsDisplayPage { Noun = (byte)noun, Flags = CsDisplayPageFlags.Active };
+            (page.Targets, page.Index) = Retarget(PageKey(slot), null, noun, 0, 0);
             _ = ApplyDisplayPageAsync(slot, page);
         };
         panel.Children.Add(add);
@@ -963,12 +917,12 @@ public sealed partial class ControlSurfacesPanel
         return panel;
     }
 
-    /// <summary>Whether a page may carry a level bar (caps v13). The bar plots a
+    /// <summary>Whether a page may carry a level bar. The bar plots a
     /// value inside its noun's own range, so it needs one: the firmware refuses the
     /// flag on every switch, mode and text page but Now Playing (which plots the
     /// track progress), and on any continuous noun with no span.</summary>
     private bool DisplayPageBarAllowed(byte noun) =>
-        CsNounInfo.BarAllowed(noun, _vm.CsNounDescs, _vm.CsDisplayBarSupported);
+        CsNounInfo.BarAllowed(noun, _vm.CsNounDescs);
 
     /// <summary>Where the bar ends up, which is worth saying: on a two-row
     /// character panel it costs the value its own row, and the name shortens to
@@ -1002,47 +956,73 @@ public sealed partial class ControlSurfacesPanel
 
     private async Task ApplyDisplayCfgAsync(CsDisplayCfg cfg)
     {
+        _displayCfgWritten = true;
         _displayWrites++;
         try { await Task.Run(() => _vm.SetCsDisplayCfg(cfg)); }
         finally { _displayWrites--; }
-        if (_displayWrites > 0) return;
-        // The config's own rows change shape with it; no page row does.
-        PopulateDisplayCfgHost();
-        AfterDisplayWrite();
+        SettleDisplayWrites();
     }
 
-    /// <summary>Writes made while others were in flight, judged once the last
-    /// one lands, so a row written early is repainted too.</summary>
-    private readonly List<(int Index, bool WasActive, byte WasNoun, CsDisplayPage Sent)> _displayWritten = new();
+    /// <summary>The pages written since the rows were last settled, as sent.</summary>
+    private readonly Dictionary<int, CsDisplayPage> _pagesSent = new();
 
+    /// <summary>Send a page, or hold it while the device would refuse it. One write
+    /// a page at a time: an edit made meanwhile replaces the draft, and the loop
+    /// sends that next, so quick ticks land in order and none is lost.</summary>
     private async Task ApplyDisplayPageAsync(int index, CsDisplayPage page)
     {
-        _displayWritten.Add((index, _vm.CsDisplayPages[index].IsActive, _vm.CsDisplayPages[index].Noun, page));
+        _pageDrafts[index] = page;
+        if (!page.IsActive) _droppedChannels.Remove(PageKey(index));
+        if (!_pageWriting.Add(index)) return;
         _displayWrites++;
-        try { await Task.Run(() => _vm.SetCsDisplayPage(index, page)); }
-        finally { _displayWrites--; }
-        if (_displayWrites > 0) return;
+        bool sent = false;
+        try
+        {
+            while (_pageDrafts.TryGetValue(index, out var next)
+                   && !(next.IsActive && TargetProblem(next.Noun, next.Targets, next.Index) != null))
+            {
+                sent = true;
+                _pagesSent[index] = next;
+                await Task.Run(() => _vm.SetCsDisplayPage(index, next));
+                if (_pageDrafts.TryGetValue(index, out var latest) && ReferenceEquals(latest, next)) _pageDrafts.Remove(index);
+            }
+        }
+        finally
+        {
+            _pageWriting.Remove(index);
+            _displayWrites--;
+        }
+        if (sent) SettleDisplayWrites();
+    }
 
-        // Repaint the least that restates the truth. A row that appeared or
-        // vanished moves the list; a different item on the same row changes which
-        // pickers it needs; a device that kept something other than what was sent
-        // has to be shown. A flag the device took as sent is already on screen -
-        // rebuilding for it is what made every checkbox in the list flash.
-        var written = _displayWritten.ToList();
-        _displayWritten.Clear();
-        if (written.Any(w => _vm.CsDisplayPages[w.Index].IsActive != w.WasActive))
+    /// <summary>Repaint once the last write in flight lands, and only what no longer
+    /// shows the truth: a page that appeared or went moves the list, another item
+    /// changes which pickers its row needs, and a page the device kept differently
+    /// has to be shown. Rebuilding for a flag taken as sent made every checkbox in
+    /// the list flash.</summary>
+    private void SettleDisplayWrites()
+    {
+        if (DisplayApplying) return;
+        if (_displayCfgWritten)
+        {
+            _displayCfgWritten = false;
+            PopulateDisplayCfgHost();
+        }
+        var sent = new Dictionary<int, CsDisplayPage>(_pagesSent);
+        _pagesSent.Clear();
+        if (!ActiveDisplayPages().SequenceEqual(_displayPageRows.Keys.Order()))
         {
             PopulateDisplayPagesHost();
         }
         else
         {
-            foreach (var row in written.GroupBy(w => w.Index))
-            {
-                var live = _vm.CsDisplayPages[row.Key];
-                // The earliest noun this burst started from, the latest page sent.
-                if (live.Noun != row.First().WasNoun || !live.WireEquals(row.Last().Sent)) RefreshDisplayPageRow(row.Key);
-            }
+            foreach (var (index, page) in sent)
+                if (_displayPageRows.TryGetValue(index, out var row)
+                    && (row.Tag is not byte noun || noun != PageAt(index).Noun
+                        || (!_pageDrafts.ContainsKey(index) && !_vm.CsDisplayPages[index].WireEquals(page))))
+                    RefreshDisplayPageRow(index);
         }
+        NoteDisplayPagesShown();
         // A page is listed by what it shows, so the home-page picker follows it.
         RelabelDisplayHomePages();
         AfterDisplayWrite();

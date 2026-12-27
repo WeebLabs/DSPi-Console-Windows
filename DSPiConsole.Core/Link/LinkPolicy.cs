@@ -157,6 +157,34 @@ public sealed class LinkPolicy
     public bool IsAllowed(LinkRole role, ushort id, LinkDirection direction) =>
         role.Permits(Classify(id, direction));
 
+    /// <summary>WireHeader.flags of a bulk write, and its bit 0: apply the
+    /// device part too (output routing, wiring, input).</summary>
+    private const int BulkFlagsOffset = 12;
+    private const byte BulkFlagDevice = 0x01;
+
+    /// <summary>The class of a whole request: its command's, except that a bulk
+    /// write asking for the device part is config (spec 6.3), as it carries the
+    /// same settings as the config SETs. The flags are in the frame that covers
+    /// byte 12 of the blob, so of a chunked write only that chunk is judged.</summary>
+    public LinkCommandClass Classify(LinkCmdRequest request)
+    {
+        if (request.Direction == LinkDirection.Set)
+        {
+            int offset = request.CommandId switch
+            {
+                LinkCommandIds.StoreAllParams => BulkFlagsOffset,
+                LinkCommandIds.StoreAllParamsChunk => BulkFlagsOffset - request.WValue,
+                _ => -1,
+            };
+            var payload = request.Payload;
+            if (offset >= 0 && offset < payload.Length && (payload[offset] & BulkFlagDevice) != 0)
+                return LinkCommandClass.Config;
+        }
+        return Classify(request.CommandId, request.Direction);
+    }
+
+    public bool IsAllowed(LinkRole role, LinkCmdRequest request) => role.Permits(Classify(request));
+
     /// <summary>Every (ID, direction) in the table this role may not use, for the
     /// auth reply's policy.denied_ids (spec 6.3, 7.3), so clients can grey out
     /// controls without replicating the classification. Unlisted IDs are not

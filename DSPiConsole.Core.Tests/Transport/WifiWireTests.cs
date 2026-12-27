@@ -339,7 +339,7 @@ public class WifiWireTests
         // Allowed over Wi-Fi since firmware 0ae2558 (outputs) and 908d029 (the
         // rest): the registry no longer flags them.
         foreach (var pin in new[] { VC.OUTPUT.PIN, VC.OUTPUT.PIN_R, VC.OUTPUT.ADAT_TX_PIN, VC.OUTPUT.DAC_MUTE_CONFIG,
-                     VC.INPUT.SPDIF_RX_PIN, VC.CLOCK.MCK_PIN, VC.CS.BINDING, VC.STORE.FACTORY_RESET })
+                     VC.INPUT.SPDIF_RX_PIN, VC.CLOCK.MCK_PIN, VC.CS.BINDING, VC.STORE.RESET_SOUND })
             Assert.False(WifiWire.IsRefusedOverWifi(pin, isSet: true), pin.ToString());
         // USB only and bulk: refused both ways (vc_bulk_ext_check admits only ALL_PARAMS_CHUNK).
         Assert.True(WifiWire.IsRefusedOverWifi(VC.MEAS.RTA_BANDS_ALL, isSet: false));

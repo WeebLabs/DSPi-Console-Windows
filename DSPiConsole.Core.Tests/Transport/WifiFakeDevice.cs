@@ -115,7 +115,7 @@ internal sealed class WifiFakeDevice
     public int BusyChunks;
     /// <summary>Control-taken notices are lost on the way.</summary>
     public bool DropNotices;
-    public byte[] Blob = MakeBlob(5920);
+    public byte[] Blob = MakeBlob(5692);
 
     // Observation.
     public readonly List<Received> Log = new();

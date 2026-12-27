@@ -64,7 +64,6 @@ public sealed partial class SettingsShell : UserControl
             Nav.SelectionChanged += OnNavSelectionChanged;
             _tracker.Changed += OnTrackerChanged;
             _vm.PropertyChanged += OnVmPropertyChanged;
-            _vm.OutputConfigStateChanged += OnOutputConfigStateChanged;
 
             Loaded += OnShellLoaded;
             PinNavigationRequested += OnPinNavigationRequested;
@@ -72,7 +71,6 @@ public sealed partial class SettingsShell : UserControl
             {
                 _tracker.Changed -= OnTrackerChanged;
                 _vm.PropertyChanged -= OnVmPropertyChanged;
-                _vm.OutputConfigStateChanged -= OnOutputConfigStateChanged;
                 PinNavigationRequested -= OnPinNavigationRequested;
             };
 
@@ -82,7 +80,6 @@ public sealed partial class SettingsShell : UserControl
             // probe confirms support, OnVmPropertyChanged rebuilds the menu.
             ProbeControlInterfaces();
             ProbeControlSurfaces();
-            SyncControlSurfacesStaged();
         }
         catch (Exception ex)
         {
@@ -95,7 +92,6 @@ public sealed partial class SettingsShell : UserControl
     {
         if (_initialSelectionDone) return;
         _initialSelectionDone = true;
-        SyncOutputConfigStaged();
         try
         {
             // Default landing page is System › Overview — it answers "what is
@@ -308,7 +304,6 @@ public sealed partial class SettingsShell : UserControl
     {
         if (e.PropertyName == nameof(MainViewModel.IsDeviceConnected))
         {
-            DispatcherQueue.TryEnqueue(SyncOutputConfigStaged);
             DispatcherQueue.TryEnqueue(ProbeControlInterfaces); // re-probe on (re)connect
             DispatcherQueue.TryEnqueue(ProbeControlSurfaces);
         }
@@ -318,10 +313,6 @@ public sealed partial class SettingsShell : UserControl
                  || e.PropertyName == nameof(MainViewModel.WirelessSupported))
         {
             DispatcherQueue.TryEnqueue(RebuildNavMenu);
-        }
-        else if (e.PropertyName == nameof(MainViewModel.CsDirty))
-        {
-            DispatcherQueue.TryEnqueue(SyncControlSurfacesStaged);
         }
     }
 
@@ -368,138 +359,10 @@ public sealed partial class SettingsShell : UserControl
         OnTrackerChanged(this, EventArgs.Empty); // repaint dots on the fresh items
     }
 
-    private void OnOutputConfigStateChanged(object? sender, EventArgs e) =>
-        DispatcherQueue.TryEnqueue(SyncOutputConfigStaged);
-
-    /// <summary>
-    /// Reflect the VM's unsaved control-surface edits as staged entries, the same
-    /// way <see cref="SyncOutputConfigStaged"/> does for the IO block. Both are
-    /// live-on-the-device-but-not-in-flash, so they belong in the same prompt
-    /// rather than each editor growing its own Save/Revert bar. Each entry's Apply
-    /// persists the whole config via CS Save; the call no-ops once clean, so a
-    /// batch of entries still writes flash once.
-    /// </summary>
-    private void SyncControlSurfacesStaged()
+    private void OnDiscardClick(object sender, RoutedEventArgs e)
     {
-        var desired = _vm.IsDeviceConnected
-            ? _vm.GetControlSurfaceChanges()
-            : System.Array.Empty<PresetDiff.IoChange>();
-
-        var desiredKeys = new HashSet<string>();
-        foreach (var c in desired) desiredKeys.Add(c.Key);
-
-        foreach (var pc in _tracker.Pending.Where(p => p.Key.StartsWith("cs.")).ToList())
-            if (!desiredKeys.Contains(pc.Key))
-                _tracker.Discard(pc.Key);
-
-        var existing = _tracker.Pending.ToDictionary(p => p.Key);
-        foreach (var c in desired)
-        {
-            if (existing.TryGetValue(c.Key, out var ex) && ex.NewDisplay == c.New)
-                continue;
-            _tracker.Stage(new PendingChange(
-                Key: c.Key,
-                PageId: PageForCsKey(c.Key),
-                FieldLabel: c.Label,
-                OldDisplay: c.Old,
-                NewDisplay: c.New,
-                Apply: () => System.Threading.Tasks.Task.Run(() => _vm.CsSave())));
-        }
-    }
-
-    /// <summary>Send each control-surface change's pending-dot to the page that
-    /// edits it, so a macro edit doesn't dot the Control Surfaces page.</summary>
-    private static string PageForCsKey(string key) =>
-        key.StartsWith("cs.group") ? "control.groups"
-        : key.StartsWith("cs.macro") ? "control.macros"
-        : key.StartsWith("cs.aux") ? "control.aux"
-        : "control.surfaces";   // cs.slot.* / cs.ir.*
-
-    /// <summary>
-    /// Reflect the VM's unsaved independent-mode IO-block changes as staged
-    /// entries in the shared tracker — one per changed field, so the pending-
-    /// changes InfoBar shows an accurate device-level count. The edits are already
-    /// live-applied to RAM; each entry's Apply persists the whole block via "Save
-    /// Output Config" (0x52), guarded so only one flash write happens per batch.
-    /// </summary>
-    private void SyncOutputConfigStaged()
-    {
-        var desired = _vm.IsDeviceConnected
-            ? _vm.GetOutputConfigChanges()
-            : System.Array.Empty<PresetDiff.IoChange>();
-
-        var desiredKeys = new HashSet<string>();
-        foreach (var c in desired) desiredKeys.Add(c.Key);
-
-        // Drop io.* entries no longer changed (e.g. reverted to the saved value).
-        foreach (var pc in _tracker.Pending.Where(p => p.Key.StartsWith("io.")).ToList())
-            if (!desiredKeys.Contains(pc.Key))
-                _tracker.Discard(pc.Key);
-
-        // Stage new / changed entries; skip identical re-stages to avoid churn.
-        var existing = _tracker.Pending.ToDictionary(p => p.Key);
-        foreach (var c in desired)
-        {
-            if (existing.TryGetValue(c.Key, out var ex) && ex.NewDisplay == c.New)
-                continue;
-            _tracker.Stage(new PendingChange(
-                Key: c.Key,
-                PageId: PageForIoKey(c.Key),
-                FieldLabel: c.Label,
-                OldDisplay: c.Old,
-                NewDisplay: c.New,
-                Apply: async () => await _vm.SaveOutputConfig()));
-        }
-    }
-
-    /// <summary>Map an IO-block change key to the settings page that owns it, so
-    /// the sidebar pending-dot lands on the right page instead of always the
-    /// Output Assignment page.</summary>
-    private static string PageForIoKey(string key) =>
-        // Master Clock owns what every interface shares: the generated rate and
-        // all of MCK. io.i2s-rate has to be matched exactly, before the io.i2s-
-        // prefix below claims it.
-        key is "io.i2s-rate" ? "hardware.master-clock"
-        : key.StartsWith("io.mck") ? "hardware.master-clock"
-        : key.StartsWith("io.spdif") || key.StartsWith("io.decode") ? "hardware.spdif-input"
-        : key.StartsWith("io.adat") ? "hardware.adat"        // both directions share one page
-        // Clock mode, clock pins, BCK, slave BCK, RX pins and channel count are
-        // all one page now.
-        : key.StartsWith("io.i2s-") || key.StartsWith("io.bck") ? "hardware.i2s"
-        // io.pin.* / io.slot.*, and io.limiter.*: the limiter has no settings
-        // page (it lives on the channel page), so its outputs' page owns it.
-        : "hardware.output-assignment";
-
-    private async void OnDiscardClick(object sender, RoutedEventArgs e)
-    {
-        DiscardButton.IsEnabled = false;
-        try
-        {
-            bool hadCsChanges = _tracker.Pending.Any(p => p.Key.StartsWith("cs."));
-            _tracker.DiscardAll();
-            // Output-config and control-surface edits are already live-applied to
-            // RAM, so dropping the staged entries isn't enough — both need their
-            // own revert to the last saved values. (The other staged pages were
-            // never applied, so DiscardAll IS their revert.) On completion the
-            // dirty flags clear and the entries stay gone via
-            // OnOutputConfigStateChanged / the CsDirty property change.
-            await _vm.RevertOutputConfig();
-            // Reloads the stored config and raises ControlSurfacesReloaded, which
-            // is what re-seeds the editor pages' drafts.
-            if (hadCsChanges) await System.Threading.Tasks.Task.Run(() => _vm.CsRevert());
-            HardwarePins.RaisePinAssignmentsChanged();
-        }
-        catch (Exception ex)
-        {
-            SettingsWindow.WriteCrashLog("SettingsShell.OnDiscardClick", ex);
-        }
-        finally
-        {
-            DiscardButton.IsEnabled = true;
-            // Repaint the visible page so it reflects the reverted values (its
-            // combos re-sync from VM state; other pages refresh on next nav).
-            RefreshVisiblePage();
-        }
+        _tracker.DiscardAll();
+        RefreshVisiblePage();
     }
 
     private async void OnApplyClick(object sender, RoutedEventArgs e)

@@ -17,56 +17,31 @@ using Windows.UI;
 namespace DSPiConsole;
 
 /// <summary>
-/// Target groups and macros (firmware caps v9, commands 0x20–0x26). A group is a
-/// named set of channels one binding drives as a unit; a macro is a sequence of up
-/// to eight delayed steps a button, remote key or this page can fire.
-///
-/// <para>Both follow the same three-tier persistence as bindings: an Apply is a
-/// live-only preview on the device, and the settings window's pending-changes
-/// prompt writes it to flash or reverts it — the same prompt the System pages use.
-/// Steps are written before the header carrying the final step count, so a macro
-/// fired mid-edit never sees a count past its written steps (groups/macros spec,
-/// s3).</para>
-///
-/// <para>The sections are hidden outright on a pre-v9 firmware, which advertises
-/// no group or macro slots and STALLs the commands.</para>
+/// Macros: a sequence of up to eight delayed steps a button, remote key or this
+/// page can run. An Apply writes the whole macro, which the device stores by
+/// itself; what it does while the records go over is in
+/// <see cref="ViewModels.MainViewModel.SetCsMacro"/>.
 /// </summary>
 public sealed partial class ControlSurfacesPanel
 {
-    private readonly CsGroup[] _groupDrafts = new CsGroup[CsLimits.MaxGroups];
     private readonly CsMacro[] _macroDrafts = new CsMacro[CsLimits.MaxMacros];
 
-    private readonly HashSet<int> _groupExpanded = new();
     private readonly HashSet<int> _macroExpanded = new();
     // A slot is "shown" once it holds something or the user just added it, so a
     // freshly added (still empty) card doesn't vanish before its first Apply.
-    private readonly HashSet<int> _groupAdded = new();
     private readonly HashSet<int> _macroAdded = new();
 
-    private int? _applyingGroup;
     private int? _applyingMacro;
 
     // Live handles refreshed without a section rebuild: the pieces that change on
     // every edit (pill, title, summary, Apply) and the macro Run button.
-    private readonly Dictionary<int, (Border Pill, Ellipse Dot, TextBlock Label)> _groupPills = new();
     private readonly Dictionary<int, (Border Pill, Ellipse Dot, TextBlock Label)> _macroPills = new();
-    private readonly Dictionary<int, (TextBlock Title, TextBlock Summary)> _groupLabels = new();
     private readonly Dictionary<int, (TextBlock Title, TextBlock Summary)> _macroLabels = new();
-    private readonly Dictionary<int, Button> _groupApply = new();
     private readonly Dictionary<int, Button> _macroApply = new();
     private readonly Dictionary<int, Button> _macroFireButtons = new();
-    // Per-group member-checkbox relabellers, re-run when a channel is renamed in
-    // the sidebar (same contract as the binding cards' channel pickers).
-    private readonly Dictionary<int, Action> _groupChannelRelabel = new();
-    // Host for each group card's member list, refilled in place on a kind change.
-    private readonly Dictionary<int, ContentControl> _groupMemberHosts = new();
-    private readonly Dictionary<int, TextBlock> _groupUsedBy = new();
-    private readonly Dictionary<int, TextBox> _groupNameBoxes = new();
-    private readonly Dictionary<int, ComboBox> _groupKindCombos = new();
 
     // Macro card internals. Every edit inside a card updates these in place: only
-    // adding or removing a whole group/macro touches the section panels.
-    private readonly Dictionary<int, FrameworkElement> _groupCards = new();
+    // adding or removing a whole macro touches the section panel.
     private readonly Dictionary<int, FrameworkElement> _macroCards = new();
     private readonly Dictionary<int, TextBox> _macroNameBoxes = new();
     private readonly Dictionary<int, StackPanel> _macroStepHosts = new();
@@ -95,75 +70,7 @@ public sealed partial class ControlSurfacesPanel
     private const string GlyphChevronUp = "";
     private const string GlyphChevronDown = "";
 
-    // ── Seeding and top-level build ──────────────────────────────────────────
-
-    private void SeedGroupMacroDrafts()
-    {
-        for (int i = 0; i < CsLimits.MaxGroups; i++)
-            _groupDrafts[i] = i < _vm.CsGroups.Count ? _vm.CsGroups[i].Clone() : CsGroup.Cleared();
-        for (int i = 0; i < CsLimits.MaxMacros; i++)
-            _macroDrafts[i] = i < _vm.CsMacros.Count ? _vm.CsMacros[i].Clone() : new CsMacro();
-        // A reload is authoritative: anything the device doesn't hold was either
-        // applied (and now seeds from the device) or discarded by a revert.
-        _groupAdded.RemoveWhere(i => !_groupDrafts[i].IsConfigured);
-        _macroAdded.RemoveWhere(i => !_macroDrafts[i].IsConfigured);
-    }
-
-    private void BuildGroupsAndMacros()
-    {
-        bool supported = _vm.CsGroupsSupported;
-        GroupsSection.Visibility = Vis(supported && _section == CsSection.Groups);
-        MacrosSection.Visibility = Vis(supported && _section == CsSection.Macros);
-        if (!supported) return;
-
-        // The bindings panel builds neither, but still needs the drafts seeded —
-        // its group and macro pickers read them, and a group edit elsewhere has to
-        // be able to report which controls it stranded.
-        if (_section == CsSection.Groups) RebuildGroupCards();
-        if (_section == CsSection.Macros) RebuildMacroCards();
-    }
-
-    private bool GroupShown(int idx) => _groupDrafts[idx].IsConfigured || _groupAdded.Contains(idx);
     private bool MacroShown(int idx) => _macroDrafts[idx].IsConfigured || _macroAdded.Contains(idx);
-
-    /// <summary>
-    /// A free group slot, preferring one nothing on the device still names.
-    /// Deleting a group only switches off the controls that used it; they keep
-    /// its slot as their target, and the firmware brings them back up when a
-    /// group is next applied to that slot, so a new group reusing it would
-    /// silently take them over. Falls back to a referenced slot only when no
-    /// other is free (<paramref name="referenced"/> then says so).
-    /// </summary>
-    private int FirstFreeGroup(out bool referenced)
-    {
-        int fallback = -1;
-        for (int i = 0; i < _vm.CsGroupMax; i++)
-        {
-            if (GroupShown(i)) continue;
-            if (!GroupReferenced(i)) { referenced = false; return i; }
-            if (fallback < 0) fallback = i;
-        }
-        referenced = fallback >= 0;
-        return fallback;
-    }
-
-    private int FirstFreeGroup() => FirstFreeGroup(out _);
-
-    /// <summary>True when a stored binding, remote button, macro step or
-    /// display page still targets group slot <paramref name="idx"/>.</summary>
-    private bool GroupReferenced(int idx)
-    {
-        foreach (var b in _vm.CsBindings)
-            if (b.IsConfigured && b.IsGrouped && b.Target == idx) return true;
-        foreach (var c in _vm.CsIrCommands)
-            if (c.IsConfigured && c.IsGrouped && c.Target == idx) return true;
-        foreach (var m in _vm.CsMacros)
-            for (int st = 0; st < Math.Min(m.StepCount, m.Steps.Length); st++)
-                if (m.Steps[st].IsGrouped && m.Steps[st].Target == idx) return true;
-        foreach (var page in _vm.CsDisplayPages)
-            if (page.IsActive && page.IsGrouped && page.Target == idx) return true;
-        return false;
-    }
 
     private int FirstFreeMacro()
     {
@@ -172,442 +79,7 @@ public sealed partial class ControlSurfacesPanel
         return -1;
     }
 
-    // ── Groups ───────────────────────────────────────────────────────────────
-
-    private void RebuildGroupCards()
-    {
-        _building = true;
-        try
-        {
-            GroupsPanel.Children.Clear();
-            _groupCards.Clear();
-            _groupPills.Clear();
-            _groupLabels.Clear();
-            _groupApply.Clear();
-            _groupChannelRelabel.Clear();
-            _groupMemberHosts.Clear();
-            _groupUsedBy.Clear();
-            _groupNameBoxes.Clear();
-            _groupKindCombos.Clear();
-            for (int i = 0; i < _vm.CsGroupMax; i++)
-                if (GroupShown(i)) GroupsPanel.Children.Add(BuildGroupCard(i));
-        }
-        finally { _building = false; }
-        UpdateGroupsChrome();
-    }
-
-    /// <summary>Section heading count and Add button state — everything outside the
-    /// cards themselves.</summary>
-    private void UpdateGroupsChrome()
-    {
-        int shown = _groupCards.Count;
-        // The page title already names the section; this line only carries the count.
-        GroupsHeading.Text = shown > 0 ? $"{shown} of {_vm.CsGroupMax} groups in use" : "";
-        GroupsEmptyHint.Visibility = Vis(shown == 0);
-        AddGroupButton.IsEnabled = FirstFreeGroup() >= 0;
-        // A card built here starts with a default-enabled Apply; the refresh is
-        // what puts it (and its tooltip) into the right state.
-        RefreshGroupMacroIndicators();
-    }
-
-    /// <summary>Build one group's card and insert it at its slot-ordered position,
-    /// leaving the other cards untouched.</summary>
-    private void InsertGroupCard(int idx)
-    {
-        int pos = 0;
-        for (int i = 0; i < idx; i++) if (_groupCards.ContainsKey(i)) pos++;
-        _building = true;
-        try { GroupsPanel.Children.Insert(pos, BuildGroupCard(idx)); }
-        finally { _building = false; }
-        UpdateGroupsChrome();
-    }
-
-    /// <summary>Remove one group's card element and drop its handles.</summary>
-    private void RemoveGroupCard(int idx)
-    {
-        if (_groupCards.TryGetValue(idx, out var card)) GroupsPanel.Children.Remove(card);
-        _groupCards.Remove(idx);
-        _groupPills.Remove(idx);
-        _groupLabels.Remove(idx);
-        _groupApply.Remove(idx);
-        _groupChannelRelabel.Remove(idx);
-        _groupMemberHosts.Remove(idx);
-        _groupUsedBy.Remove(idx);
-        _groupNameBoxes.Remove(idx);
-        _groupKindCombos.Remove(idx);
-        UpdateGroupsChrome();
-    }
-
-    private FrameworkElement BuildGroupCard(int idx)
-    {
-        var draft = _groupDrafts[idx];
-        var expander = new Expander
-        {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            IsExpanded = _groupExpanded.Contains(idx),
-        };
-        expander.Expanding += (_, _) => { _groupExpanded.Add(idx); Reveal.Bring(expander); };
-        expander.Collapsed += (_, _) => _groupExpanded.Remove(idx);
-
-        expander.Header = BuildRecordHeader(
-            glyph: "",                                  // linked / chain
-            accent: Color.FromArgb(255, 0x7F, 0xB2, 0xE8),    // soft blue
-            title: GroupTitle(idx),
-            summary: GroupSummary(idx),
-            statusText: GroupStatusText(idx),
-            statusColor: GroupStatusColor(idx),
-            onDelete: () => RemoveGroup(idx),
-            extra: null,
-            pill: out var pill,
-            labels: out var labels);
-        _groupPills[idx] = pill;
-        _groupLabels[idx] = labels;
-
-        var body = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-
-        var nameBox = new TextBox { PlaceholderText = "Name", Text = draft.Name, MinWidth = 220 };
-        nameBox.LostFocus += (_, _) => CommitGroupName(idx, nameBox.Text);
-        nameBox.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) CommitGroupName(idx, nameBox.Text); };
-        _groupNameBoxes[idx] = nameBox;
-        body.Children.Add(Row("Name", nameBox));
-
-        // Channel space. Changing it re-bases the member mask, so the chips are
-        // rebuilt and the old selection dropped (bit N means a different channel).
-        var kinds = GroupKindOptions().ToList();
-        var kindCombo = new ComboBox { MinWidth = 180 };
-        int sel = 0;
-        for (int i = 0; i < kinds.Count; i++)
-        {
-            kindCombo.Items.Add(new ComboBoxItem { Content = kinds[i].label, Tag = kinds[i].kind });
-            if (kinds[i].kind == draft.Kind) sel = i;
-        }
-        kindCombo.SelectedIndex = sel;
-        kindCombo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (kindCombo.SelectedItem is ComboBoxItem it && it.Tag is CsTarget kind && kind != _groupDrafts[idx].Kind)
-            {
-                // Bit N means a different channel in the new space, so the old
-                // selection can't carry over; only the member list is replaced.
-                _groupDrafts[idx].Kind = kind;
-                _groupDrafts[idx].MemberMask = 0;
-                PopulateGroupMembers(idx);
-                RefreshGroupMacroIndicators();
-            }
-        };
-        _groupKindCombos[idx] = kindCombo;
-        body.Children.Add(Row("Channels", kindCombo));
-
-        var memberHost = new ContentControl
-        {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        };
-        _groupMemberHosts[idx] = memberHost;
-        body.Children.Add(memberHost);
-        PopulateGroupMembers(idx);
-
-        var usedBy = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush };
-        _groupUsedBy[idx] = usedBy;
-        body.Children.Add(usedBy);
-
-        body.Children.Add(BuildGroupApplyRow(idx));
-        expander.Content = body;
-        _groupCards[idx] = expander;
-        return expander;
-    }
-
-    /// <summary>Reflect the draft back into an existing group card's controls —
-    /// after an Apply or a Revert — without tearing the card down.</summary>
-    private void SyncGroupCard(int idx)
-    {
-        if (!_groupCards.ContainsKey(idx)) { RebuildGroupCards(); return; }
-        var draft = _groupDrafts[idx];
-        bool wasBuilding = _building;
-        _building = true;
-        try
-        {
-            if (_groupNameBoxes.TryGetValue(idx, out var nameBox) && nameBox.Text != draft.Name)
-                nameBox.Text = draft.Name;
-            if (_groupKindCombos.TryGetValue(idx, out var kindCombo))
-            {
-                var kinds = GroupKindOptions().Select(k => k.kind).ToList();
-                int sel = kinds.IndexOf(draft.Kind);
-                if (sel >= 0) kindCombo.SelectedIndex = sel;
-            }
-        }
-        finally { _building = wasBuilding; }
-        PopulateGroupMembers(idx);
-        RefreshGroupMacroIndicators();
-    }
-
-    /// <summary>Fill (or refill) a group card's member list in place, e.g. after the
-    /// channel space changed. The rest of the card is left alone.</summary>
-    private void PopulateGroupMembers(int idx)
-    {
-        if (!_groupMemberHosts.TryGetValue(idx, out var host)) return;
-        var kind = _groupDrafts[idx].Kind;
-        int count = _vm.CsChannelCount(kind);
-        _groupChannelRelabel.Remove(idx);
-        host.Content = count > 0 ? BuildGroupMemberPicker(idx, kind, count) : null;
-    }
-
-    /// <summary>Member picker: one named checkbox per channel of the group's
-    /// space, in two columns. Names are the same user-editable channel names the
-    /// sidebar shows, and are relabelled in place on a rename.</summary>
-    private FrameworkElement BuildGroupMemberPicker(int idx, CsTarget kind, int count)
-    {
-        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 2, Margin = new Thickness(0, 2, 0, 2) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        int rows = (count + 1) / 2;
-        for (int r = 0; r < rows; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var boxes = new List<(CheckBox Box, int Bit)>();
-        for (int ch = 0; ch < count; ch++)
-        {
-            int bit = ch;
-            var box = new CheckBox
-            {
-                Content = ChannelLabel(kind, bit),
-                IsChecked = (_groupDrafts[idx].MemberMask & (1u << bit)) != 0,
-                MinWidth = 0,
-                FontSize = 12,
-            };
-            box.Checked += (_, _) =>
-            {
-                if (_building) return;
-                _groupDrafts[idx].MemberMask |= 1u << bit;
-                RefreshGroupMacroIndicators();
-            };
-            box.Unchecked += (_, _) =>
-            {
-                if (_building) return;
-                _groupDrafts[idx].MemberMask &= ~(1u << bit);
-                RefreshGroupMacroIndicators();
-            };
-            Grid.SetColumn(box, bit % 2);
-            Grid.SetRow(box, bit / 2);
-            grid.Children.Add(box);
-            boxes.Add((box, bit));
-        }
-
-        _groupChannelRelabel[idx] = () =>
-        {
-            foreach (var (box, bit) in boxes) box.Content = ChannelLabel(kind, bit);
-        };
-        return grid;
-    }
-
-    private FrameworkElement BuildGroupApplyRow(int idx)
-    {
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Margin = new Thickness(0, 6, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        var revert = new Button { Content = "Revert" };
-        revert.Click += (_, _) =>
-        {
-            _groupDrafts[idx] = _vm.CsGroups[idx].Clone();
-            SyncGroupCard(idx);
-        };
-        // The firmware rejects an empty group outright, so an unpopulated draft
-        // can't be applied; delete the card to clear the slot instead. Enabled
-        // state and tooltip both come from RefreshGroupMacroIndicators.
-        var apply = new Button { Content = "Apply", Style = AccentStyle };
-        apply.Click += (_, _) => _ = ApplyGroupAsync(idx);
-        _groupApply[idx] = apply;
-        panel.Children.Add(revert);
-        panel.Children.Add(apply);
-        return panel;
-    }
-
-    private void CommitGroupName(int idx, string text)
-    {
-        _groupDrafts[idx].Name = (text ?? "").Trim();
-        RefreshGroupMacroIndicators();
-    }
-
-    private IEnumerable<(CsTarget kind, string label)> GroupKindOptions()
-    {
-        if (_vm.CsChannelCount(CsTarget.InputCh) > 0) yield return (CsTarget.InputCh, "Inputs");
-        if (_vm.CsChannelCount(CsTarget.OutputCh) > 0) yield return (CsTarget.OutputCh, "Outputs");
-        if (_vm.CsChannelCount(CsTarget.DspCh) > 0) yield return (CsTarget.DspCh, "All channels");
-    }
-
-    private void OnAddGroupClick(object sender, RoutedEventArgs e)
-    {
-        int idx = FirstFreeGroup(out bool referenced);
-        if (idx < 0) return;
-        if (referenced)
-            ShowToast("Every free group slot is still used by a control whose group was deleted. " +
-                      "Applying this group turns that control back on for its channels.");
-        // Outputs are what a group is usually for (speaker sets), so start there
-        // when the platform offers them.
-        var kinds = GroupKindOptions().Select(k => k.kind).ToList();
-        _groupDrafts[idx] = new CsGroup
-        {
-            Kind = kinds.Contains(CsTarget.OutputCh) ? CsTarget.OutputCh
-                 : kinds.Count > 0 ? kinds[0] : CsTarget.DspCh,
-            MemberMask = 0,
-            Name = "",
-        };
-        _groupAdded.Add(idx);
-        _groupExpanded.Add(idx);
-        // Insert just the new card; the existing ones stay as they are.
-        InsertGroupCard(idx);
-        if (_groupCards.TryGetValue(idx, out var card)) Reveal.Bring(card);
-    }
-
-    private async void RemoveGroup(int idx)
-    {
-        bool wasLive = _vm.CsGroups[idx].IsConfigured;
-        _groupDrafts[idx] = CsGroup.Cleared();
-        _groupAdded.Remove(idx);
-        _groupExpanded.Remove(idx);
-        RemoveGroupCard(idx);
-        if (!wasLive) return;
-
-        // Clearing a group deactivates the bindings that referenced it (the
-        // firmware reports the failure per slot rather than refusing the edit),
-        // so the binding cards need their status and target pickers refreshed.
-        string name = GroupTitle(idx);
-        byte status = await Task.Run(() => _vm.SetCsGroup(idx, CsGroup.Cleared()));
-        _groupDrafts[idx] = _vm.CsGroups[idx].Clone();
-        var orphaned = RefreshGroupedBindingCards();
-        RefreshStatusIndicators();
-        RaiseStateChanged();
-
-        if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
-        else ReportOrphanedControls(name, orphaned);
-    }
-
-    private async Task ApplyGroupAsync(int idx)
-    {
-        if (_applyingGroup != null) return;
-        _applyingGroup = idx;
-        RefreshGroupMacroIndicators();
-
-        var group = _groupDrafts[idx].Clone();
-        byte status = await Task.Run(() => _vm.SetCsGroup(idx, group));
-
-        _applyingGroup = null;
-        // Only a success re-seeds from the device (which may have truncated a long
-        // name). A rejection keeps the user's edit on screen so they can fix what
-        // the firmware objected to instead of losing it.
-        if (status == CsStatus.Success) _groupDrafts[idx] = _vm.CsGroups[idx].Clone();
-        // The card stays put; only its controls restate the device's answer.
-        SyncGroupCard(idx);
-        // A rename or a member change shows up in every binding that targets it —
-        // and re-scoping to another channel space orphans them, exactly as a
-        // delete does.
-        var orphaned = RefreshGroupedBindingCards();
-        RefreshStatusIndicators();
-        RaiseStateChanged();
-        if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
-        else ReportOrphanedControls(GroupTitle(idx), orphaned);
-    }
-
-    /// <summary>Tell the user when a group edit left controls stranded. The
-    /// firmware deactivates a binding whose group no longer resolves, and the card
-    /// falls back to a plain channel — a different binding than the one they had,
-    /// which a casual Apply would then commit.</summary>
-    private void ReportOrphanedControls(string groupName, List<string> orphaned)
-    {
-        if (orphaned.Count == 0) return;
-        ShowToast($"\"{groupName}\" was used by {string.Join(", ", orphaned)} — " +
-                  $"{(orphaned.Count == 1 ? "that control is" : "those controls are")} " +
-                  "now off and fell back to a single channel. Re-target and apply.");
-    }
-
-    private bool GroupDirty(int idx) => !_groupDrafts[idx].WireEquals(_vm.CsGroups[idx]);
-
-    private string GroupSummary(int idx)
-    {
-        var g = _groupDrafts[idx];
-        if (!g.IsConfigured) return "No channels selected";
-        int n = g.MemberCount;
-        return $"{n} channel{(n == 1 ? "" : "s")}  ·  {_vm.CsGroupMembersLabel(g)}";
-    }
-
-    private string GroupStatusText(int idx)
-    {
-        if (GroupDirty(idx)) return "Pending";
-        byte health = _vm.CsExtStatus?.GroupHealth(idx) ?? CsStatus.Success;
-        return health == CsStatus.Success ? "Active" : "Invalid";
-    }
-
-    private Color GroupStatusColor(int idx) =>
-        GroupStatusText(idx) == "Active"
-            ? Color.FromArgb(255, 100, 200, 140)
-            : Color.FromArgb(255, 240, 180, 90);
-
-    /// <summary>Re-populate everything on the bindings page that names a group: a
-    /// binding card whose parameter takes a channel, a remote button's target
-    /// picker, and the display's own pages. A group added, renamed or re-scoped
-    /// has to appear in — or leave — all three, not only the cards already
-    /// pointing at one, which is what made a new group unselectable until the
-    /// settings window was reopened. Returns the names of the controls whose group
-    /// reference no longer resolves and was therefore dropped back to a plain
-    /// channel.</summary>
-    private List<string> RefreshGroupedBindingCards()
-    {
-        var orphaned = new List<string>();
-        // Scan every draft rather than only the slots this panel drew a card for:
-        // the Channel Groups page holds no binding cards at all, and it's the page
-        // most likely to strand one. PopulateSlotBody no-ops without a card.
-        int slots = Math.Min(_vm.CsSlotCount, CsLimits.MaxBindings);
-        for (int slot = 0; slot < slots; slot++)
-        {
-            var draft = _drafts[slot];
-            if (!draft.IsConfigured) continue;
-            if (draft.IsGrouped)
-            {
-                SanitizeDraft(slot);
-                if (!_drafts[slot].IsGrouped) orphaned.Add(SlotTitle(slot));
-            }
-            // The two containers have no target picker of their own: a receiver's
-            // remote buttons and a panel's pages are refreshed on their own below,
-            // and rebuilding either card body would tear that section down.
-            else if (draft.Type is CsType.Ir or CsType.Display) continue;
-            else if (_vm.CsNounDescFor(draft.Noun) is not { IsTargeted: true }) continue;
-            PopulateSlotBody(slot);
-        }
-        // A remote key can carry a group too since caps v10, and a group edit
-        // strands one exactly as it strands a control.
-        for (int sub = 0; sub < _vm.CsIrMax; sub++)
-        {
-            var cmd = _irDrafts[sub];
-            if (cmd.IsGrouped)
-            {
-                string title = IrCommandTitle(sub);
-                SanitizeIrDraft(sub);
-                if (!_irDrafts[sub].IsGrouped) orphaned.Add(title);
-            }
-            else if (_vm.CsNounDescFor(cmd.Noun) is not { IsTargeted: true }) continue;
-            if (_irBodies.ContainsKey(sub)) RefreshIrCommandCard(sub);
-        }
-        // A display page picks a channel or a group from the same list.
-        PopulateDisplayHost();
-        return orphaned;
-    }
-
-    /// <summary>Rebuild the step rows of every macro card on screen. A step's
-    /// target picker lists groups, so a group edit has to reach it the same way it
-    /// reaches a binding's picker.</summary>
-    private void RefreshMacroStepCards()
-    {
-        foreach (int idx in _macroCards.Keys.ToList())
-            for (int step = 0; step < _macroDrafts[idx].StepCount; step++)
-                PopulateMacroStepRows(idx, step);
-        RefreshGroupMacroIndicators();
-    }
-
-    // ── Macros ───────────────────────────────────────────────────────────────
+    // ── Cards ────────────────────────────────────────────────────────────────
 
     private void RebuildMacroCards()
     {
@@ -625,6 +97,7 @@ public sealed partial class ControlSurfacesPanel
             _macroEmptyHints.Clear();
             _macroAddStep.Clear();
             _macroStepCards.Clear();
+            _targetViews.Clear();
             for (int i = 0; i < _vm.CsMacroMax; i++)
                 if (MacroShown(i)) MacrosPanel.Children.Add(BuildMacroCard(i));
         }
@@ -666,8 +139,14 @@ public sealed partial class ControlSurfacesPanel
         _macroEmptyHints.Remove(idx);
         _macroAddStep.Remove(idx);
         foreach (var key in _macroStepCards.Keys.Where(k => k.Macro == idx).ToList())
-            _macroStepCards.Remove(key);
+            RemoveStepHandles(idx, key.Step);
         UpdateMacrosChrome();
+    }
+
+    private void RemoveStepHandles(int idx, int step)
+    {
+        _macroStepCards.Remove((idx, step));
+        RemoveTargetView(StepKey(idx, step));
     }
 
     private FrameworkElement BuildMacroCard(int idx)
@@ -738,7 +217,7 @@ public sealed partial class ControlSurfacesPanel
             hint.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_macroAddStep.TryGetValue(idx, out var add))
             add.IsEnabled = count < _vm.CsMacroStepMax;
-        RefreshGroupMacroIndicators();
+        RefreshMacroIndicators();
     }
 
     /// <summary>Reflect the draft back into an existing macro card — after an Apply
@@ -763,7 +242,7 @@ public sealed partial class ControlSurfacesPanel
             {
                 int last = host.Children.Count - 1;
                 host.Children.RemoveAt(last);
-                _macroStepCards.Remove((idx, last));
+                RemoveStepHandles(idx, last);
             }
             while (host.Children.Count < draft.StepCount)
                 host.Children.Add(BuildMacroStepCard(idx, host.Children.Count));
@@ -798,9 +277,6 @@ public sealed partial class ControlSurfacesPanel
         _macroLabels[idx] = labels;
         return header;
     }
-
-    private string GroupTitle(int idx) =>
-        _groupDrafts[idx].Name.Length > 0 ? _groupDrafts[idx].Name : $"Group {idx + 1}";
 
     private string MacroTitle(int idx) =>
         _macroDrafts[idx].Name.Length > 0 ? _macroDrafts[idx].Name : $"Macro {idx + 1}";
@@ -838,9 +314,6 @@ public sealed partial class ControlSurfacesPanel
             () => MoveMacroStep(macro, step, +1), 2);
         head.Children.Add(up);
         head.Children.Add(down);
-        head.Children.Add(StepIconButton("", "Move up", step > 0, () => MoveMacroStep(macro, step, -1), 1));
-        head.Children.Add(StepIconButton("", "Move down", step < _macroDrafts[macro].StepCount - 1,
-            () => MoveMacroStep(macro, step, +1), 2));
         head.Children.Add(StepIconButton("", "Remove this step", true, () => RemoveMacroStep(macro, step), 3));
         panel.Children.Add(head);
 
@@ -870,6 +343,7 @@ public sealed partial class ControlSurfacesPanel
         try
         {
             panel.Children.Clear();
+            _targetViews.Remove(StepKey(macro, step));
             var draft = _macroDrafts[macro].Steps[step];
 
             TextBox delayBox = null!;
@@ -882,7 +356,7 @@ public sealed partial class ControlSurfacesPanel
                 // on screen that the step doesn't hold.
                 if (Math.Abs(s.PreDelaySeconds - v) > 0.0005)
                     delayBox.Text = FormatNumber(s.PreDelaySeconds);
-                RefreshGroupMacroIndicators();
+                RefreshMacroIndicators();
             });
             ToolTipService.SetToolTip(delayBox,
                 "Wait this long before running the step (10 ms resolution, up to 655 s)");
@@ -897,7 +371,7 @@ public sealed partial class ControlSurfacesPanel
                 if (actions.Count > 1)
                     panel.Children.Add(BuildMacroStepActionRow(macro, step, draft, actions));
 
-                if (nd.IsTargeted) panel.Children.Add(BuildMacroStepTargetRows(macro, step, nd));
+                if (nd.IsTargeted) panel.Children.Add(BuildTargetRows(StepTargets(macro, step), nd));
                 var operand = BuildMacroStepOperand(macro, step, nd);
                 if (operand != null) panel.Children.Add(operand);
                 if (nd.Kind == CsKind.Enum && (CsAction)draft.Action is CsAction.Inc or CsAction.Dec)
@@ -908,15 +382,15 @@ public sealed partial class ControlSurfacesPanel
                         IsChecked = (draft.Flags & CsFlags.Wrap) != 0,
                     };
                     wrap.Checked += (_, _) =>
-                    { _macroDrafts[macro].Steps[step].Flags |= CsFlags.Wrap; RefreshGroupMacroIndicators(); };
+                    { _macroDrafts[macro].Steps[step].Flags |= CsFlags.Wrap; RefreshMacroIndicators(); };
                     wrap.Unchecked += (_, _) =>
-                    { _macroDrafts[macro].Steps[step].Flags &= ~CsFlags.Wrap; RefreshGroupMacroIndicators(); };
+                    { _macroDrafts[macro].Steps[step].Flags &= ~CsFlags.Wrap; RefreshMacroIndicators(); };
                     panel.Children.Add(wrap);
                 }
             }
         }
         finally { _building = wasBuilding; }
-        RefreshGroupMacroIndicators();
+        RefreshMacroIndicators();
     }
 
     private FrameworkElement BuildMacroStepNounRow(int macro, int step, CsMacroStep draft)
@@ -936,16 +410,12 @@ public sealed partial class ControlSurfacesPanel
             if (nounCombo.SelectedItem is ComboBoxItem it && it.Tag is int noun)
             {
                 var s = _macroDrafts[macro].Steps[step];
+                (s.Targets, s.Index) = Retarget(StepKey(macro, step), s.Noun, noun, s.Targets, s.Index);
                 s.Noun = (byte)noun;
-                var nd2 = _vm.CsNounDescFor(noun);
-                var acts = nd2 != null ? MacroStepActions(nd2) : new List<CsAction>();
+                var acts = _vm.CsNounDescFor(noun) is { } nd2 ? MacroStepActions(nd2) : new List<CsAction>();
                 s.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
-                s.Value = 0; s.Step = 0; s.Target = 0; s.Index = 0;
-                if (nd2?.TargetKind == CsTarget.Aux && TargetChoices(noun, nd2) is { Count: > 0 } aux)
-                    s.Target = (byte)aux[0];
-                // The group reference and the wrap bit both belong to the old
-                // noun's channel space and value kind.
-                s.Flags &= ~(CsFlags.Group | CsFlags.Wrap);
+                s.Value = 0; s.Step = 0;
+                s.Flags &= ~CsFlags.Wrap;
                 PopulateMacroStepRows(macro, step);
             }
         };
@@ -994,55 +464,6 @@ public sealed partial class ControlSurfacesPanel
         return b;
     }
 
-    /// <summary>Channel or group picker for a macro step. Steps carry the same
-    /// GROUP flag as bindings; only LINK_ABS and GROUP_ALL are out of scope here
-    /// (a step has no gesture and no indicator).</summary>
-    private FrameworkElement BuildMacroStepTargetRows(int macro, int step, CsNounDesc nd)
-    {
-        var draft = _macroDrafts[macro].Steps[step];
-        var panel = new StackPanel { Spacing = 8 };
-
-        var groups = CompatibleGroups(nd).ToList();
-        var combo = new ComboBox { MinWidth = 180 };
-        FillTargetCombo(combo, draft.Noun, nd, groups, draft.IsGrouped, draft.Target);
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (combo.SelectedItem is not ComboBoxItem it) return;
-            var s = _macroDrafts[macro].Steps[step];
-            if (it.Tag is int ch) { s.Flags &= ~CsFlags.Group; s.Target = (byte)ch; }
-            else if (it.Tag is GroupTag g) { s.Flags |= CsFlags.Group; s.Target = (byte)g.Index; }
-            RefreshGroupMacroIndicators();
-        };
-        panel.Children.Add(Row(TargetRowLabel(nd, groups.Count > 0), combo));
-        if (nd.TargetKind == CsTarget.Aux && combo.Items.Count == 0)
-            panel.Children.Add(AuxTargetHint(draft.Noun));
-
-        if (nd.HasBand)
-        {
-            var bandCombo = new ComboBox { MinWidth = 180 };
-            var opts = BandOptions(draft.Noun).ToList();
-            int sel = 0;
-            for (int i = 0; i < opts.Count; i++)
-            {
-                bandCombo.Items.Add(new ComboBoxItem { Content = opts[i].label, Tag = opts[i].band });
-                if (opts[i].band == draft.Index) sel = i;
-            }
-            bandCombo.SelectedIndex = sel;
-            bandCombo.SelectionChanged += (_, _) =>
-            {
-                if (_building) return;
-                if (bandCombo.SelectedItem is ComboBoxItem it && it.Tag is int band)
-                {
-                    _macroDrafts[macro].Steps[step].Index = (byte)band;
-                    RefreshGroupMacroIndicators();
-                }
-            };
-            panel.Children.Add(Row("Band", bandCombo));
-        }
-        return panel;
-    }
-
     private FrameworkElement? BuildMacroStepOperand(int macro, int step, CsNounDesc nd)
     {
         var draft = _macroDrafts[macro].Steps[step];
@@ -1057,7 +478,7 @@ public sealed partial class ControlSurfacesPanel
             var box = NumberField(CsWire.DecodeStep(draft.Step, nd.Unit), CsUnit.None, v =>
             {
                 _macroDrafts[macro].Steps[step].Step = CsWire.EncodeStep(v, nd.Unit);
-                RefreshGroupMacroIndicators();
+                RefreshMacroIndicators();
             });
             return Row(label, box);
         }
@@ -1075,7 +496,7 @@ public sealed partial class ControlSurfacesPanel
                 if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                 {
                     _macroDrafts[macro].Steps[step].Value = v;
-                    RefreshGroupMacroIndicators();
+                    RefreshMacroIndicators();
                 }
             };
             return Row("Value", combo);
@@ -1092,7 +513,7 @@ public sealed partial class ControlSurfacesPanel
                 if (combo.SelectedItem is ComboBoxItem it && it.Tag is short v)
                 {
                     _macroDrafts[macro].Steps[step].Value = v;
-                    RefreshGroupMacroIndicators();
+                    RefreshMacroIndicators();
                 }
             };
             return Row("Value", combo);   // a step's noun is never the macro noun
@@ -1100,7 +521,7 @@ public sealed partial class ControlSurfacesPanel
         var num = NumberField(CsWire.DecodeValue(draft.Value, nd.Unit), nd.Unit, v =>
         {
             _macroDrafts[macro].Steps[step].Value = CsWire.EncodeValue(v, nd.Unit);
-            RefreshGroupMacroIndicators();
+            RefreshMacroIndicators();
         });
         return Row(ValueLabel(nd.Unit), num);
     }
@@ -1117,11 +538,10 @@ public sealed partial class ControlSurfacesPanel
         var revert = new Button { Content = "Revert" };
         revert.Click += (_, _) =>
         {
-            _macroDrafts[idx] = _vm.CsMacros[idx].Clone();
+            SeedMacroDraftFrom(idx);
             SyncMacroCard(idx);
         };
         var apply = new Button { Content = "Apply", Style = AccentStyle };
-        apply.IsEnabled = MacroDirty(idx) && _applyingMacro == null;
         apply.Click += (_, _) => _ = ApplyMacroAsync(idx);
         _macroApply[idx] = apply;
         panel.Children.Add(revert);
@@ -1132,7 +552,7 @@ public sealed partial class ControlSurfacesPanel
     private void CommitMacroName(int idx, string text)
     {
         _macroDrafts[idx].Name = (text ?? "").Trim();
-        RefreshGroupMacroIndicators();
+        RefreshMacroIndicators();
     }
 
     private void OnAddMacroClick(object sender, RoutedEventArgs e)
@@ -1156,8 +576,10 @@ public sealed partial class ControlSurfacesPanel
         if (!wasLive) return;
 
         byte status = await Task.Run(() => _vm.SetCsMacro(idx, new CsMacro()));
-        _macroDrafts[idx] = _vm.CsMacros[idx].Clone();
+        SeedMacroDraftFrom(idx);
+        if (MacroShown(idx) && !_macroCards.ContainsKey(idx)) InsertMacroCard(idx);
         RefreshStatusIndicators();
+        RaiseStateChanged();
         if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
     }
 
@@ -1176,6 +598,7 @@ public sealed partial class ControlSurfacesPanel
             step.Noun = (byte)noun.noun;
             var acts = MacroStepActions(noun.nd);
             step.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
+            (step.Targets, step.Index) = Retarget(StepKey(idx, macro.StepCount), null, noun.noun, 0, 0);
         }
         int at = macro.StepCount;
         macro.Steps[at] = step;
@@ -1196,6 +619,7 @@ public sealed partial class ControlSurfacesPanel
         if (step < 0 || step >= macro.StepCount) return;
         if (!_macroStepHosts.TryGetValue(idx, out var host)) { SyncMacroCard(idx); return; }
 
+        ClearStepNotes(idx);
         for (int s = step; s < macro.StepCount - 1; s++)
             macro.Steps[s] = macro.Steps[s + 1];
         macro.Steps[macro.StepCount - 1] = new CsMacroStep();
@@ -1205,7 +629,7 @@ public sealed partial class ControlSurfacesPanel
         if (last >= 0)
         {
             host.Children.RemoveAt(last);
-            _macroStepCards.Remove((idx, last));
+            RemoveStepHandles(idx, last);
         }
         for (int s = step; s < macro.StepCount; s++) PopulateMacroStepRows(idx, s);
         UpdateMacroStepChrome(idx);
@@ -1218,27 +642,34 @@ public sealed partial class ControlSurfacesPanel
         var macro = _macroDrafts[idx];
         int dest = step + delta;
         if (step < 0 || step >= macro.StepCount || dest < 0 || dest >= macro.StepCount) return;
+        ClearStepNotes(idx);
         (macro.Steps[step], macro.Steps[dest]) = (macro.Steps[dest], macro.Steps[step]);
         PopulateMacroStepRows(idx, step);
         PopulateMacroStepRows(idx, dest);
         UpdateMacroStepChrome(idx);
     }
 
+    /// <summary>What a function change dropped is noted by a step's position, which
+    /// is about to change.</summary>
+    private void ClearStepNotes(int idx)
+    {
+        for (int s = 0; s < CsLimits.MaxMacroSteps; s++) _droppedChannels.Remove(StepKey(idx, s));
+        RefreshTargetViews();
+    }
+
     private async Task ApplyMacroAsync(int idx)
     {
         if (_applyingMacro != null) return;
         _applyingMacro = idx;
-        RefreshGroupMacroIndicators();
+        RefreshMacroIndicators();
 
         var macro = _macroDrafts[idx].Clone();
         byte status = await Task.Run(() => _vm.SetCsMacro(idx, macro));
 
         _applyingMacro = null;
-        // A partial write (one step rejected, the rest already staged) leaves the
-        // device half-updated; keeping the draft means the user still has their
-        // whole sequence to correct and re-apply, rather than the device's
-        // fragment. Only a clean apply re-seeds.
-        if (status == CsStatus.Success) _macroDrafts[idx] = _vm.CsMacros[idx].Clone();
+        // A refused one is put back as it was on the device; the draft stays, so
+        // the user still has their whole sequence to correct.
+        if (status == CsStatus.Success) SeedMacroDraftFrom(idx);
         SyncMacroCard(idx);
         // Bindings and remote buttons that fire a macro show its name.
         RefreshStatusIndicators();
@@ -1251,15 +682,15 @@ public sealed partial class ControlSurfacesPanel
         // Firing the running macro cancels it at its current step boundary; the
         // Run button doubles as Stop while it is the one running.
         bool running = _vm.CsRunningMacro == idx;
-        bool ok = await Task.Run(() => running ? Cancel() : _vm.CsMacroFire(idx));
-        RefreshGroupMacroIndicators();
+        byte status = await Task.Run(() => running ? Cancel() : _vm.CsMacroFire(idx));
+        RefreshMacroIndicators();
         if (!running)
         {
-            if (!ok) ShowToast("The device would not run that macro.");
+            if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
             else StartMacroPoll();
         }
 
-        bool Cancel() { _vm.CsMacroCancel(); return true; }
+        byte Cancel() { _vm.CsMacroCancel(); return CsStatus.Success; }
     }
 
     /// <summary>Poll the extended status while a macro runs. Macro progress is the
@@ -1286,7 +717,7 @@ public sealed partial class ControlSurfacesPanel
         // leave the last "running" reading in place and poll forever.
         try { alive = await Task.Run(() => _vm.RefreshCsExtStatus()); }
         finally { _macroPollGate.Exit(); }
-        RefreshGroupMacroIndicators();
+        RefreshMacroIndicators();
         if (!alive || _vm.CsRunningMacro == null) { StopMacroPoll(); return; }
 
         // A step's pre-delay reaches ~10.9 minutes, so a macro can legitimately
@@ -1297,6 +728,10 @@ public sealed partial class ControlSurfacesPanel
     }
 
     private bool MacroDirty(int idx) => !_macroDrafts[idx].WireEquals(_vm.CsMacros[idx]);
+
+    /// <summary>A step the device would refuse for its channels.</summary>
+    private bool MacroHasProblem(int idx) =>
+        _macroDrafts[idx].Steps.Take(_macroDrafts[idx].StepCount).Any(s => TargetProblem(s.Noun, s.Targets, s.Index) != null);
 
     private string MacroSummary(int idx)
     {
@@ -1341,7 +776,7 @@ public sealed partial class ControlSurfacesPanel
     }
 
     /// <summary>The macro-step action subset a noun accepts: SET, TOGGLE, INC, DEC
-    /// or TRIGGER (groups/macros spec, s1.4).</summary>
+    /// or TRIGGER.</summary>
     private static List<CsAction> MacroStepActions(CsNounDesc nd)
     {
         var subset = new[] { CsAction.Set, CsAction.Toggle, CsAction.Inc, CsAction.Dec, CsAction.Trigger };
@@ -1350,9 +785,9 @@ public sealed partial class ControlSurfacesPanel
 
     // ── Shared card chrome ───────────────────────────────────────────────────
 
-    /// <summary>The group/macro card header: tinted glyph badge, title + summary,
+    /// <summary>The macro card header: tinted glyph badge, title + summary,
     /// an optional inline action button, a status pill and a delete button. Same
-    /// shape as a binding card's header so the three sections read as one list.
+    /// shape as a binding card's header so the sections read as one list.
     /// The pill and the two text blocks come back out so an edit can refresh them
     /// in place instead of rebuilding the card (which would drop typing focus).</summary>
     private FrameworkElement BuildRecordHeader(string glyph, Color accent, string title, string summary,
@@ -1449,41 +884,10 @@ public sealed partial class ControlSurfacesPanel
 
     // ── Status refresh ───────────────────────────────────────────────────────
 
-    /// <summary>Refresh the group and macro cards' status pills and buttons. Card
+    /// <summary>Refresh the macro cards' status pills and buttons. Card
     /// bodies are left alone, so an open editor keeps its focus and scroll.</summary>
-    private void RefreshGroupMacroIndicators()
+    private void RefreshMacroIndicators()
     {
-        if (!_vm.CsGroupsSupported) return;
-
-        foreach (var (idx, pill) in _groupPills)
-            SetPill(pill, GroupStatusText(idx), GroupStatusColor(idx));
-        foreach (var (idx, labels) in _groupLabels)
-        {
-            labels.Title.Text = GroupTitle(idx);
-            labels.Summary.Text = GroupSummary(idx);
-        }
-        foreach (var (idx, usedBy) in _groupUsedBy)
-        {
-            // Live controls only: what an edit to this group would deactivate.
-            int n = 0;
-            for (int s = 0; s < Math.Min(_vm.CsSlotCount, _vm.CsBindings.Count); s++)
-                if (_vm.CsBindings[s] is { IsConfigured: true, IsGrouped: true } b && b.Target == idx) n++;
-            usedBy.Text = $"Used by {n} control{(n == 1 ? "" : "s")}. Emptying this group or changing its channel "
-                        + "type deactivates them until it fits again.";
-            usedBy.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
-        }
-        foreach (var (idx, apply) in _groupApply)
-        {
-            bool populated = _groupDrafts[idx].IsConfigured;
-            apply.Content = _applyingGroup == idx ? "Applying…" : "Apply";
-            apply.IsEnabled = GroupDirty(idx) && populated && _applyingGroup == null;
-            // The reason it's disabled changes as members are ticked, so the
-            // tooltip has to follow rather than stay at its build-time text.
-            ToolTipService.SetToolTip(apply, populated
-                ? "Preview this group on the device"
-                : "Select at least one channel");
-        }
-
         foreach (var (idx, pill) in _macroPills)
             SetPill(pill, MacroStatusText(idx), MacroStatusColor(idx));
         foreach (var (idx, labels) in _macroLabels)
@@ -1497,7 +901,7 @@ public sealed partial class ControlSurfacesPanel
             // noticeable moment; say so rather than just going grey.
             bool inFlight = _applyingMacro == idx;
             apply.Content = inFlight ? "Applying…" : "Apply";
-            apply.IsEnabled = MacroDirty(idx) && _applyingMacro == null;
+            apply.IsEnabled = MacroDirty(idx) && _applyingMacro == null && !MacroHasProblem(idx);
         }
         foreach (var (idx, fire) in _macroFireButtons)
         {

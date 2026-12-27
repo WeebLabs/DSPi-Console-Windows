@@ -43,7 +43,6 @@ public partial class MainViewModel
         if (c == _spatial) return;
         _spatial = c;
         OnPropertyChanged(nameof(Spatial));
-        CheckDirty();
     }
 
     public void SetSpatialEnabled(bool on)

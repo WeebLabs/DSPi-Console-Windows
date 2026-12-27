@@ -132,12 +132,9 @@
                                 <KeyboardAccelerator Modifiers="Control" Key="S"/>
                             </MenuFlyoutItem.KeyboardAccelerators>
                         </MenuFlyoutItem>
-                        <MenuFlyoutItem x:Name="SaveMasterVolumeMenuItem" Text="Save Master Volume"
-                                        Click="OnSaveMasterVolumeClick"/>
-                        <MenuFlyoutItem x:Name="SaveOutputConfigMenuItem" Text="Save Output Config"
-                                        Click="OnSaveOutputConfigClick"/>
-                        <MenuFlyoutItem Text="Revert Preset..." Click="OnRevertPresetClick"/>
-                        <MenuFlyoutItem x:Name="FactoryResetMenuItem" Text="Factory Reset..." Click="OnFactoryResetClick"/>
+                        <MenuFlyoutItem x:Name="UndoPresetMenuItem" Visibility="Collapsed" Click="OnUndoPresetClick"/>
+                        <MenuFlyoutItem Text="Revert to Saved..." Click="OnRevertPresetClick"/>
+                        <MenuFlyoutItem x:Name="ResetSoundMenuItem" Text="Reset Sound..." Click="OnResetSoundClick"/>
                         <MenuFlyoutSeparator/>
                         <MenuFlyoutItem Text="Update Firmware..." Click="OnUpdateFirmwareClick"/>
                         <MenuFlyoutSeparator/>

@@ -22,8 +22,8 @@ public static class LiveSweep
     /// setting the board has (each one is put back).</summary>
     public const string CommandSweep = "DSPI_LIVE_SWEEP";
 
-    /// <summary>The flash pass: names, presets, factory reset, CS save/revert,
-    /// the whole-image SET. Writes flash.</summary>
+    /// <summary>The flash pass: names, save settings, presets, undo, sound reset,
+    /// save holds, the whole-image SET. Writes flash.</summary>
     public const string FlashSweep = "DSPI_LIVE_FLASH_SWEEP";
 
     /// <summary>The audio pass: plays a quiet 1 kHz tone into one output.</summary>

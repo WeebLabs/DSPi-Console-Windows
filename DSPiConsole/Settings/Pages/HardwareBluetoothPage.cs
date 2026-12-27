@@ -13,10 +13,10 @@ namespace DSPiConsole.Settings.Pages;
 
 /// <summary>
 /// Settings › Connectivity › Bluetooth: the Bluetooth input on radio builds (firmware 1.1.7).
-/// Port of the macOS Console's BluetoothInputSection (Mac 73767e5, ff1180d,
-/// 891880c, 5b3fab0), which the Mac shows on its Inputs page after ADAT; on
-/// Windows each input has its own page, so it sits beside ADAT. Edits are
-/// staged and stored with Apply, over USB only. Refreshes in place.
+/// Port of the macOS Console's BluetoothInputSection, which the Mac shows on its
+/// Inputs page after ADAT; on Windows each input has its own page, so it sits
+/// beside ADAT. Edits are staged and stored with Apply, over USB only.
+/// Refreshes in place.
 /// </summary>
 public sealed class HardwareBluetoothPage : ISettingsPage
 {
@@ -203,6 +203,7 @@ internal sealed class BluetoothPanel : UserControl
         _syncing = true;
         var stored = _vm.BluetoothStored;
         var draft = _vm.BluetoothDraft;
+        var row = _vm.BluetoothRow;
         var live = _vm.BluetoothLive;
         bool locked = _vm.BluetoothLocked;
         bool held = _vm.BluetoothSinkHeld;
@@ -216,7 +217,7 @@ internal sealed class BluetoothPanel : UserControl
         ToolTipService.SetToolTip(_sinkCard, held ? Bluetooth.InputSourceHoldsMessage : null);
 
         _statusCard.Visibility = Show(stored?.Sink == true);
-        var (word, tint, detail) = live.Pill();
+        var (word, tint, detail) = live.Pill(row);
         _statusWord.Text = word;
         _statusDot.Fill = tint switch
         {
@@ -233,7 +234,8 @@ internal sealed class BluetoothPanel : UserControl
         _discoverable.IsOn = draft.Discoverable;
         _connectable.IsOn = draft.Connectable;
         _autoSwitch.IsOn = draft.AutoSwitch;
-        _discoverableCard.Visibility = _connectableCard.Visibility = Show(draft.Sink);
+        _discoverableCard.Visibility = _connectableCard.Visibility =
+            Show(draft.Sink && row?.Caps.HasFlag(WirelessSourceCaps.ScanModes) == true);
         _autoSwitchCard.Visibility = Show(draft.Sink && _vm.BluetoothAutoSwitchSupported);
         _discoverableCard.IsEnabled = _connectableCard.IsEnabled = _autoSwitchCard.IsEnabled = !locked;
 
@@ -244,11 +246,14 @@ internal sealed class BluetoothPanel : UserControl
         _forgetRing.Visibility = Show(_vm.BluetoothForgetting);
 
         _errorLine.Text = _vm.BluetoothError ?? "";
-        _errorLine.Visibility = Show(_vm.BluetoothError != null && _vm.BluetoothApplyStatus == null);
+        // A refused draft stays unapplied, and the line beside Apply says that instead.
+        _errorLine.Visibility = Show(_vm.BluetoothError != null && (dirty || _vm.BluetoothApplyStatus == null));
         _forgottenLine.Visibility = Show(_vm.BluetoothPairingsForgotten);
 
         if (dirty) { _applyText.Text = "Unapplied changes"; _applyText.Foreground = _secondary; }
-        else if (_vm.BluetoothApplyStatus is { } s) { _applyText.Text = s.Message; _applyText.Foreground = s.IsError ? Red : Green; }
+        else if (_vm.BluetoothApplyStatus is { IsError: true } failed) { _applyText.Text = failed.Message; _applyText.Foreground = Red; }
+        else if (row is { WriteQueued: true }) { _applyText.Text = Bluetooth.SavingText; _applyText.Foreground = _secondary; }
+        else if (_vm.BluetoothApplyStatus is { } done) { _applyText.Text = done.Message; _applyText.Foreground = Green; }
         else _applyText.Text = "";
         _applyRing.Visibility = Show(_vm.BluetoothBusy);
         _revert.IsEnabled = dirty && !_vm.BluetoothBusy;

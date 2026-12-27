@@ -1,11 +1,12 @@
 using System;
+using DSPiConsole.Core.Link;
 
 namespace DSPiConsole.Core.Models;
 
 /// <summary>
-/// The Bluetooth input on radio builds (firmware 1.1.7; Mac 73767e5, ff1180d,
-/// 891880c, 5b3fab0). The stored switches are RADIO.BT_CONFIG, the live state
-/// RADIO.BT_AUDIO_STATUS. Bluetooth is input source 7, stereo.
+/// The Bluetooth input on radio builds (firmware 1.1.7). Its switches are the
+/// Bluetooth row of RADIO.WL_SOURCES (<see cref="WirelessSources"/>), its live
+/// state RADIO.BT_AUDIO_STATUS. Bluetooth is input source 7, stereo.
 /// </summary>
 public static class Bluetooth
 {
@@ -16,13 +17,15 @@ public static class Bluetooth
     /// <summary>RADIO.WIFI_FORGET scopes.</summary>
     public const byte ForgetEverything = 1, ForgetPairings = 2;
 
-    public const string InputSourceHoldsMessage =
-        "Bluetooth is the input source. Choose another source before turning this input off.";
+    public static readonly string InputSourceHoldsMessage =
+        WirelessSources.RefusalText(LinkStatus.VcState, WirelessSources.Bluetooth, turningOff: true)!;
     public const string SourceOffMessage = "Bluetooth input is off. Turn it on in Settings > Connectivity > Bluetooth.";
     public const string EnableCaption =
         "Lets Bluetooth devices play audio to this DSPi. Turn it on, then choose Bluetooth as the input source.";
     public const string AutoSwitchDetail =
-        "Keeps Bluetooth reachable while another input is selected, switches to Bluetooth when a device starts playing, and returns to the previous input when it disconnects. Off, Bluetooth is reachable only while it is the selected input.";
+        "Reachable while another input is selected. A device that starts playing takes the input, and the previous input comes back when it disconnects.";
+    public const string ReachableText = "Reachable while another input is selected";
+    public const string SavingText = "Saving to the device...";
     public const string MemoryHeldText =
         "Inactive while the current input source or AirPlay needs its memory. Choosing Bluetooth as the source starts it.";
     public const string Footer =
@@ -53,13 +56,13 @@ public static class Bluetooth
         : "Input source Bluetooth (this device has no Bluetooth input)";
 }
 
-/// <summary>The stored Bluetooth switches (RADIO.BT_CONFIG). Bits this app does
+/// <summary>The Bluetooth switches (its RADIO.WL_SOURCES row). Bits this app does
 /// not know are written back as read: the device stored them, so it accepts
 /// them, and dropping them would undo another host's setting.</summary>
 public sealed record BluetoothConfig
 {
-    public const byte AutoSwitchBit = 0x08;
-    private const byte KnownBits = 0x0F;
+    private const byte KnownBits = WirelessSources.EnabledBit | WirelessSources.DiscoverableBit
+                                   | WirelessSources.ConnectableBit | WirelessSources.AutoSwitchBit;
 
     public bool Sink { get; init; }
     public bool Discoverable { get; init; }
@@ -69,23 +72,16 @@ public sealed record BluetoothConfig
 
     public static BluetoothConfig FromRaw(byte raw) => new()
     {
-        Sink = (raw & 0x01) != 0,
-        Discoverable = (raw & 0x02) != 0,
-        Connectable = (raw & 0x04) != 0,
-        AutoSwitch = (raw & AutoSwitchBit) != 0,
+        Sink = (raw & WirelessSources.EnabledBit) != 0,
+        Discoverable = (raw & WirelessSources.DiscoverableBit) != 0,
+        Connectable = (raw & WirelessSources.ConnectableBit) != 0,
+        AutoSwitch = (raw & WirelessSources.AutoSwitchBit) != 0,
         OtherBits = (byte)(raw & ~KnownBits),
     };
 
-    /// <summary>The GET reply: stored config, flags, queued config. While a write
-    /// is queued (flags bit 0) the queued byte is what the device will hold.</summary>
-    public static BluetoothConfig? FromReply(ReadOnlySpan<byte> d)
-    {
-        if (d.Length < 1) return null;
-        return FromRaw(d.Length >= 3 && (d[1] & 0x01) != 0 ? d[2] : d[0]);
-    }
-
-    public byte Raw => (byte)((Sink ? 1 : 0) | (Discoverable ? 2 : 0) | (Connectable ? 4 : 0)
-                              | (AutoSwitch ? AutoSwitchBit : 0) | OtherBits);
+    public byte Raw => (byte)((Sink ? WirelessSources.EnabledBit : 0) | (Discoverable ? WirelessSources.DiscoverableBit : 0)
+                              | (Connectable ? WirelessSources.ConnectableBit : 0)
+                              | (AutoSwitch ? WirelessSources.AutoSwitchBit : 0) | OtherBits);
 }
 
 /// <summary>From RADIO.BT_AUDIO_STATUS: byte 0, the bond count at 25, and from
@@ -125,15 +121,19 @@ public sealed record BluetoothLive
     public enum Tint { Green, Yellow, Orange, Grey }
 
     /// <summary>The status pill as the ADAT and I2S lock rows show it; while
-    /// Bluetooth is the source, its playout.</summary>
-    public (string Word, Tint Tint, string? Detail) Pill()
+    /// Bluetooth is the source, its playout. <paramref name="row"/> adds why it is
+    /// the source, and whether it can be reached from another input.</summary>
+    public (string Word, Tint Tint, string? Detail) Pill(WirelessSourceRow? row = null)
     {
         if (IsInputSource)
         {
-            if (!Playing) return ("Waiting", Tint.Yellow, "Input source, no audio yet");
+            string source = row?.Live.HasFlag(WirelessSourceLive.ReturnArmed) == true
+                ? "Switched here automatically" : "Input source";
+            if (!Playing) return ("Waiting", Tint.Yellow, source + ", no audio yet");
             string rate = RateHz > 0 ? FormattableString.Invariant($", {RateHz / 1000.0:0.0} kHz") : "";
-            return ("Playing", Tint.Green, "Input source" + rate);
+            return ("Playing", Tint.Green, source + rate);
         }
-        return On && !MemoryHeldElsewhere ? ("Active", Tint.Green, null) : ("Inactive", Tint.Orange, null);
+        string? detail = row is { AutoSwitch: true } r && r.Live.HasFlag(WirelessSourceLive.Reachable) ? Bluetooth.ReachableText : null;
+        return On && !MemoryHeldElsewhere ? ("Active", Tint.Green, detail) : ("Inactive", Tint.Orange, detail);
     }
 }

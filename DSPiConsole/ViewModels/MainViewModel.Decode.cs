@@ -9,9 +9,8 @@ namespace DSPiConsole.ViewModels;
 
 /// <summary>
 /// AC-3 / DTS decoding on the S/PDIF input (firmware 1.1.7, wire V37; Mac
-/// 9726bf2). The settings follow output_config_mode like the output limiter:
-/// an edit in independent mode marks the output configuration dirty and is kept
-/// with "Save Output Config". A decoding stream makes S/PDIF a 6-channel input.
+/// 9726bf2). They are device settings. A decoding stream makes S/PDIF a
+/// 6-channel input.
 /// </summary>
 public partial class MainViewModel
 {
@@ -60,7 +59,6 @@ public partial class MainViewModel
         if (!DecodeConfigSupported || config == _decodeConfig) return Task.FromResult(true);
         _decodeConfig = config;
         OnPropertyChanged(nameof(DecodeConfig));
-        CheckDirty();
         return DecodeSend(config);
     }
 
@@ -85,15 +83,6 @@ public partial class MainViewModel
         }
     }
 
-    /// <summary>Revert to a saved config (Settings Revert in independent mode).</summary>
-    internal void RevertDecodeTo(DecodeConfig saved)
-    {
-        if (!DecodeConfigSupported || saved == _decodeConfig) return;
-        _decodeConfig = saved;
-        _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(DecodeConfig)));
-        _ = DecodeSend(saved);   // off the UI thread (Discard runs on it)
-    }
-
     /// <summary>Publish a new status. Decoding starting or stopping turns two
     /// S/PDIF inputs into six or back. UI thread.</summary>
     private void PublishBitstreamStatus(SpdifBitstreamStatus status)
@@ -111,24 +100,21 @@ public partial class MainViewModel
 
     private void SeedDecodeFromBulk(BulkParams bp)
     {
-        var c = DecodeConfig.FromBulk(bp.DecodeEnabledP1, bp.DecodeDrcModeP1, bp.DecodeDialnormModeP1);
+        var c = DecodeConfig.FromBulk(bp.DecodeEnabled, bp.DecodeDrcMode, bp.DecodeDialnormMode);
         if (c == _decodeConfig) return;
         _decodeConfig = c;
         _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(DecodeConfig)));
     }
 
     /// <summary>A decode setting the device announced (PARAM_CHANGED at the
-    /// decode section +0..+2, stored plus one). False for any other offset.</summary>
-    private bool ApplyNotifiedDecodeParam(int offset, byte raw)
+    /// decode section, field 0 to 2).</summary>
+    private void ApplyNotifiedDecodeParam(int field, byte raw)
     {
-        int field = offset - BulkParamsParser.OffsetDecode;
-        if (field is < 0 or > 2) return false;
         if (_decodeConfig.WithNotified(field, raw) is { } c && c != _decodeConfig)
         {
             _decodeConfig = c;
-            _dispatcher.TryEnqueue(() => { OnPropertyChanged(nameof(DecodeConfig)); CheckDirty(); });
+            _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(DecodeConfig)));
         }
-        return true;
     }
 
     /// <summary>Event 0x0E. The four state bytes apply at once so the badge

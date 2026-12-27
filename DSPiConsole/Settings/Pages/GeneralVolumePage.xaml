@@ -45,16 +45,6 @@
                       SelectionChanged="OnLatencyChanged"/>
         </controls:SettingsCard>
 
-        <controls:SettingsCard Header="Master volume mode"
-                                Description="How the master volume value is persisted across preset changes.">
-            <ComboBox x:Name="MasterVolumeModeCombo"
-                      MinWidth="160"
-                      SelectionChanged="OnMasterVolumeModeChanged">
-                <ComboBoxItem Content="Independent" Tag="0"/>
-                <ComboBoxItem Content="With Preset" Tag="1"/>
-            </ComboBox>
-        </controls:SettingsCard>
-
         <Border x:Name="UnsupportedNotice"
                 Padding="12,8"
                 Background="{ThemeResource SubtleFillColorTertiaryBrush}"
@@ -62,7 +52,7 @@
                 BorderThickness="1"
                 CornerRadius="4"
                 Visibility="Collapsed">
-            <TextBlock Text="Startup and output-configuration options require preset support, which this firmware version doesn't provide."
+            <TextBlock Text="Startup options require preset support, which this firmware version doesn't provide."
                        FontSize="12"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                        TextWrapping="Wrap"/>
@@ -84,17 +74,6 @@
             <ComboBox x:Name="DefaultPresetCombo" MinWidth="200"
                       IsEnabled="False"
                       SelectionChanged="OnDefaultPresetChanged"/>
-        </controls:SettingsCard>
-
-        <controls:SettingsCard x:Name="OutputConfigModeCard"
-                                Header="Output configuration"
-                                Description="How the physical IO config (output pins, output types, I2S MCK/BCK, S/PDIF RX pin) is persisted. Independent: IO is device-global and unchanged by preset loads; explicitly save with File &#x2192; Save Output Config. With Preset: each preset carries its own IO.">
-            <ComboBox x:Name="OutputConfigModeCombo"
-                      MinWidth="160"
-                      SelectionChanged="OnOutputConfigModeChanged">
-                <ComboBoxItem Content="Independent"  Tag="0"/>
-                <ComboBoxItem Content="With Preset"  Tag="1"/>
-            </ComboBox>
         </controls:SettingsCard>
 
         <!-- Firmware 1.1.6: a user name per input source, device-global. Rows

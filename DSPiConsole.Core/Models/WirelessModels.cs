@@ -32,7 +32,7 @@ public enum WifiSecurity : byte { Auto = 0, Open = 1, Wpa2 = 2, Wpa3 = 3, Wpa2Wp
 public enum WifiTokenState { NotSet, SetOnThisPc, SetByAnotherComputer }
 
 /// <summary>Where a join is up to, for the progress line.</summary>
-public enum WifiJoinStage { SettingCountry, SendingNetwork, Saving, Connecting, WaitingForAddress }
+public enum WifiJoinStage { SendingNetwork, Saving, Connecting, WaitingForAddress }
 
 /// <summary>Text colours the page maps to brushes.</summary>
 public enum WirelessTint { Secondary, Green, Orange, Red }
@@ -192,7 +192,7 @@ public sealed record RadioSnapshot
 public enum WirelessErrorKind
 {
     WrongPassphrase, NetworkNotFound, NoAddress, JoinFailed, RadioAbsent, TokenUnknownHere, DeviceRefused,
-    TimedOut, NotOverUsb, InvalidSsid, InvalidPassphrase, InvalidCountry, InvalidPort, TokenStoreUnavailable,
+    TimedOut, NotOverUsb, InvalidSsid, InvalidPassphrase, InvalidPort, TokenStoreUnavailable,
     /// <summary>The device went away (unplugged, reset) before the action finished.</summary>
     Disconnected,
     /// <summary>The SET was accepted but the flash write was still queued at the deadline.</summary>
@@ -223,7 +223,6 @@ public sealed record WirelessFailure(WirelessErrorKind Kind, WifiJoinReason Join
         WirelessErrorKind.InvalidSsid => "A network name is 1 to 32 bytes long.",
         WirelessErrorKind.InvalidPassphrase =>
             "A passphrase is 8 to 63 characters (letters, digits, spaces and symbols), or 64 hexadecimal digits.",
-        WirelessErrorKind.InvalidCountry => "A country code is two letters.",
         WirelessErrorKind.InvalidPort => "The port must be 1024 or above.",
         WirelessErrorKind.TokenStoreUnavailable => "The access token could not be saved on this PC.",
         WirelessErrorKind.Disconnected =>
@@ -291,14 +290,13 @@ public static class Wireless
     public const string OpenModeAlertAction = "Allow";
     public const string ResetAlertTitle = "Reset wireless settings?";
     public const string ResetAlertMessage =
-        "This removes the stored Wi-Fi network, turns off Wi-Fi control and the Bluetooth input, forgets every Bluetooth pairing and sets the country back to automatic.\n\nThis PC can no longer reach this DSPi over Wi-Fi until Wi-Fi control is turned on again over USB. Each Bluetooth device must also forget this DSPi in its own Bluetooth settings before it can pair again.";
+        "This removes the stored Wi-Fi network, turns off Wi-Fi control and the Bluetooth input, and forgets every Bluetooth pairing.\n\nThis PC can no longer reach this DSPi over Wi-Fi until Wi-Fi control is turned on again over USB. Each Bluetooth device must also forget this DSPi in its own Bluetooth settings before it can pair again.";
     public const string ResetAlertAction = "Reset";
 
     // ── Join dialog ──
     public const string JoinTitle = "Join a Wi-Fi Network";
     public const string JoinAction = "Join";
     public const string ForgetNetworkAction = "Forget Network";
-    public const string CountryHelp = "Two-letter country code, for the channels the radio may use.";
 
     /// <summary>The Security picker's entries, in order.</summary>
     public static readonly (WifiSecurity Value, string Label)[] SecurityChoices =
@@ -314,7 +312,6 @@ public static class Wireless
 
     public static string JoiningText(WifiJoinStage stage, string? ssid) => stage switch
     {
-        WifiJoinStage.SettingCountry => "Setting the country...",
         WifiJoinStage.SendingNetwork => "Sending the network...",
         WifiJoinStage.Saving => SavingToDevice,
         _ => $"Connecting to {ssid ?? "the network"}...",
@@ -398,7 +395,7 @@ public static class Wireless
             WirelessErrorKind.NoAddress =>
                 ($"Joined {name} but the router gave no address. Check that DHCP is on.", null, WirelessArea.Network),
             WirelessErrorKind.JoinFailed => ($"Could not join {name}.", failure.JoinReason.Text(), WirelessArea.Network),
-            WirelessErrorKind.InvalidSsid or WirelessErrorKind.InvalidPassphrase or WirelessErrorKind.InvalidCountry =>
+            WirelessErrorKind.InvalidSsid or WirelessErrorKind.InvalidPassphrase =>
                 (failure.UserMessage, null, WirelessArea.Network),
             WirelessErrorKind.TokenUnknownHere or WirelessErrorKind.TokenStoreUnavailable or WirelessErrorKind.InvalidPort =>
                 (failure.UserMessage, null, WirelessArea.Control),
@@ -411,20 +408,17 @@ public static class Wireless
     /// <summary>Why the join dialog's values cannot be sent, or null when they
     /// can. Name: 1 to 32 UTF-8 bytes. Password: empty (an open network, with
     /// Automatic or None), 8 to 63 printable ASCII characters, or 64 hex digits
-    /// (a PMK, which WPA3 cannot use). Country: empty or two letters.</summary>
-    public static WirelessErrorKind? ValidateJoin(string ssid, string password, WifiSecurity security, string? country)
+    /// (a PMK, which WPA3 cannot use).</summary>
+    public static WirelessErrorKind? ValidateJoin(string ssid, string password, WifiSecurity security)
     {
         int n = Encoding.UTF8.GetByteCount(ssid);
         if (n < 1 || n > 32) return WirelessErrorKind.InvalidSsid;
         if (security != WifiSecurity.Open && !PassphraseOk(password, security)) return WirelessErrorKind.InvalidPassphrase;
-        var cc = (country ?? "").Trim();
-        if (cc.Length != 0 && !(cc.Length == 2 && cc.All(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z')))
-            return WirelessErrorKind.InvalidCountry;
         return null;
     }
 
-    public static bool CanJoin(string ssid, string password, WifiSecurity security, string? country) =>
-        ValidateJoin(ssid, password, security, country) == null;
+    public static bool CanJoin(string ssid, string password, WifiSecurity security) =>
+        ValidateJoin(ssid, password, security) == null;
 
     private static bool PassphraseOk(string password, WifiSecurity security)
     {
@@ -440,11 +434,4 @@ public static class Wireless
     /// network's key: send None (open) instead, which clears it.</summary>
     public static WifiSecurity CommitSecurity(WifiSecurity security, string password) =>
         security == WifiSecurity.Auto && password.Length == 0 ? WifiSecurity.Open : security;
-
-    /// <summary>A country code as sent (upper case), or null for Automatic.</summary>
-    public static string? CountryCode(string? country)
-    {
-        var cc = (country ?? "").Trim().ToUpperInvariant();
-        return cc.Length == 0 ? null : cc;
-    }
 }

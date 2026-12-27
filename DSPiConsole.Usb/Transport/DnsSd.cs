@@ -34,7 +34,10 @@ public interface IDnsSdBrowser : IDisposable
 public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
 {
     private readonly object _lock = new();
-    private DNS_SERVICE_CANCEL _cancel;
+    /// <summary>The live browse's cancel record. Windows keeps the pointer it was
+    /// given, not a copy, so this is native memory and the cancel passes the same
+    /// address: a managed struct moves, and the cancel then crashes.</summary>
+    private IntPtr _cancel;
     private bool _browsing;
     private IntPtr _queryName;
     private readonly BrowseCallback _onBrowse;
@@ -60,11 +63,13 @@ public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
                 QueryName = _queryName,
                 pBrowseCallback = Marshal.GetFunctionPointerForDelegate(_onBrowse),
             };
-            _cancel = new DNS_SERVICE_CANCEL();
-            int status = DnsServiceBrowse(ref request, ref _cancel);
+            _cancel = NewCancel();
+            int status = DnsServiceBrowse(ref request, _cancel);
             _browsing = status == DNS_REQUEST_PENDING;
             if (!_browsing)
             {
+                Marshal.FreeHGlobal(_cancel);
+                _cancel = IntPtr.Zero;
                 Marshal.FreeHGlobal(_queryName);
                 _queryName = IntPtr.Zero;
             }
@@ -73,20 +78,21 @@ public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
 
     public void Stop()
     {
-        DNS_SERVICE_CANCEL cancel;
+        IntPtr cancel;
         lock (_lock)
         {
             if (!_browsing) return;
             cancel = _cancel;
             _browsing = false;
-            // The native side may still hold the name until the cancel lands;
-            // a few bytes are cheaper than a use-after-free.
+            // The native side may still hold the name and the cancel record until
+            // the cancel lands; a few bytes are cheaper than a use-after-free.
             _queryName = IntPtr.Zero;
+            _cancel = IntPtr.Zero;
             _known.Clear();
         }
         // Outside the lock: the cancel can wait for a browse callback in
         // flight, and that callback takes the lock.
-        DnsServiceBrowseCancel(ref cancel);
+        DnsServiceBrowseCancel(cancel);
     }
 
     /// <summary>A browse answer: a list of DNS records. A PTR names an
@@ -147,9 +153,10 @@ public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
             QueryName = name,
             pResolveCompletionCallback = Marshal.GetFunctionPointerForDelegate(callback),
         };
-        var cancel = new DNS_SERVICE_CANCEL();
-        if (DnsServiceResolve(ref request, ref cancel) != DNS_REQUEST_PENDING)
+        var cancel = NewCancel();
+        if (DnsServiceResolve(ref request, cancel) != DNS_REQUEST_PENDING)
         {
+            Marshal.FreeHGlobal(cancel);
             Marshal.FreeHGlobal(name);
             return Task.FromResult<DnsSdService?>(null);
         }
@@ -161,7 +168,7 @@ public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
             {
                 if (await Task.WhenAny(done.Task, Task.Delay(timeout)).ConfigureAwait(false) != done.Task)
                 {
-                    DnsServiceResolveCancel(ref cancel);
+                    DnsServiceResolveCancel(cancel);
                     // Give a callback already in flight its chance to land first.
                     await Task.WhenAny(done.Task, Task.Delay(500)).ConfigureAwait(false);
                     done.TrySetResult(null);
@@ -173,6 +180,7 @@ public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
                 // Once the callback has run the native side is done with the
                 // name; a cancelled resolve that never called back may still
                 // read it, and a few bytes are cheaper than a use-after-free.
+                // The cancel record is left for the same reason either way.
                 if (Volatile.Read(ref fired) == 1) Marshal.FreeHGlobal(name);
             }
         }
@@ -248,16 +256,21 @@ public sealed class WindowsDnsSdBrowser : IDnsSdBrowser
         public IntPtr pQueryContext;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DNS_SERVICE_CANCEL { public IntPtr reserved; }
+    /// <summary>A zeroed DNS_SERVICE_CANCEL (one reserved pointer).</summary>
+    private static IntPtr NewCancel()
+    {
+        var p = Marshal.AllocHGlobal(IntPtr.Size);
+        Marshal.WriteIntPtr(p, IntPtr.Zero);
+        return p;
+    }
 
     private delegate void BrowseCallback(uint status, IntPtr context, IntPtr record);
     private delegate void ResolveCallback(uint status, IntPtr context, IntPtr instance);
 
-    [DllImport("dnsapi.dll")] private static extern int DnsServiceBrowse(ref DNS_SERVICE_BROWSE_REQUEST request, ref DNS_SERVICE_CANCEL cancel);
-    [DllImport("dnsapi.dll")] private static extern int DnsServiceBrowseCancel(ref DNS_SERVICE_CANCEL cancel);
-    [DllImport("dnsapi.dll")] private static extern int DnsServiceResolve(ref DNS_SERVICE_RESOLVE_REQUEST request, ref DNS_SERVICE_CANCEL cancel);
-    [DllImport("dnsapi.dll")] private static extern int DnsServiceResolveCancel(ref DNS_SERVICE_CANCEL cancel);
+    [DllImport("dnsapi.dll")] private static extern int DnsServiceBrowse(ref DNS_SERVICE_BROWSE_REQUEST request, IntPtr cancel);
+    [DllImport("dnsapi.dll")] private static extern int DnsServiceBrowseCancel(IntPtr cancel);
+    [DllImport("dnsapi.dll")] private static extern int DnsServiceResolve(ref DNS_SERVICE_RESOLVE_REQUEST request, IntPtr cancel);
+    [DllImport("dnsapi.dll")] private static extern int DnsServiceResolveCancel(IntPtr cancel);
     [DllImport("dnsapi.dll")] private static extern void DnsServiceFreeInstance(IntPtr instance);
     [DllImport("dnsapi.dll")] private static extern void DnsRecordListFree(IntPtr list, int freeType);
 }

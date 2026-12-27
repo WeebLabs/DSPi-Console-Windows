@@ -7,7 +7,7 @@ namespace DSPiConsole.Core.Tests;
 public class BluetoothModelsTests
 {
     [Fact]
-    public void ConfigKeepsUnknownBitsAndPrefersTheQueuedByte()
+    public void ConfigKeepsUnknownBits()
     {
         var c = BluetoothConfig.FromRaw(0x35);
         Assert.True(c.Sink);
@@ -16,11 +16,6 @@ public class BluetoothModelsTests
         Assert.False(c.AutoSwitch);
         Assert.Equal(0x35, c.Raw);
         Assert.Equal(0x3D, (c with { AutoSwitch = true }).Raw);
-
-        // Flags bit 0: a write is queued, so the queued byte is what will hold.
-        Assert.True(BluetoothConfig.FromReply(new byte[] { 0x00, 0x01, 0x0F, 0 })!.AutoSwitch);
-        Assert.False(BluetoothConfig.FromReply(new byte[] { 0x00, 0x00, 0x0F, 0 })!.Sink);
-        Assert.Null(BluetoothConfig.FromReply(ReadOnlySpan<byte>.Empty));
     }
 
     [Fact]
@@ -47,6 +42,24 @@ public class BluetoothModelsTests
         var playing = BluetoothLive.FromStatus(d)!;
         Assert.Equal(44100, playing.RateHz);
         Assert.Equal(("Playing", BluetoothLive.Tint.Green, "Input source, 44.1 kHz"), playing.Pill());
+    }
+
+    [Fact]
+    public void ThePillSaysWhyBluetoothIsTheSourceAndWhetherItIsReachable()
+    {
+        static WirelessSourceRow Row(WirelessSourceLive live, byte settings = 0x09) =>
+            new(0, settings, settings, WirelessSourceCaps.Built | WirelessSourceCaps.AutoSwitch, live);
+
+        var playing = new BluetoothLive { On = true, IsInputSource = true, Playing = true, RateHz = 48000 };
+        Assert.Equal("Switched here automatically, 48.0 kHz", playing.Pill(Row(WirelessSourceLive.IsInput | WirelessSourceLive.ReturnArmed)).Detail);
+        Assert.Equal("Input source, 48.0 kHz", playing.Pill(Row(WirelessSourceLive.IsInput)).Detail);
+        Assert.Equal("Switched here automatically, no audio yet",
+            (playing with { Playing = false }).Pill(Row(WirelessSourceLive.ReturnArmed)).Detail);
+
+        var idle = new BluetoothLive { On = true };
+        Assert.Equal(("Active", BluetoothLive.Tint.Green, Bluetooth.ReachableText), idle.Pill(Row(WirelessSourceLive.Reachable)));
+        Assert.Null(idle.Pill(Row(WirelessSourceLive.Reachable, settings: 0x01)).Detail);   // auto switch is off
+        Assert.Null(idle.Pill(Row(WirelessSourceLive.None)).Detail);
     }
 
     [Fact]

@@ -8,8 +8,9 @@ later), copied verbatim from the firmware repository's `Documentation/protocol/`
 | `dspi_commands.json` | Every page and command: ID, directions, sizes, address kind, flags, build condition. |
 | `legacy_map.json` | How each 1.1.6 opcode maps onto the paged commands, and the result-code to `PIN_CONFIG_*` status mapping. |
 
-**Source:** firmware branch `release/v1.1.7`, commit `de9684d` (1.1.7 beta 3), ahead of a tag.
-These are byte-identical (apart from line endings) to `policy/firmware/` in dspi-link `fb24a67`.
+**Source:** firmware tag `v1.1.7` (commit `b532a33`).
+`policy/firmware/` in dspi-link `2f3b7af` comes from a slightly later commit; its `dspi_commands.json`
+differs only in the `RADIO.BLE_STATUS` description, and its `legacy_map.json` not at all.
 
 `Tools/VendorProtocol` turns `dspi_commands.json` into `VendorCommands.g.cs`
 (the `VC.PAGE.NAME` constants and the registry table):

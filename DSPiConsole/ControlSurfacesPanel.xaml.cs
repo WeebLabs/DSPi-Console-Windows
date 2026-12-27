@@ -21,25 +21,24 @@ using Windows.UI;
 namespace DSPiConsole;
 
 /// <summary>
-/// Which of the editor's three sections a <see cref="ControlSurfacesPanel"/>
-/// instance shows. The three Settings pages under Control each build one panel
-/// with a different value; everything else about them is identical.
+/// Which of the editor's sections a <see cref="ControlSurfacesPanel"/>
+/// instance shows. The Settings pages under Control each build one panel with a
+/// different value; everything else about them is identical.
 /// </summary>
-public enum CsSection { Bindings, Groups, Macros, Aux }
+public enum CsSection { Bindings, Macros, Aux }
 
 /// <summary>
 /// Control Surfaces + IR remote editor. A caps-driven editor that binds physical
 /// GPIO controls (buttons, switches, pots, encoders, LEDs, PWM LEDs), an IR
-/// receiver and an I2C display to DSP parameters. Every edit previews live on the
-/// device; Save persists to flash, Revert discards. Mirrors the macOS reference
-/// app. The display component's own card lives in
-/// <c>ControlSurfacesPanel.Display.cs</c>.
+/// receiver and an I2C display to DSP parameters. An applied edit takes effect on
+/// the device at once, which stores it by itself; a card's Apply and Revert are
+/// about its draft. Mirrors the macOS reference app. The display component's own
+/// card lives in <c>ControlSurfacesPanel.Display.cs</c>.
 ///
 /// <para>
-/// Hosted by three Settings pages rather than its own window. All three sections
-/// stay in this one class because they share the card builders, the caps gate and
-/// the device-wide dirty state — a page just picks a <see cref="CsSection"/>. The
-/// three live instances keep each other current through
+/// Hosted by Settings pages rather than its own window. The sections stay in this
+/// one class because they share the card builders and the caps gate — a page just
+/// picks a <see cref="CsSection"/>. The live instances keep each other current through
 /// <see cref="StateChanged"/>, which only ever triggers in-place refreshes: a
 /// sibling must never reseed its drafts, or it would throw away edits the user
 /// hasn't applied yet.
@@ -93,16 +92,16 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private readonly MainViewModel _vm;
     private readonly CsSection _section;
 
-    /// <summary>Raised after an edit that another section's cards render — a group
-    /// added, renamed or cleared, a macro renamed, a binding's slot health changed.
+    /// <summary>Raised after an edit that another section's cards render — a macro
+    /// renamed, an aux output added or removed, a binding's slot health changed.
     /// The panel that made the change passes itself so it doesn't handle its own
     /// event; the others refresh in place.</summary>
     internal static event Action<ControlSurfacesPanel>? StateChanged;
 
     // The event only reaches the panels that are mounted to hear it, and the
     // settings shell shows one page at a time — so the page most likely to care
-    // is usually the detached one. (Add a group on Channel Groups and the target
-    // pickers on Control Surfaces are exactly that.) A generation counter travels
+    // is usually the detached one. (Add an output on Auxiliary Outputs and the pickers
+    // on Control Surfaces are exactly that.) A generation counter travels
     // with the event for them: each panel records the count it last refreshed at
     // and catches up on the way back in.
     private static int s_stateGeneration;
@@ -116,10 +115,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     }
 
     // A panel only listens to ControlSurfacesReloaded while it's mounted, so a
-    // revert (or a device push) that lands while you're on another page would
-    // otherwise leave that page's cached instance showing pre-revert drafts. One
+    // re-read that lands while you're on another page would otherwise leave that
+    // page's cached instance showing what the device no longer holds. One
     // process-wide subscription counts the reloads; each panel records the count
-    // it last seeded at and re-seeds on the way back in if it fell behind.
+    // it last took over and catches up on the way back in if it fell behind.
     private static int s_reloadGeneration;
     private static MainViewModel? s_generationVm;
     private int _seenGeneration;
@@ -137,14 +136,20 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private static void BumpGeneration()
     {
         s_reloadGeneration++;
-        // A reload reseeds every page, so nothing is staged any more.
-        s_claimedSlots.Clear();
+        // Another connection's tables start every page over, so nothing is staged
+        // any more; the same one's leave unapplied cards where they are.
+        if (s_generationVm?.CsGeneration is { } read && read != s_claimedFor)
+        {
+            s_claimedFor = read;
+            s_claimedSlots.Clear();
+        }
     }
 
     /// <summary>Slots a binding page has added a control to that the device
     /// does not hold yet (an Add the firmware refused, say). Shared, so the
     /// other binding page never adds into the same slot.</summary>
     private static readonly HashSet<int> s_claimedSlots = new();
+    private static ulong? s_claimedFor;
 
     // Editable drafts (seeded from the VM's live values). A slot is "dirty" when
     // its draft differs from the applied device state.
@@ -183,11 +188,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     // picker per pin, while a display has a single pair picker that both of its
     // pins resolve to.
     private readonly Dictionary<(int Slot, bool Second), ComboBox> _slotPinCombos = new();
-    // Per-slot / per-sub channel-picker relabellers, re-run when the user renames a
-    // channel in the sidebar (the combo keeps its items and selection; only the
-    // displayed names change).
-    private readonly Dictionary<int, Action> _channelRelabel = new();
-    private readonly Dictionary<int, Action> _irChannelRelabel = new();
+    // The options that need two channels, shown and cleared as channels are ticked.
+    private readonly Dictionary<int, Action> _channelOptions = new();
 
     // Live handles to the IR receiver's command section, so IR edits can rebuild
     // just that section in place instead of tearing down the whole cards panel
@@ -202,6 +204,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private readonly Dictionary<int, (Border Chip, TextBlock Label)> _irChips = new();
     private readonly Dictionary<int, Button> _irLearnButtons = new();
     private readonly Dictionary<int, TextBlock> _irTitles = new();
+    private readonly Dictionary<int, Button> _irApply = new();
 
     public ControlSurfacesPanel(MainViewModel vm, CsSection section)
     {
@@ -235,8 +238,6 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         StateChanged += OnSiblingStateChanged;
         _vm.CsAuxChanged -= OnAuxChanged;
         _vm.CsAuxChanged += OnAuxChanged;
-        _vm.CsBindingsReread -= OnBindingsReread;
-        _vm.CsBindingsReread += OnBindingsReread;
         _vm.PinMapChanged -= OnPinMapChanged;
         _vm.PinMapChanged += OnPinMapChanged;
         // Unloaded dropped the watches; cards kept since still need them.
@@ -245,16 +246,12 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         // Catch up on anything that happened while we were detached.
         if (_seenGeneration != s_reloadGeneration)
         {
-            _seenGeneration = s_reloadGeneration;
-            _seenStateGeneration = s_stateGeneration;
-            SeedDrafts();
-            BuildAll();
+            TakeReload();
         }
         else
         {
-            // A whole reload reseeds everything; short of one, a group or macro
-            // edit made elsewhere still has to reach this page's pickers before
-            // it is shown again.
+            // Short of a whole reload, an edit made elsewhere still has to reach
+            // this page's pickers before it is shown again.
             if (_seenStateGeneration != s_stateGeneration) RefreshForSiblingState();
             RefreshStatusIndicators();
             // The aux page is not told about live aux changes while detached.
@@ -273,7 +270,6 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _vm.ChannelNameChanged -= OnChannelNameChanged;
         StateChanged -= OnSiblingStateChanged;
         _vm.CsAuxChanged -= OnAuxChanged;
-        _vm.CsBindingsReread -= OnBindingsReread;
     }
 
     /// <summary>Another section changed something this one displays. Refresh in
@@ -288,11 +284,11 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         });
     }
 
-    /// <summary>Rebuild what this section renders from another one's state: every
-    /// picker that lists groups. Which pickers those are depends on the section —
-    /// binding cards, remote buttons and display pages here, macro steps there.</summary>
+    /// <summary>Restate what this section renders from another one's state.</summary>
     private void RefreshForSiblingState()
     {
+        // Nothing to restate from; the read that brings the tables back does it.
+        if (!_vm.CsConfigRead) return;
         _seenStateGeneration = s_stateGeneration;
         if (_section is CsSection.Bindings or CsSection.Aux)
         {
@@ -300,11 +296,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             // this one does not show; its draft here has to follow, or the next
             // Add would pick that slot again.
             ReseedForeignSlots();
-            RefreshGroupedBindingCards();
             RefreshAuxDrivenBy();
         }
-        else if (_section == CsSection.Macros) RefreshMacroStepCards();
-        else RefreshGroupMacroIndicators();
+        // Their auxiliary outputs come from the other binding page.
+        RefreshTargetViews();
     }
 
     /// <summary>A channel was renamed (sidebar edit, preset load, or a device
@@ -312,18 +307,12 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private void OnChannelNameChanged(int channelId) =>
         DispatcherQueue.TryEnqueue(RefreshChannelLabels);
 
-    private void OnReloaded() => DispatcherQueue.TryEnqueue(() =>
-    {
-        _seenGeneration = s_reloadGeneration;
-        SeedDrafts();
-        BuildAll();
-    });
+    private void OnReloaded() => DispatcherQueue.TryEnqueue(TakeReload);
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MainViewModel.CsStatus)
-            || e.PropertyName == nameof(MainViewModel.CsExtStatus)
-            || e.PropertyName == nameof(MainViewModel.CsDirty))
+            || e.PropertyName == nameof(MainViewModel.CsExtStatus))
         {
             DispatcherQueue.TryEnqueue(RefreshStatusIndicators);
         }
@@ -337,38 +326,19 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             // pickers follow the link, in place.
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (_vm.CsCaps != null) BuildAddMenu();
+                BuildAddMenu();
                 RefreshStatusIndicators();
                 RefreshOtherSlotPins(-1);
             });
         }
     }
 
-    private void SeedDrafts()
-    {
-        for (int i = 0; i < CsLimits.MaxBindings; i++)
-        {
-            _drafts[i] = i < _vm.CsBindings.Count ? _vm.CsBindings[i].Clone() : CsBinding.Cleared();
-            _nameEdits[i] = i < _vm.CsNames.Count ? _vm.CsNames[i] : "";
-        }
-        for (int i = 0; i < CsLimits.MaxIrCommands; i++)
-            _irDrafts[i] = i < _vm.CsIrCommands.Count ? _vm.CsIrCommands[i].Clone() : new IrCommand();
-        SeedGroupMacroDrafts();
-    }
-
     // ── Top-level build ──────────────────────────────────────────────────────
 
     private void BuildAll()
     {
-        if (!_vm.ControlSurfacesSupported || _vm.CsCaps is not { IsValid: true })
-        {
-            SetBar(UnsupportedBar, true);
-            BodyPanel.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        SetBar(UnsupportedBar, false);
-        BodyPanel.Visibility = Visibility.Visible;
+        if (!ShowAvailability()) return;
+        _builtFor = _vm.CsGeneration;
 
         // Only this panel's section is built. The others stay collapsed and their
         // card dictionaries stay empty — every refresh path already skips slots it
@@ -380,7 +350,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             BuildAddMenu();
             RebuildCards();
         }
-        BuildGroupsAndMacros();
+        MacrosSection.Visibility = Vis(_section == CsSection.Macros && _vm.CsMacrosSupported);
+        if (_section == CsSection.Macros) RebuildMacroCards();
         RefreshStatusIndicators();
     }
 
@@ -403,8 +374,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
 
     private void BuildAddMenu()
     {
+        if (_vm.CsCaps is not { } caps) return;
         AddFlyout.Items.Clear();
-        var caps = _vm.CsCaps!;
         foreach (CsType t in Enum.GetValues<CsType>())
         {
             if (t == CsType.None) continue;
@@ -447,7 +418,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             _slotCards.Clear();
             _pinRefreshers.Clear();
             _slotPinCombos.Clear();
-            _channelRelabel.Clear();
+            _channelOptions.Clear();
+            _targetViews.Clear();
             // The display card's own handles go with the cards: a rebuild that no
             // longer draws one would otherwise leave the config sections pointing
             // at a panel that is no longer in the tree.
@@ -607,12 +579,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         try
         {
             panel.Children.Clear();
-            // Pickers below re-register fresh closures; a noun without a channel
-            // target simply won't put one back.
+            // The rows below register their own again; a noun without channels
+            // simply won't.
             _pinRefreshers.Remove(slot);
             _slotPinCombos.Remove((slot, false));
             _slotPinCombos.Remove((slot, true));
-            _channelRelabel.Remove(slot);
+            _channelOptions.Remove(slot);
+            _targetViews.Remove(SlotKey(slot));
             var draft = _drafts[slot];
 
             panel.Children.Add(BuildIdentityRows(slot));
@@ -649,7 +622,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 {
                     var actions = ValidActions(draft.Type, nd);
                     if (actions.Count > 1) panel.Children.Add(BuildActionRow(slot, actions));
-                    if (nd.IsTargeted) panel.Children.Add(BuildTargetRows(slot, nd));
+                    if (nd.IsTargeted) panel.Children.Add(BuildTargetRows(SlotTargets(slot), nd));
                     if (draft.Type == CsType.Button) panel.Children.Add(BuildEventRow(slot));
                     panel.Children.Add(BuildPinRows(slot));
                     var operand = BuildOperandRows(slot, nd);
@@ -658,7 +631,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                         panel.Children.Add(BuildDelayRows(slot));
                     // The ceiling scales whatever duty the action worked out, so
                     // it belongs to the LED rather than to any one action.
-                    if (_vm.CsLedBrightnessSupported && draft.Type == CsType.LedPwm)
+                    if (draft.Type == CsType.LedPwm)
                         panel.Children.Add(BuildBrightnessCeilingRow(slot));
                     panel.Children.Add(BuildFlagRows(slot, nd));
                     var note = DisplayNounNote(draft);
@@ -773,66 +746,6 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 ChangeAction(slot, a);
         };
         return Row("Action", combo);
-    }
-
-    private FrameworkElement BuildTargetRows(int slot, CsNounDesc nd)
-    {
-        var draft = _drafts[slot];
-        var panel = new StackPanel { Spacing = 8 };
-
-        // Channels first, then any compatible group. Picking a group flips the
-        // GROUP flag and re-reads `target` as a group index (caps v9); picking a
-        // channel clears it along with the two group-only modifiers.
-        var groups = CompatibleGroups(nd).ToList();
-        var chCombo = new ComboBox { MinWidth = 180 };
-        FillTargetCombo(chCombo, draft.Noun, nd, groups, draft.IsGrouped, draft.Target);
-        _channelRelabel[slot] = () => Relabel(chCombo, nd.TargetKind);
-        chCombo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (chCombo.SelectedItem is not ComboBoxItem it) return;
-            bool wasGrouped = _drafts[slot].IsGrouped;
-            if (it.Tag is int ch)
-            {
-                _drafts[slot].Flags &= ~(CsFlags.Group | CsFlags.LinkAbs | CsFlags.GroupAll);
-                _drafts[slot].Target = (byte)ch;
-            }
-            else if (it.Tag is GroupTag g)
-            {
-                _drafts[slot].Flags |= CsFlags.Group;
-                _drafts[slot].Target = (byte)g.Index;
-            }
-            SanitizeDraft(slot);
-            // Only crossing between a channel and a group changes which rows the
-            // body needs (the group-only modifier toggles); a plain channel switch
-            // just restates the summary.
-            if (wasGrouped != _drafts[slot].IsGrouped) PopulateSlotBody(slot);
-            else RefreshStatusIndicators();
-        };
-        panel.Children.Add(Row(TargetRowLabel(nd, groups.Count > 0), chCombo));
-        if (nd.TargetKind == CsTarget.Aux && chCombo.Items.Count == 0)
-            panel.Children.Add(AuxTargetHint(draft.Noun));
-
-        if (nd.HasBand)
-        {
-            var bandCombo = new ComboBox { MinWidth = 180 };
-            var opts = BandOptions(draft.Noun).ToList();
-            int sel = 0;
-            for (int i = 0; i < opts.Count; i++)
-            {
-                bandCombo.Items.Add(new ComboBoxItem { Content = opts[i].label, Tag = opts[i].band });
-                if (opts[i].band == draft.Index) sel = i;
-            }
-            bandCombo.SelectedIndex = sel;
-            bandCombo.SelectionChanged += (_, _) =>
-            {
-                if (_building) return;
-                if (bandCombo.SelectedItem is ComboBoxItem it && it.Tag is int band)
-                { _drafts[slot].Index = (byte)band; RefreshStatusIndicators(); }
-            };
-            panel.Children.Add(Row("Band", bandCombo));
-        }
-        return panel;
     }
 
     private FrameworkElement BuildEventRow(int slot)
@@ -1080,17 +993,40 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (draft.Type == CsType.Button && action is CsAction.Inc or CsAction.Dec && draft.Event == (byte)CsEvent.Press)
             panel.Children.Add(FlagToggle(slot, CsFlags.Repeat, "Auto-repeat while held"));
 
-        // Group-only modifiers (caps v9). Without a group the firmware rejects
-        // either bit, so they are only offered on a grouped binding.
-        if (draft.IsGrouped)
+        // How several channels go together. A linked set moves as one whatever the
+        // first says, so it is not offered there unless the record has it.
+        CheckBox? match = null, all = null;
+        if (nd.IsTargeted && action == CsAction.Adjust && nd.Kind == CsKind.Continuous)
         {
-            if (action == CsAction.Adjust && nd.Kind == CsKind.Continuous)
-                panel.Children.Add(FlagToggle(slot, CsFlags.LinkAbs,
-                    "Move every channel to the same value (instead of keeping their offsets)"));
-            if (action is CsAction.IndEquals or CsAction.IndAbove)
-                panel.Children.Add(FlagToggle(slot, CsFlags.GroupAll,
-                    "Light only when every channel matches (instead of any)"));
+            match = FlagToggle(slot, CsFlags.MatchAbs, "Match Channels Exactly");
+            ToolTipService.SetToolTip(match, "Drive every channel to the same value. Off keeps the offsets between them, "
+                                             + "moving their average to the knob.");
+            panel.Children.Add(match);
         }
+        if (nd.IsTargeted && action is CsAction.IndEquals or CsAction.IndAbove)
+        {
+            all = FlagToggle(slot, CsFlags.RequireAll, "Require Every Channel");
+            ToolTipService.SetToolTip(all, "Light only when every channel matches. Off lights when any one does.");
+            panel.Children.Add(all);
+        }
+        void RefreshOptions()
+        {
+            var d = _drafts[slot];
+            bool several = CsChannelLayout.Count(d.Targets) > 1;
+            if (match != null)
+            {
+                bool set = d.Flags.HasFlag(CsFlags.MatchAbs);
+                match.IsChecked = set;
+                match.Visibility = Vis(several && (set || !_vm.CsLayout.IsOneLink(d.Targets, nd, d.Noun, d.Index)));
+            }
+            if (all != null)
+            {
+                all.IsChecked = d.Flags.HasFlag(CsFlags.RequireAll);
+                all.Visibility = Vis(several);
+            }
+        }
+        RefreshOptions();
+        if (match != null || all != null) _channelOptions[slot] = RefreshOptions;
 
         return panel;
     }
@@ -1139,7 +1075,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             "Stay on until the condition has been false this long: long enough to hold an amplifier trigger on through quiet passages.")));
         caveat = new TextBlock
         {
-            Text = "Applying, reverting, or rebooting briefly releases the pin and restarts the timing from off. "
+            Text = "Applying or rebooting briefly releases the pin and restarts the timing from off. "
                  + "Driving an amplifier trigger, that is a power cycle.",
             FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = SecondaryBrush,
             Visibility = Vis(_drafts[slot].OnDelay != 0 || _drafts[slot].OffDelay != 0),
@@ -1319,7 +1255,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             _irChips.Clear();
             _irLearnButtons.Clear();
             _irTitles.Clear();
-            _irChannelRelabel.Clear();
+            _irApply.Clear();
+            for (int sub = 0; sub < CsLimits.MaxIrCommands; sub++) _targetViews.Remove(IrKey(sub));
             bool receiverLive = _vm.CsStatus?.IsSlotActive(slot) == true;
 
             _irCountLabel = new TextBlock { Text = IrCountText(), FontWeight = FontWeights.SemiBold };
@@ -1394,7 +1331,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _irChips.Remove(sub);
         _irLearnButtons.Remove(sub);
         _irTitles.Remove(sub);
-        _irChannelRelabel.Remove(sub);
+        _irApply.Remove(sub);
+        RemoveTargetView(IrKey(sub));
     }
 
     /// <summary>Refresh one remote-button card in place: its body (learn state,
@@ -1499,7 +1437,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         {
             body.Children.Clear();
             _irLearnButtons.Remove(sub);
-            _irChannelRelabel.Remove(sub);
+            _targetViews.Remove(IrKey(sub));
 
             var learnPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             if (_learningSub == sub)
@@ -1531,7 +1469,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             {
                 var actions = ValidIrActions(nd);
                 if (actions.Count > 1) body.Children.Add(BuildIrActionRow(sub, actions));
-                if (nd.IsTargeted) body.Children.Add(BuildIrTargetRows(sub, nd));
+                if (nd.IsTargeted) body.Children.Add(BuildTargetRows(IrTargets(sub), nd));
                 var op = BuildIrOperand(sub, nd);
                 if (op != null) body.Children.Add(op);
             }
@@ -1542,7 +1480,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
                 HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 0),
             };
             var apply = new Button { Content = "Apply", Style = AccentStyle };
-            apply.IsEnabled = draft.IsConfigured && receiverLive;
+            _irApply[sub] = apply;
+            RefreshIrApply(sub);
             apply.Click += (_, _) => _ = ApplyIrCommandAsync(sub);
             applyRow.Children.Add(apply);
             body.Children.Add(applyRow);
@@ -1550,25 +1489,28 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         finally { _building = wasBuilding; }
     }
 
+    private void RefreshIrApply(int sub)
+    {
+        if (!_irApply.TryGetValue(sub, out var apply)) return;
+        var d = _irDrafts[sub];
+        apply.IsEnabled = d.IsConfigured && _vm.CsStatus?.IsSlotActive(_irSectionSlot) == true
+                          && TargetProblem(d.Noun, d.Targets, d.Index) == null;
+    }
+
     private FrameworkElement BuildIrNounRow(int sub)
     {
         var draft = _irDrafts[sub];
         var button = NounMenuButton(AvailableIrNouns().Select(n => n.noun), CsType.Ir, draft.Noun, noun =>
         {
-            {
-                _irDrafts[sub].Noun = (byte)noun;
-                var nd = _vm.CsNounDescFor(noun);
-                var acts = nd != null ? ValidIrActions(nd) : new List<CsAction>();
-                _irDrafts[sub].Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
-                // Operands and the target belong to the noun that had them.
-                _irDrafts[sub].Value = 0; _irDrafts[sub].Step = 0;
-                _irDrafts[sub].Target = 0; _irDrafts[sub].Index = 0;
-                _irDrafts[sub].Flags &= ~(CsFlags.Group | CsFlags.Wrap);
-                if (nd?.TargetKind == CsTarget.Aux && TargetChoices(noun, nd) is { Count: > 0 } aux)
-                    _irDrafts[sub].Target = (byte)aux[0];
-                SanitizeIrDraft(sub);
-                RefreshIrCommandCard(sub);
-            }
+            var d = _irDrafts[sub];
+            (d.Targets, d.Index) = Retarget(IrKey(sub), d.Noun, noun, d.Targets, d.Index);
+            d.Noun = (byte)noun;
+            var acts = _vm.CsNounDescFor(noun) is { } nd ? ValidIrActions(nd) : new List<CsAction>();
+            d.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
+            // Operands belong to the noun that had them.
+            d.Value = 0; d.Step = 0;
+            d.Flags &= ~CsFlags.Wrap;
+            RefreshIrCommandCard(sub);
         });
         ToolTipService.SetToolTip(button, "The device function this remote button drives.");
         return Row("Controls", button);
@@ -1591,63 +1533,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             if (combo.SelectedItem is ComboBoxItem it && it.Tag is CsAction a)
             {
                 _irDrafts[sub].Action = (byte)a;
-                SanitizeIrDraft(sub);
                 RefreshIrCommandCard(sub);
             }
         };
         return Row("Action", combo);
-    }
-
-    private FrameworkElement BuildIrTargetRows(int sub, CsNounDesc nd)
-    {
-        var draft = _irDrafts[sub];
-        var panel = new StackPanel { Spacing = 8 };
-        // A remote key may address a group since caps v10, which closed the gap
-        // where grouped volume from a remote needed a macro fired per press.
-        var groups = _vm.CsIrGroupsSupported ? CompatibleGroups(nd).ToList() : new List<int>();
-        var chCombo = new ComboBox { MinWidth = 160 };
-        FillTargetCombo(chCombo, draft.Noun, nd, groups, draft.IsGrouped, draft.Target);
-        _irChannelRelabel[sub] = () => Relabel(chCombo, nd.TargetKind);
-        chCombo.SelectionChanged += (_, _) =>
-        {
-            if (_building) return;
-            if (chCombo.SelectedItem is not ComboBoxItem it) return;
-            if (it.Tag is int ch)
-            {
-                _irDrafts[sub].Flags &= ~CsFlags.Group;
-                _irDrafts[sub].Target = (byte)ch;
-            }
-            else if (it.Tag is GroupTag g)
-            {
-                _irDrafts[sub].Flags |= CsFlags.Group;
-                _irDrafts[sub].Target = (byte)g.Index;
-            }
-            UpdateIrTitle(sub);
-        };
-        panel.Children.Add(Row(TargetRowLabel(nd, groups.Count > 0), chCombo));
-        if (nd.TargetKind == CsTarget.Aux && chCombo.Items.Count == 0)
-            panel.Children.Add(AuxTargetHint(draft.Noun));
-
-        if (nd.HasBand)
-        {
-            var bandCombo = new ComboBox { MinWidth = 160 };
-            var opts = BandOptions(draft.Noun).ToList();
-            int sel = 0;
-            for (int i = 0; i < opts.Count; i++)
-            {
-                bandCombo.Items.Add(new ComboBoxItem { Content = opts[i].label, Tag = opts[i].band });
-                if (opts[i].band == draft.Index) sel = i;
-            }
-            bandCombo.SelectedIndex = sel;
-            bandCombo.SelectionChanged += (_, _) =>
-            {
-                if (_building) return;
-                if (bandCombo.SelectedItem is ComboBoxItem it && it.Tag is int band)
-                    _irDrafts[sub].Index = (byte)band;
-            };
-            panel.Children.Add(Row("Band", bandCombo));
-        }
-        return panel;
     }
 
     private FrameworkElement? BuildIrOperand(int sub, CsNounDesc nd)
@@ -1735,21 +1624,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     private void ChangeNoun(int slot, int noun)
     {
         var b = _drafts[slot];
+        (b.Targets, b.Index) = Retarget(SlotKey(slot), b.Noun, noun, b.Targets, b.Index);
         b.Noun = (byte)noun;
-        var nd = _vm.CsNounDescFor(noun);
-        if (nd != null)
+        if (_vm.CsNounDescFor(noun) is { } nd)
         {
             var acts = ValidActions(b.Type, nd);
             if (!acts.Contains((CsAction)b.Action))
                 b.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
-            if (!b.IsGrouped && b.Target >= nd.TargetCount) b.Target = 0;
-            // An aux noun addresses a slot, not a channel: start on the first
-            // output it can drive rather than on whatever slot 0 holds.
-            if (nd.TargetKind == CsTarget.Aux)
-            {
-                var choices = TargetChoices(noun, nd);
-                if (!choices.Contains(b.Target)) b.Target = choices.Count > 0 ? (byte)choices[0] : (byte)0;
-            }
         }
         // Reset operands to defaults for the new noun.
         b.Value = 0; b.Step = 0; b.RangeMin = 0; b.RangeMax = 0;
@@ -1766,13 +1647,12 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         PopulateSlotBody(slot);
     }
 
-    /// <summary>Drop draft fields the firmware would now reject: a group reference
-    /// the new noun can't address, the two group-only flag modifiers outside the
-    /// action they belong to, indicator delays on anything but an LED condition,
-    /// a brightness ceiling on anything but a PWM LED, and any operand at all on
-    /// Browse/Adjust. All of them are strict, all-or-nothing checks in
-    /// <c>cs_validate</c>, so an edit that changes the noun or action has to clear
-    /// them.</summary>
+    /// <summary>Drop draft fields the firmware would now reject: the options for
+    /// several channels where there is one, or outside the action they belong to,
+    /// indicator delays on anything but an LED condition, a brightness ceiling on
+    /// anything but a PWM LED, and any operand at all on Browse/Adjust. All of them
+    /// are strict, all-or-nothing checks in <c>cs_validate</c>, so an edit that
+    /// changes the noun, action or channels has to clear them.</summary>
     private void SanitizeDraft(int slot)
     {
         var b = _drafts[slot];
@@ -1780,61 +1660,21 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var action = (CsAction)b.Action;
 
         // Browse/Adjust resolves its item at event time, so it has no static
-        // operands to carry and takes no target. It reads as a one-value enum,
-        // which would otherwise pick up a step of 1.
-        if (b.Noun == (byte)CsNoun.PageValue)
-        {
-            b.Value = 0; b.Step = 0; b.RangeMin = 0; b.RangeMax = 0;
-            b.Target = 0; b.Index = 0;
-            b.Flags &= ~(CsFlags.Group | CsFlags.LinkAbs | CsFlags.GroupAll);
-        }
+        // operands to carry. It reads as a one-value enum, which would otherwise
+        // pick up a step of 1.
+        if (b.Noun == (byte)CsNoun.PageValue) { b.Value = 0; b.Step = 0; b.RangeMin = 0; b.RangeMax = 0; }
 
-        if (b.IsGrouped && (nd == null || GroupKindFor(nd) == null || !CompatibleGroups(nd).Contains(b.Target)))
-        {
-            b.Flags &= ~CsFlags.Group;
-            b.Target = 0;
-        }
-        if (!b.IsGrouped)
-        {
-            b.Flags &= ~(CsFlags.LinkAbs | CsFlags.GroupAll);
-        }
-        else
-        {
-            if (action != CsAction.Adjust || nd?.Kind != CsKind.Continuous) b.Flags &= ~CsFlags.LinkAbs;
-            if (action is not (CsAction.IndEquals or CsAction.IndAbove)) b.Flags &= ~CsFlags.GroupAll;
-        }
+        bool several = CsChannelLayout.Count(b.Targets) > 1;
+        if (!several || action != CsAction.Adjust || nd?.Kind != CsKind.Continuous) b.Flags &= ~CsFlags.MatchAbs;
+        if (!several || action is not (CsAction.IndEquals or CsAction.IndAbove)) b.Flags &= ~CsFlags.RequireAll;
         if (!SupportsIndicatorDelay(b)) { b.OnDelay = 0; b.OffDelay = 0; }
-        // The ceiling byte was reserved before caps v12 and is rejected on every
-        // component but a PWM LED or dimmable output, so it has to go with the
-        // type it belonged to.
-        if (!(b.Type == CsType.AuxPwm || (b.Type == CsType.LedPwm && _vm.CsLedBrightnessSupported))) b.BaseBright = 0;
+        // Rejected on every component but a PWM LED or dimmable output, so it has
+        // to go with the type it belonged to.
+        if (b.Type is not (CsType.AuxPwm or CsType.LedPwm)) b.BaseBright = 0;
         // Extras are aux flags; the linear curve and a boot level only mean
         // something on a dimmable output.
         if (!b.IsAux) b.Extras = 0;
         else if (b.Type == CsType.AuxOut) { b.Extras &= unchecked((byte)~CsAuxExtras.Linear); b.Value = 0; }
-    }
-
-    /// <summary>The IR-command counterpart of <see cref="SanitizeDraft"/>: a
-    /// remote key carries a smaller record, but Browse/Adjust is just as strict
-    /// about it, and a group reference has to survive the same checks.</summary>
-    private void SanitizeIrDraft(int sub)
-    {
-        var c = _irDrafts[sub];
-        var nd = _vm.CsNounDescFor(c.Noun);
-
-        if (c.Noun == (byte)CsNoun.PageValue)
-        {
-            c.Value = 0; c.Step = 0; c.Target = 0; c.Index = 0;
-            c.Flags &= ~(CsFlags.Group | CsFlags.Wrap);
-            return;
-        }
-        if (c.IsGrouped
-            && (nd == null || !_vm.CsIrGroupsSupported || GroupKindFor(nd) == null
-                || !CompatibleGroups(nd).Contains(c.Target)))
-        {
-            c.Flags &= ~CsFlags.Group;
-            c.Target = 0;
-        }
     }
 
     /// <summary>Whether this binding may carry <c>on_delay</c>/<c>off_delay</c>:
@@ -1874,16 +1714,19 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         _drafts[slot] = CsBinding.Cleared();
         _nameEdits[slot] = "";
         RemoveSlotCard(slot);
+        byte status = CsStatus.Success;
         await Task.Run(() =>
         {
-            _vm.SetCsBinding(slot, CsBinding.Cleared());
-            if (!string.IsNullOrEmpty(_vm.CsNames[slot])) _vm.SetCsName(slot, "");
+            status = _vm.SetCsBinding(slot, CsBinding.Cleared());
+            if (status == CsStatus.Success && !string.IsNullOrEmpty(_vm.CsNames[slot])) status = _vm.SetCsName(slot, "");
             // The panel is detached now; its config and pages stay, but its live
             // state has moved.
             if (wasDisplay) _vm.RefreshCsDisplay();
         });
         HardwarePins.RaisePinAssignmentsChanged();
         SeedDraftFrom(slot);
+        // Still there: the device would not let go of it.
+        if (ShowsSlot(slot) && !_slotCards.ContainsKey(slot)) InsertSlotCard(slot);
         // The removed slot freed its GPIO(s) — refresh the other cards' pin lists in
         // place so those pins reappear, without reloading their bodies.
         RefreshOtherSlotPins(slot);
@@ -1892,6 +1735,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         // The other binding page shows what pointed at this slot, and offers
         // the slot as free again.
         RaiseStateChanged();
+        if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
     }
 
     /// <summary>Remove one slot's card element and drop its per-slot UI handles,
@@ -1912,7 +1756,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         UnwatchCsSlot(slot);
         _slotPinCombos.Remove((slot, false));
         _slotPinCombos.Remove((slot, true));
-        _channelRelabel.Remove(slot);
+        _channelOptions.Remove(slot);
+        RemoveTargetView(SlotKey(slot));
         _expanded.Remove(slot);
         if (slot == _displaySlot)
         {
@@ -1923,19 +1768,25 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (slot == _irSectionSlot)
         {
             // The IR receiver card (which hosts the remote-button section) is gone.
-            _irSectionPanel = null;
-            _irSectionSlot = -1;
-            _addRemoteButton = null;
-            _irCountLabel = null;
-            _irCommandCards.Clear();
-            _irBodies.Clear();
-            _irChips.Clear();
-            _irLearnButtons.Clear();
-            _irTitles.Clear();
-            _irChannelRelabel.Clear();
+            ClearIrHandles();
         }
         RemoveAuxHandles(slot);
         if (CardsPanel.Children.Count == 0) EmptyHint.Visibility = Visibility.Visible;
+    }
+
+    private void ClearIrHandles()
+    {
+        _irSectionPanel = null;
+        _irSectionSlot = -1;
+        _addRemoteButton = null;
+        _irCountLabel = null;
+        _irCommandCards.Clear();
+        _irBodies.Clear();
+        _irChips.Clear();
+        _irLearnButtons.Clear();
+        _irTitles.Clear();
+        _irApply.Clear();
+        for (int sub = 0; sub < CsLimits.MaxIrCommands; sub++) _targetViews.Remove(IrKey(sub));
     }
 
     private void CommitName(int slot, string text)
@@ -1982,10 +1833,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
 
         _applyingSlot = null;
         HardwarePins.RaisePinAssignmentsChanged();
-        // Only a success re-seeds from the device. A binding the firmware refused
-        // reads back as an empty slot, which would blank the card and take the
-        // message explaining the refusal with it — the display is the first
-        // component strict enough to hit that often. A rejected draft stays put.
+        // Only a success re-seeds from the device: a rejected draft stays put, to be
+        // corrected.
         if (status == CsStatus.Success)
         {
             SeedDraftFrom(slot);
@@ -1998,7 +1847,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         PopulateSlotBody(slot);
         RefreshOtherSlotPins(slot);
         BuildAddMenu();
-        // Slot health moved, which the group and macro pages show in their pills.
+        // Slot health moved, which the other pages show.
         RaiseStateChanged();
 
         if (status != CsStatus.Success)
@@ -2035,6 +1884,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             draft.Noun = (byte)noun.noun;
             var acts = ValidIrActions(noun.nd);
             draft.Action = acts.Count > 0 ? (byte)acts[0] : (byte)0;
+            (draft.Targets, draft.Index) = Retarget(IrKey(sub), null, noun.noun, 0, 0);
         }
         _irDrafts[sub] = draft;
         _irAdded.Add(sub);
@@ -2058,8 +1908,10 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         UpdateAddRemoteButtonState();
         if (wasLive)
         {
-            await Task.Run(() => _vm.SetCsIrCommand(sub, new IrCommand()));
-            _irDrafts[sub] = _vm.CsIrCommands[sub].Clone();
+            byte status = await Task.Run(() => _vm.SetCsIrCommand(sub, new IrCommand()));
+            SeedIrDraftFrom(sub);
+            if (IrSubShown(sub) && !_irCommandCards.ContainsKey(sub)) InsertIrCommandCard(sub);
+            if (status != CsStatus.Success) ShowToast(CsStatus.Message(status));
             UpdateIrCount();
             UpdateAddRemoteButtonState();
             // The aux page counts the remote keys pointed at each output.
@@ -2072,7 +1924,8 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         var cmd = _irDrafts[sub].Clone();
         if (!cmd.IsConfigured) { ShowToast("Learn a code before applying this button."); return; }
         byte status = await Task.Run(() => _vm.SetCsIrCommand(sub, cmd));
-        _irDrafts[sub] = _vm.CsIrCommands[sub].Clone();
+        // As on a control's card: a refused one keeps its learned code and edits.
+        if (status == CsStatus.Success) SeedIrDraftFrom(sub);
         RefreshIrCommandCard(sub);
         UpdateIrCount();
         RaiseStateChanged();
@@ -2179,16 +2032,17 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         bool writable = BindingWritable;
         foreach (var (slot, apply) in _slotApply)
         {
-            apply.IsEnabled = SlotDirty(slot) && _applyingSlot == null && writable;
+            var d = _drafts[slot];
+            apply.IsEnabled = SlotDirty(slot) && _applyingSlot == null && writable
+                              && (d.IsContainer || TargetProblem(d.Noun, d.Targets, d.Index) == null);
             ToolTipService.SetToolTip(apply, _vm.WiredOnlyReason(VC.CS.BINDING));
         }
         foreach (var (slot, del) in _slotDelete) RefreshDeleteButton(slot, del);
 
-        RefreshGroupMacroIndicators();
+        RefreshMacroIndicators();
+        foreach (int sub in _irApply.Keys) RefreshIrApply(sub);
         // Whether an aux output's live switch works depends on its slot running.
         RefreshAuxLive();
-        // Nothing here reflects the flash-dirty state any more: the settings
-        // window's pending-changes prompt owns that, fed by CsDirty.
     }
 
     private bool SlotDirty(int slot)
@@ -2199,8 +2053,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         return false;
     }
 
-    /// <summary>Per-edit feedback (a rejected Apply, a stranded control). Distinct
-    /// from the pending-changes prompt, which reports on persisting to flash.</summary>
+    /// <summary>Per-edit feedback, such as a rejected Apply.</summary>
     private void ShowToast(string msg)
     {
         MessageBar.Title = "";
@@ -2210,12 +2063,6 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     }
 
     // ── Helpers: seeding, pins, caps queries ─────────────────────────────────
-
-    private void SeedDraftFrom(int slot)
-    {
-        _drafts[slot] = _vm.CsBindings[slot].Clone();
-        _nameEdits[slot] = _vm.CsNames[slot];
-    }
 
     private int FirstFreeSlot()
     {
@@ -2307,37 +2154,6 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         return subset.Where(nd.SupportsAction).ToList();
     }
 
-    /// <summary>Tag marking a target picker's group entries apart from its plain
-    /// channel entries (whose tag is the channel index).</summary>
-    private sealed record GroupTag(int Index);
-
-    /// <summary>The group kind a noun can address, or null if it can't be grouped.
-    /// Band nouns index the DSP channel space, and each member is validated
-    /// against the band separately.</summary>
-    private static CsTarget? GroupKindFor(CsNounDesc nd) => nd.TargetKind switch
-    {
-        CsTarget.InputCh => CsTarget.InputCh,
-        CsTarget.OutputCh => CsTarget.OutputCh,
-        CsTarget.DspCh or CsTarget.DspBand => CsTarget.DspCh,
-        _ => null,
-    };
-
-    /// <summary>Configured groups a binding on this noun may target: same channel
-    /// space, and at least one member inside the noun's range.</summary>
-    private IEnumerable<int> CompatibleGroups(CsNounDesc nd)
-    {
-        var want = GroupKindFor(nd);
-        if (want == null) yield break;
-        uint limit = nd.TargetCount >= 32 ? uint.MaxValue : (1u << nd.TargetCount) - 1u;
-        for (int g = 0; g < _vm.CsGroupMax; g++)
-        {
-            var grp = _vm.CsGroups[g];
-            if (!grp.IsConfigured || grp.Kind != want.Value) continue;
-            if ((grp.MemberMask & limit) == 0) continue;
-            yield return g;
-        }
-    }
-
     /// <summary>Enum value label. The macro noun's positions are the user's macro
     /// names, which live in the VM rather than the static noun table.</summary>
     private string EnumLabel(int noun, int value) => (CsNoun)noun switch
@@ -2349,13 +2165,6 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         CsNoun.OutputLatency => _vm.OutputLatencyLabel(value + 1),
         _ => CsNounInfo.EnumLabel(noun, value),
     };
-
-    private IEnumerable<(int band, string label)> BandOptions(int noun)
-    {
-        for (int b = 0; b < 10; b++) yield return (b, CsNounInfo.BandName(b));
-        if (noun == (int)CsNoun.FilterFreq || noun == (int)CsNoun.FilterBypass)
-            for (int b = 20; b < 24; b++) yield return (b, CsNounInfo.BandName(b));
-    }
 
     private CsBinding MakeDefaultBinding(CsType type, int slot)
     {
@@ -2404,6 +2213,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             b.Noun = (byte)noun.noun;
             var acts = ValidActions(type, noun.nd);
             if (acts.Count > 0) b.Action = (byte)acts[0];
+            (b.Targets, b.Index) = Retarget(SlotKey(slot), null, noun.noun, 0, 0);
         }
         return b;
     }
@@ -2492,9 +2302,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         if (nd == null) return "Remote button";
         string s = CsNounInfo.Name(d.Noun);
         if (nd.IsTargeted)
-            s += d.IsGrouped
-                ? $" ({_vm.CsGroupLabel(d.Target)})"
-                : $" ({ChannelLabel(nd.TargetKind, d.Target)})";
+            s += $" ({_vm.CsTargetsLabel(d.Noun, d.Targets, d.Index)})";
         else if (d.Noun == (byte)CsNoun.Macro) s += $" ({_vm.CsMacroLabel(d.Value)})";
         return $"{s} · {ActionName((CsAction)d.Action, d.Noun)}";
     }
@@ -2554,7 +2362,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
         string noun = CsNounInfo.Name(d.Noun, d.Type);
         if (nd?.IsTargeted == true)
         {
-            string target = BindingTargetLabel(d, nd);
+            string target = _vm.CsTargetsLabel(d.Noun, d.Targets, d.Index);
             if (nd.HasBand) target += ", " + (d.Index >= 20 ? $"Crossover {d.Index - 19}" : $"Band {d.Index + 1}");
             noun += $" ({target})";
         }
@@ -2656,28 +2464,13 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
     /// by <see cref="RefreshChannelLabels"/> while this window is open.</summary>
     private string ChannelLabel(CsTarget kind, int i) => _vm.CsTargetLabel(kind, i);
 
-    /// <summary>What a binding's <c>target</c> names — a channel, or the group it
-    /// stands for when the GROUP flag is set.</summary>
-    private string BindingTargetLabel(CsBinding b, CsNounDesc nd) =>
-        b.IsGrouped ? _vm.CsGroupLabel(b.Target) : ChannelLabel(nd.TargetKind, b.Target);
-
-    /// <summary>Rewrite a channel picker's item captions in place. Items and the
-    /// current selection are untouched, so no SelectionChanged handler fires.</summary>
-    private void Relabel(ComboBox combo, CsTarget kind)
-    {
-        foreach (var o in combo.Items)
-            if (o is ComboBoxItem item && item.Tag is int i)
-                item.Content = ChannelLabel(kind, i);
-    }
-
     /// <summary>Re-read every channel name shown in this window after a sidebar
     /// rename: the target pickers, the IR command titles, and the card summaries
     /// (refreshed by <see cref="RefreshStatusIndicators"/>).</summary>
     private void RefreshChannelLabels()
     {
-        foreach (var relabel in _channelRelabel.Values) relabel();
-        foreach (var relabel in _irChannelRelabel.Values) relabel();
-        foreach (var relabel in _groupChannelRelabel.Values) relabel();
+        RefreshTargetViews();
+        RelabelDisplayHomePages();
         foreach (int sub in _irTitles.Keys) UpdateIrTitle(sub);
         RefreshStatusIndicators();
     }

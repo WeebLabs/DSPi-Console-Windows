@@ -42,7 +42,6 @@ public partial class MainViewModel
         if (Math.Abs(GetPreMatrixDelay(channelId) - ms) < 0.00005f) return;
         _inputChannelDelays[channelId] = ms;
         Task.Run(() => _device.SetDelay(channelId, ms));
-        CheckDirty();
     }
 
     private void SeedInputChannelDelaysFromBulk(BulkParams bp)

@@ -2,7 +2,7 @@
 
 Copied from https://github.com/weeblabs/dspi-link: `spec/`, `policy/`, `fixtures/` and `LICENSE` (MIT).
 
-- Commit: fb24a67 ("Policy, spec and client: follow firmware de9684d (PWM outputs, RADIO page, wire V38)"), spec 1.3, firmware 1.1.7
+- Commit: 2f3b7af ("Bridge host tests: the fake DSPi's serial builds with GCC 15 too"), spec 1.3, firmware 1.1.7 (wire V42)
 - Tag: none yet. Re-vendor from a tag once one is cut, and record it here.
 
 `policy/commands.json` is embedded in DSPiConsole.Core as the hub's command table, keyed by paged

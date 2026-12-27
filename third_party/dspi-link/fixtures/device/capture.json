@@ -1,23 +1,24 @@
 {
   "bulk" : {
-    "file" : "bulk_v32.bin",
-    "global_preamp_db" : 0,
+    "file" : "bulk_v42.bin",
+    "flags" : 0,
     "master_volume_db" : -20,
-    "note" : "WireBulkParams as REQ_GET_ALL_PARAMS (0xA0) returned it; decode per the firmware's bulk_params.h for this wire version",
-    "num_channels" : 17,
+    "note" : "WireBulkParams as a STORE.ALL_PARAMS (0x0240) GET returned it, every setting but the master volume at its default; decode per the firmware's bulk_params.h for this wire version",
+    "num_channels" : 16,
     "num_input_channels" : 8,
-    "num_output_channels" : 9,
-    "size" : 6136,
-    "wire_version" : 32
+    "num_output_channels" : 8,
+    "size" : 5692,
+    "wire_version" : 42
   },
-  "captured" : "2026-10-17T19:18:14Z",
-  "firmware" : "v1.1.6-beta4-50-gf81dae1 (REQ_GET_BUILD_INFO; the v1.1.6-beta5 version bump commit)",
+  "captured" : "2026-12-24T06:35:34Z",
+  "firmware" : "v1.1.7-beta3-59-gd9a8cc5-dirty (SYS.BUILD_INFO). A build on the way to beta 4 that still reports itself as beta 3; released beta 3 has wire version 38. The uncommitted change was not in the firmware source",
   "platform" : {
-    "fw" : "1.1.6",
-    "fw_beta" : 5,
-    "outputs" : 9,
+    "file" : "platform.bin",
+    "fw" : "1.1.7",
+    "fw_beta" : 3,
+    "outputs" : 8,
     "platform" : 1,
-    "raw_hex" : "01011609010605"
+    "raw_hex" : "01011708010703"
   },
   "serial" : "0123456789ABCDEF",
   "status" : {
@@ -25,8 +26,9 @@
     "clip_flags" : 0,
     "cpu0" : 0,
     "cpu1" : 0,
-    "file" : "status_wvalue9.bin",
+    "file" : "levels.bin",
     "layout" : "peaks[num_channels] u16, cpu0 u8, cpu1 u8, clip_flags u32, active_input_channels u8",
-    "size" : 41
+    "note" : "MEAS.LEVELS (0x0910) with no signal playing",
+    "size" : 39
   }
 }

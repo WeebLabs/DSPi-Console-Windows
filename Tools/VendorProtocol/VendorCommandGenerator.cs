@@ -31,7 +31,6 @@ public static class VendorCommandGenerator
         ["CS_SLOT"] = "CsSlot",
         ["CS_SLOT_TYPE"] = "CsSlotType",
         ["CS_SUB"] = "CsSub",
-        ["CS_GROUP"] = "CsGroup",
         ["CS_MACRO"] = "CsMacro",
         ["CS_MACRO_STEP"] = "CsMacroStep",
         ["CS_PAGE"] = "CsPage",
