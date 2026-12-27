@@ -12,8 +12,8 @@ using Windows.UI.Core;
 namespace DSPiConsole;
 
 /// <summary>
-/// Channel links on the channel pages: the button that says what a channel is
-/// linked with and opens <see cref="ChannelLinkPanel"/>, one band's menu, and the
+/// Channel links on the channel pages: the button that names a channel's
+/// link and opens <see cref="ChannelLinkPanel"/>, one band's menu, and the
 /// Alt-drag that moves one channel of a link alone.
 /// </summary>
 public sealed partial class MainWindow
@@ -52,6 +52,10 @@ public sealed partial class MainWindow
         _linkPanel?.Refresh();
     }
 
+    /// <summary>The same whatever the button reads, so nothing beside it moves. Holds 12
+    /// ordinary characters, capitals too; only the widest letters are cut with an ellipsis.</summary>
+    private const double LinkButtonWidth = 148;
+
     /// <summary>The page's link button, or null when the firmware has no links.</summary>
     private Button? CreateLinkButton(Channel channel, double height)
     {
@@ -59,7 +63,8 @@ public sealed partial class MainWindow
         if (!ViewModel.ChannelLinksSupported) return null;
         var button = new Button
         {
-            Height = height, MinHeight = 0, Padding = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center,
+            Width = LinkButtonWidth, Height = height, MinHeight = 0, Padding = new Thickness(10, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         button.Click += (_, _) => OpenLinkPanel(channel, button);
         (_linkButton, _linkButtonChannel) = (button, channel);
@@ -73,32 +78,40 @@ public sealed partial class MainWindow
         var partners = ViewModel.LinkedChannelIds((int)channel.Id)
             .Select(id => ViewModel.GetChannelName(Channel.FromId((ChannelId)id))).ToList();
         var links = ViewModel.ChannelLinks;
-        var holding = links.Holding(ViewModel.LinkChannel((int)channel.Id));
+        int linkChannel = ViewModel.LinkChannel((int)channel.Id);
+        var holding = links.Holding(linkChannel);
         bool linked = holding.Count > 0;
         bool differs = holding.Any(i => ViewModel.LinkMismatch(links[i]) != 0);
-        string text = !linked ? "Link channels"
-            : partners.Count == 1 ? $"Linked with {partners[0]}"
-            : partners.Count == 0 ? "Linked" : $"Linked with {partners.Count} channels";
+        string text = links.ButtonLabel(linkChannel);
+        int off = CsChannelLayout.Count(links.PartnersOf(linkChannel)) - partners.Count;
+        if (off > 0) partners.Add(off == 1 ? "a channel that is switched off" : $"{off} channels that are switched off");
         string help = !linked ? "Choose channels that share settings with this one"
-            : "Shares settings with " + ChannelLink.JoinList(partners.Count > 0 ? partners : ["a channel that is switched off"])
+            : (holding.Count == 1 && links[holding[0]].Name.Trim() is { Length: > 0 } name ? $"{name}: shares" : "Shares") + " settings with " + ChannelLink.JoinList(partners)
               + (differs ? ". Some of the settings they share are different." : "");
         if (_linkButtonShows == (text, help)) return;
         _linkButtonShows = (text, help);
-        var icon = new FontIcon { Glyph = differs ? "" : "", FontSize = 13 };
-        if (differs) icon.Foreground = SaveUi.Warning;
-        button.Content = new StackPanel
+        var secondary = SaveUi.Secondary;
+        var icon = !linked ? (FrameworkElement)BrokenLinkIcon.Create(14, secondary) : new FontIcon { Glyph = differs ? "" : "", FontSize = 13 };
+        if (differs && icon is FontIcon warning) warning.Foreground = SaveUi.Warning;
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        var label = new TextBlock { Text = text, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var chevron = new FontIcon { Glyph = "", FontSize = 8 };
+        Grid.SetColumn(label, 1);
+        Grid.SetColumn(chevron, 2);
+        button.Content = new Grid
         {
-            Orientation = Orientation.Horizontal, Spacing = 6,
-            Children =
+            ColumnSpacing = 6,
+            ColumnDefinitions =
             {
-                icon,
-                new TextBlock { Text = text, FontSize = 12, MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis },
-                new FontIcon { Glyph = "", FontSize = 8 },
+                new ColumnDefinition { Width = new GridLength(14) },
+                new ColumnDefinition(),
+                new ColumnDefinition { Width = GridLength.Auto },
             },
+            Children = { icon, label, chevron },
         };
-        button.Foreground = linked ? (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"] : SaveUi.Secondary;
+        button.Foreground = linked ? (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"] : secondary;
         ToolTipService.SetToolTip(button, help);
-        AutomationProperties.SetName(button, text);
+        AutomationProperties.SetName(button, linked ? $"Channel link, {text}" : "Link channels");
         AutomationProperties.SetHelpText(button, help);
     }
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 
 namespace DSPiConsole.Core.Models;
@@ -9,6 +10,9 @@ namespace DSPiConsole.Core.Models;
 public sealed record ChannelLink
 {
     public const int Size = 24, NameBytes = 15;
+    /// <summary>The longest name this app takes, so that a link button shows all of it.
+    /// The device, and so the Mac app, allows a little more.</summary>
+    public const int NameChars = 12;
     public const ushort AllBands = 0x0FFF;
     /// <summary>The bands this app shows; the device has two more.</summary>
     public const int ShownBands = 10;
@@ -162,6 +166,23 @@ public sealed class ChannelLinkTable : IEquatable<ChannelLinkTable>
     /// <summary>Every channel linked with a channel in any way.</summary>
     public ushort PartnersOf(int channel) =>
         (ushort)(Holding(channel).Aggregate(0, (m, i) => m | _links[i].Channels) & ~CsChannelLayout.Bit(channel));
+
+    /// <summary>What a channel's link button reads: the name of its link, or how many
+    /// channels are linked, this one included. Never longer than
+    /// <see cref="ChannelLink.NameChars"/> characters.</summary>
+    public string ButtonLabel(int channel)
+    {
+        var holding = Holding(channel);
+        if (holding.Count == 0) return "Link";
+        if (holding.Count == 1 && _links[holding[0]].Name.Trim() is { Length: > 0 } name)
+        {
+            var text = new StringInfo(name);
+            return text.LengthInTextElements <= ChannelLink.NameChars ? name
+                : text.SubstringByTextElements(0, ChannelLink.NameChars - 1).TrimEnd() + "…";
+        }
+        int count = CsChannelLayout.Count(PartnersOf(channel)) + 1;
+        return count < 10 ? $"Linked ({count}ch)" : $"Linked {count}ch";
+    }
 
     /// <summary>What <paramref name="link"/>, stored at <paramref name="index"/>, would take from the others.</summary>
     public (CsLinkSettings Settings, List<int> Links) Conflicts(ChannelLink link, int index)

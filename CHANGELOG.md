@@ -18,6 +18,7 @@
 - The function menus of automations and controls open their submenus sooner, without an empty space before each name when adding
 - The triggers, conditions and actions of an automation are easier to tell apart
 - Clearer labels for automations, controls, auxiliary outputs, displays, clock sources and external mute times
+- The link button of a channel reads "Link", the name of its link, or how many channels are linked, in 12 characters or fewer, and keeps one width; a link name is limited to 12 characters
 - A new control starts on free pins; a refused external mute takes one Undo
 - Labels, help texts and messages are shorter and in plain language
 

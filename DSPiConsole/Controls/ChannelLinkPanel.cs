@@ -139,7 +139,7 @@ internal sealed class ChannelLinkPanel : UserControl
             _page.Children.Add(choose);
         }
 
-        var name = new TextBox { Header = "Name of this link (optional)", Text = Link().Name };
+        var name = new TextBox { Header = "Name of this link (optional)", Text = Link().Name, MaxLength = ChannelLink.NameChars };
         name.TextChanging += (box, _) =>
         {
             string cut = ChannelLink.CutName(box.Text);

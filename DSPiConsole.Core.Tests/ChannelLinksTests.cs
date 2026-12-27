@@ -32,6 +32,32 @@ public class ChannelLinksTests
     }
 
     [Fact]
+    public void ButtonLabelIsTheLinksNameOrHowManyChannelsAreLinked()
+    {
+        var plain = Table(Link([0, 1], S.Gain), Link([8, 9, 10], S.Mute, name: "Woofers"), Link([12, 13], S.Gain, name: "  "));
+        Assert.Equal("Link", plain.ButtonLabel(3));
+        Assert.Equal("Linked (2ch)", plain.ButtonLabel(1));
+        Assert.Equal("Woofers", plain.ButtonLabel(9));
+        Assert.Equal("Linked (2ch)", plain.ButtonLabel(12));
+        // In two links, no one name says it all; a shared partner counts once.
+        var two = Table(Link([8, 9], S.Gain, name: "Pair"), Link([8, 9, 10], S.Mute, name: "Trio"));
+        Assert.Equal("Linked (3ch)", two.ButtonLabel(8));
+        Assert.Equal("Trio", two.ButtonLabel(10));
+    }
+
+    [Fact]
+    public void ButtonLabelNeverPassesTwelveCharacters()
+    {
+        string Named(string name) => Table(Link([0, 1], S.Gain, name: name)).ButtonLabel(0);
+        Assert.Equal("Living Rooms", Named("Living Rooms"));
+        // Longer names come from the Mac app or an earlier version.
+        Assert.Equal("Main speake…", Named("Main speakers 1"));
+        Assert.Equal("Living Room…", Named("Living Room L+R"));
+        Assert.Equal("Linked 16ch", Table(new ChannelLink { Channels = 0xFFFF, Settings = S.Gain }).ButtonLabel(0));
+        Assert.Equal(12, Table(Link([0, 1, 2, 3, 4, 5, 6, 7, 8], S.Gain)).ButtonLabel(0).Length);
+    }
+
+    [Fact]
     public void NameIsCutToFitWithItsTerminator()
     {
         var wire = Link([0, 1], S.Gain, name: "Überlange Bezeichnung").Encode();
