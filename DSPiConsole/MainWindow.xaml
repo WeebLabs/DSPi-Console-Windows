@@ -351,7 +351,7 @@
                                 RightTapped="OnSidebarCrossfeedRightClick"
                                 ToolTipService.ToolTip="Crossfeed (right-click for settings)"
                                 PointerEntered="OnShortcutIconPointerEntered" PointerExited="OnShortcutIconPointerExited">
-                            <FontIcon x:Name="CrossfeedIcon" Glyph="&#xE8AB;" FontSize="16"
+                            <FontIcon x:Name="CrossfeedIcon" Glyph="&#xE7F6;" FontSize="16"
                                       HorizontalAlignment="Center"
                                       Foreground="{ThemeResource TextFillColorGhostlyBrush}" IsHitTestVisible="False" />
                         </Border>
