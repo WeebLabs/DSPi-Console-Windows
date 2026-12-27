@@ -486,7 +486,7 @@ public class PinIOApplyTests
         tgt.SlotTypes = [OutputTypePwm, 0, 0, 0];
         var r = Apply(dev, tgt);
         Assert.Equal([0, 0, 0, 0], dev.C.SlotTypes);
-        Assert.True(r.Problems.Any(p => p.StartsWith("Output 1 switch to PWM rejected by the device (pin already in use)")),
+        Assert.True(r.Problems.Any(p => p.StartsWith("OUT 1/2 switch to PWM rejected by the device (pin already in use)")),
             string.Join(" | ", r.Problems));
     }
 
@@ -559,7 +559,7 @@ public class PinIOApplyTests
         var r = Apply(dev, tgt);
         Assert.Equal([PwmLevelLow, 2, 2, 2], dev.C.PwmLevels);
         Assert.Single(r.Problems);
-        Assert.True(r.Problems[0].StartsWith("Output 3 PWM level rejected by the device (invalid value)"),
+        Assert.True(r.Problems[0].StartsWith("OUT 5/6 PWM level rejected by the device (invalid value)"),
             string.Join(" | ", r.Problems));
     }
 
@@ -623,7 +623,7 @@ public class PinIOApplyTests
     public void I2SBlockOnRefusedOnHeldClockPin()
     {
         var cur = Base();
-        cur.OutputPins = [6, 15, 8, 9];             // Output 2 sits on LRCLK
+        cur.OutputPins = [6, 15, 8, 9];             // OUT 3/4 sits on LRCLK
         var dev = new FakePinDevice(cur);
         var tgt = cur.Clone();
         tgt.I2sEnabled = true;
@@ -641,7 +641,7 @@ public class PinIOApplyTests
     public void SpdifCountRaiseIsAllOrNothing()
     {
         var cur = Base();
-        cur.SpdifPins = [5, 20, 7, 22];            // input 3 on Output 2's pin
+        cur.SpdifPins = [5, 20, 7, 22];            // input 3 on OUT 3/4's pin
         var dev = new FakePinDevice(cur);
         var tgt = cur.Clone();
         tgt.SpdifCount = 4;
@@ -657,7 +657,7 @@ public class PinIOApplyTests
     {
         var cur = Base();
         cur.SpdifEnabled = false;
-        cur.SpdifPins = [5, 6, 21, 22];            // input 2 stored on Output 1's pin
+        cur.SpdifPins = [5, 6, 21, 22];            // input 2 stored on OUT 1/2's pin
         var dev = new FakePinDevice(cur);
         var tgt = cur.Clone();
         tgt.SpdifEnabled = true;
@@ -749,7 +749,7 @@ public class PinIOApplyTests
         var dev = new FakePinDevice(cur);
         var tgt = cur.Clone();
         tgt.MckEnabled = true;
-        tgt.MckPin = 6;                             // Output 1 holds it
+        tgt.MckPin = 6;                             // OUT 1/2 holds it
         var r = Apply(dev, tgt);
         Assert.Equal((byte)6, dev.C.MckPin);        // stored
         Assert.False(dev.C.MckEnabled);

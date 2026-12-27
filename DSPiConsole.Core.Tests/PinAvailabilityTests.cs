@@ -140,9 +140,9 @@ public class PinAvailabilityTests
     [Fact]
     public void OwnerNames()
     {
-        Assert.Equal("Output 2", PinOwners.Name(Claim(6, PinFunction.Output, 1), Naming));
-        Assert.Equal("Output 3 PWM L", PinOwners.Name(Claim(10, PinFunction.PwmOut, 2), Naming));
-        Assert.Equal("Output 3 PWM R", PinOwners.Name(Claim(11, PinFunction.PwmOut, 2, role: 1), Naming));
+        Assert.Equal("OUT 3/4", PinOwners.Name(Claim(6, PinFunction.Output, 1), Naming));
+        Assert.Equal("OUT 5/6 PWM left", PinOwners.Name(Claim(10, PinFunction.PwmOut, 2), Naming));
+        Assert.Equal("OUT 5/6 PWM right", PinOwners.Name(Claim(11, PinFunction.PwmOut, 2, role: 1), Naming));
         Assert.Equal("I2S BCK", PinOwners.Name(Claim(14, PinFunction.I2sClock), Naming));
         Assert.Equal("I2S LRCLK", PinOwners.Name(Claim(15, PinFunction.I2sClock, role: 1), Naming));
         Assert.Equal("I2S Slave LRCLK", PinOwners.Name(Claim(27, PinFunction.I2sClock, 1, role: 1), Naming));
@@ -166,9 +166,9 @@ public class PinAvailabilityTests
     {
         PinClaim[] claims = [Claim(6, PinFunction.Output), Claim(13, PinFunction.Mck, active: false),
             Claim(12, PinFunction.AdatTx), Claim(12, PinFunction.AdatRx), Claim(7, PinFunction.PwmOut, 0, role: 1)];
-        Assert.Equal("Output 1", PinOwners.Owner(claims, 6, Naming));
+        Assert.Equal("OUT 1/2", PinOwners.Owner(claims, 6, Naming));
         Assert.Null(PinOwners.Owner(claims, 6, Naming, PinFunction.Output, 0));
-        Assert.Equal("Output 1", PinOwners.Owner(claims, 6, Naming, PinFunction.Output, 1));
+        Assert.Equal("OUT 1/2", PinOwners.Owner(claims, 6, Naming, PinFunction.Output, 1));
         Assert.Null(PinOwners.Owner(claims, 7, Naming, PinFunction.Output, 0));
         Assert.Null(PinOwners.Owner(claims, 13, Naming));
         Assert.Equal("ADAT Output, ADAT Input", PinOwners.Owner(claims, 12, Naming));
@@ -179,7 +179,7 @@ public class PinAvailabilityTests
     {
         PinClaim[] claims = [Claim(15, PinFunction.Output)];
         var clock = new PinAvailability(0, PinAvailFlags.PairPlusOne, 1, [[new PinMaskPair(Bits(14, 16), Bits(16))]]);
-        Assert.Equal("GPIO 15: Output 1", PinOwners.BlockReason(claims, 14, clock, PinFunction.I2sClock, 0, Naming));
+        Assert.Equal("GPIO 15: OUT 1/2", PinOwners.BlockReason(claims, 14, clock, PinFunction.I2sClock, 0, Naming));
         var i2c = new PinAvailability(0, 0, 1, [[new PinMaskPair(Bits(4), 0), new PinMaskPair(Bits(5), 0)]]);
         Assert.Equal("I2C bus in use", PinOwners.BlockReason(claims, 4, i2c, PinFunction.I2cCtrl, 0, Naming));
         Assert.Equal("unavailable", PinOwners.BlockReason(claims, 4, i2c, PinFunction.Mck, 0, Naming));
@@ -192,10 +192,10 @@ public class PinAvailabilityTests
         var avail = new PinAvailability(0, 0, 1, [[new PinMaskPair(Bits(5, 6, 7), Bits(5, 7))]]);
         var claim = PinOwners.Choices(avail, claims, PinPickerMode.Claim, PinFunction.Mck, 0, 5, Naming);
         Assert.Equal([5, 6, 7], claim.Select(c => (int)c.Pin));
-        Assert.Equal(new PinChoice(6, false, "Output 1"), claim.Single(c => c.Pin == 6));
+        Assert.Equal(new PinChoice(6, false, "OUT 1/2"), claim.Single(c => c.Pin == 6));
 
         var store = PinOwners.Choices(avail, claims, PinPickerMode.Store, PinFunction.Mck, 0, 5, Naming);
-        Assert.Equal(new PinChoice(6, true, "held by Output 1"), store.Single(c => c.Pin == 6));
+        Assert.Equal(new PinChoice(6, true, "held by OUT 1/2"), store.Single(c => c.Pin == 6));
 
         var odd = PinOwners.Choices(avail, claims, PinPickerMode.Claim, PinFunction.Mck, 0, 9, Naming);
         Assert.Equal(new PinChoice(9, true, "not valid here"), odd.Single(c => c.Pin == 9));

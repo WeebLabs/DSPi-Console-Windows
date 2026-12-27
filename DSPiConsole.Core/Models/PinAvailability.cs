@@ -297,8 +297,8 @@ public static class PinOwners
         int i = claim.Index;
         return claim.Function switch
         {
-            PinFunction.Output => $"Output {i + 1}",
-            PinFunction.PwmOut => claim.Role == 1 ? $"Output {i + 1} PWM R" : $"Output {i + 1} PWM L",
+            PinFunction.Output => PinIO.SlotName(i),
+            PinFunction.PwmOut => PinIO.SlotName(i) + (claim.Role == 1 ? " PWM right" : " PWM left"),
             PinFunction.I2sClock => (i == 0, claim.Role == 1) switch
             {
                 (true, false) => "I2S BCK",

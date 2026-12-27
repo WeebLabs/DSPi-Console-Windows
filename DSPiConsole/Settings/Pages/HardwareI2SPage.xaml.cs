@@ -105,6 +105,9 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // What the last message says is what Undo takes back.
+        if (e.PropertyName == nameof(MainViewModel.IsUndoingSettings) && Vm?.IsUndoingSettings == true)
+            DispatcherQueue.TryEnqueue(ClearStatus);
         // Refresh on any I2S-relevant VM property change:
         //   • AnySlotIsI2S — the BCK pin can't be re-routed while a
         //     slot is driving it.
@@ -647,7 +650,7 @@ public sealed partial class HardwareI2SPage : SettingsModule, ISettingsPage
     public string Id => "hardware.i2s";
     public string Title => "I2S";
     public SettingsCategory Category => SettingsCategory.System;
-    public string IconGlyph => ""; // SoundLevels (waveform)
+    public string IconGlyph => "\uE950"; // a chip
     public int Order => 30;
     // The clock pins exist on every build, so the page always has something to
     // show even where the input half is absent.

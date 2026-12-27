@@ -66,7 +66,7 @@ public readonly record struct OutputBlock(bool On, int Count)
 public readonly record struct OutputStartProblem(int? Slot, string Text, byte? Pin = null)
 {
     /// <summary>With the output named, for a message that covers several of them.</summary>
-    public string Named => Slot is int s ? $"Output {s + 1}: {Text}" : Text;
+    public string Named => Slot is int s ? $"{PinIO.SlotName(s)}: {Text}" : Text;
 }
 
 /// <summary>What decides whether output slots can start: the stored settings of
@@ -103,7 +103,7 @@ public sealed record OutputStartContext(
                 if (Holder(pin, c => c.IsOwnedBy(PinFunction.Output, slot)) is { } who)
                     problems.Add(new(slot, $"GPIO {pin} is held by {who}", pin));
                 else if (earlier.FindIndex(s => PinsOf(s).Contains(pin)) is >= 0 and var i)
-                    problems.Add(new(slot, $"GPIO {pin} is also set on Output {earlier[i] + 1}"));
+                    problems.Add(new(slot, $"GPIO {pin} is also set on {PinIO.SlotName(earlier[i])}"));
             }
             if (IsPwm(slot) && PwmProblem(slot, target, earlier) is { } text) problems.Add(new(slot, text));
         }
@@ -117,7 +117,7 @@ public sealed record OutputStartContext(
                 if (Holder(pin, c => c.Function == PinFunction.I2sClock) is { } who)
                     problems.Add(new(null, $"I2S clock pin GPIO {pin} is held by {who}", pin));
                 else if (starting.FindIndex(s => PinsOf(s).Contains(pin)) is >= 0 and var i)
-                    problems.Add(new(null, $"I2S clock pin GPIO {pin} is also set on Output {starting[i] + 1}"));
+                    problems.Add(new(null, $"I2S clock pin GPIO {pin} is also set on {PinIO.SlotName(starting[i])}"));
             }
         }
         return problems;
@@ -135,7 +135,7 @@ public sealed record OutputStartContext(
         {
             if (s == slot || !IsPwm(s) || !target.Uses(s) || !(Before.Uses(s) || earlier.Contains(s))) continue;
             if (PinsOf(s).Contains(l) || PinsOf(s).Contains(r)) continue;
-            if (PinIO.PwmSlice(Pins[s]) == slice) return $"GPIO {l}/{r} use the same PWM hardware as Output {s + 1}";
+            if (PinIO.PwmSlice(Pins[s]) == slice) return $"GPIO {l}/{r} use the same PWM hardware as {PinIO.SlotName(s)}";
         }
         foreach (var c in Claims)
         {

@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace DSPiConsole.Controls;
@@ -44,6 +45,9 @@ public sealed class SliderDrag
         _hasLive = live != null;
         Snap = snap ?? (v => v);
         _delivery = new ValueDelivery(new DispatcherScheduler(slider.DispatcherQueue)) { OnValue = live };
+        // The slider jumps to a press on its track before its own handlers hear of
+        // the press; the parts inside it hear of it first.
+        slider.Loaded += (_, _) => HearPressFirst();
         // handledEventsToo: the slider's own template handles the press.
         slider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnPressed), true);
         slider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnReleased), true);
@@ -77,13 +81,42 @@ public sealed class SliderDrag
     // The slider takes the pointer, so it never raises DoubleTapped.
     private ulong _lastPress;
     private Point _lastPressAt;
-    private bool _doublePress;
+    private bool _doublePress, _pressIsDouble;
 
     [DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();
 
+    private readonly HashSet<UIElement> _heard = [];
+
+    /// <summary>The part named SliderContainer makes the slider jump; what is inside it
+    /// hears of the press before.</summary>
+    private void HearPressFirst()
+    {
+        if (Part(_slider, "SliderContainer") is not { } container) return;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(container); i++)
+            if (VisualTreeHelper.GetChild(container, i) is UIElement inside && _heard.Add(inside))
+                inside.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnPressed), true);
+    }
+
+    private static FrameworkElement? Part(DependencyObject parent, string name)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is FrameworkElement element && element.Name == name) return element;
+            if (Part(child, name) is { } found) return found;
+        }
+        return null;
+    }
+
     private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (_dragging && sender == _slider)
+        {
+            // The same press again, after the jump it may have caused.
+            _doublePress = _pressIsDouble;
+            return;
+        }
         var point = e.GetCurrentPoint(_slider);
         if (!_slider.IsEnabled || !point.Properties.IsLeftButtonPressed) return;
         _dragging = true;
@@ -91,6 +124,7 @@ public sealed class SliderDrag
         // Timestamps are in microseconds.
         _doublePress = ResetValue != null && point.Timestamp - _lastPress <= GetDoubleClickTime() * 1000UL
             && Math.Abs(point.Position.X - _lastPressAt.X) < 8;
+        _pressIsDouble = _doublePress;
         (_lastPress, _lastPressAt) = (_doublePress ? 0 : point.Timestamp, point.Position);
         _delivery.Synchronize(Snap((float)_slider.Value));
     }

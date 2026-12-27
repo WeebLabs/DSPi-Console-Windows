@@ -24,6 +24,9 @@ namespace DSPiConsole.Core.Models;
 /// <summary>The byte constants PinIOApply needs, copied from the Mac's Constants.swift.</summary>
 public static class PinIO
 {
+    /// <summary>What an output slot is called: by its two channels, as on its card.</summary>
+    public static string SlotName(int slot) => $"OUT {slot * 2 + 1}/{slot * 2 + 2}";
+
     // Output slot types.
     public const byte OutputTypeSpdif = 0;
     public const byte OutputTypeI2s = 1;
@@ -291,10 +294,10 @@ public sealed class PinIOApply
 
     private static string Name(PinIOOp op) => op switch
     {
-        PinIOOp.SlotType(var s, var t) => t == PinIO.OutputTypePwm ? $"Output {s + 1} switch to PWM" : $"Output {s + 1} type",
-        PinIOOp.OutputPin(var i, _) => $"Output {i + 1} GPIO",
-        PinIOOp.OutputPinR(var i, _) => $"Output {i + 1} PWM right GPIO",
-        PinIOOp.PwmLevel(var i, _) => $"Output {i + 1} PWM level",
+        PinIOOp.SlotType(var s, var t) => t == PinIO.OutputTypePwm ? $"{PinIO.SlotName(s)} switch to PWM" : $"{PinIO.SlotName(s)} type",
+        PinIOOp.OutputPin(var i, _) => $"{PinIO.SlotName(i)} GPIO",
+        PinIOOp.OutputPinR(var i, _) => $"{PinIO.SlotName(i)} PWM right GPIO",
+        PinIOOp.PwmLevel(var i, _) => $"{PinIO.SlotName(i)} PWM level",
         PinIOOp.OutputsEnable => "Main outputs",
         PinIOOp.OutputCount => "Main output count",
         PinIOOp.BckPin(var r, _) => r == 0 ? "I2S BCK pin" : "I2S slave BCK pin",
@@ -619,7 +622,7 @@ public sealed class PinIOApply
             {
                 if (!(SlotInUse(s) && _cur.SlotTypes![s] == PinIO.OutputTypePwm && SlotPinsMove(s))) continue;
                 if (Send(new PinIOOp.SlotType(s, PinIO.OutputTypeSpdif), quiet: true)) _parkedSlots[s] = PinIO.OutputTypePwm;
-                else _problems.Add($"Output {s + 1} could not be switched to S/PDIF to move its PWM pins");
+                else _problems.Add($"{PinIO.SlotName(s)} could not be switched to S/PDIF to move its PWM pins");
             }
         }
         // The pair the I2S outputs run on cannot move under them
@@ -632,7 +635,7 @@ public sealed class PinIOApply
             {
                 if (!SlotInUse(s) || types[s] != PinIO.OutputTypeI2s) continue;
                 if (Send(new PinIOOp.SlotType(s, PinIO.OutputTypeSpdif), quiet: true)) _parkedSlots[s] = PinIO.OutputTypeI2s;
-                else _problems.Add($"Output {s + 1} type could not be switched to S/PDIF to move the clock pins");
+                else _problems.Add($"{PinIO.SlotName(s)} type could not be switched to S/PDIF to move the clock pins");
             }
         }
         // Enables that end off. MCK also stops to move its pin; the others
@@ -786,7 +789,7 @@ public sealed class PinIOApply
 
     private static string MoverName(Mover m) => m.Kind switch
     {
-        MoverKind.Output => $"Output {m.Index + 1}",
+        MoverKind.Output => PinIO.SlotName(m.Index),
         MoverKind.Spdif => m.Index == 0 ? "S/PDIF input" : $"S/PDIF input {m.Index + 1}",
         MoverKind.I2sRx => $"I2S serial data {m.Index + 1}",
         MoverKind.Bck => "I2S clock pins",

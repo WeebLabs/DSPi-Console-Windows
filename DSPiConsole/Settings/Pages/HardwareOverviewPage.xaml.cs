@@ -64,7 +64,7 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
     private static double MapWidth => MapColumns * MapCellWidth + (MapColumns - 1) * MapCellSpacing;
 
     /// <summary>Columns in the breakdown.</summary>
-    private const int BreakdownColumns = 4;
+    private const int BreakdownColumns = 3;
 
 
     /// <summary>One hue per role, from the macOS build so a chip means the same
@@ -381,7 +381,7 @@ public sealed partial class HardwareOverviewPage : SettingsModule, ISettingsPage
             Text = row.Active ? row.Label : row.Label + " (off)",
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.WrapWholeWords,
         };
         Grid.SetColumn(label, 1);
         ToolTipService.SetToolTip(label, row.Active ? row.Label : $"{row.Label}: stored pin, held only while it is on");

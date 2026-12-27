@@ -97,6 +97,9 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // What the last message says is what Undo takes back.
+        if (e.PropertyName == nameof(MainViewModel.IsUndoingSettings) && Vm?.IsUndoingSettings == true)
+            DispatcherQueue.TryEnqueue(ClearStatus);
         switch (e.PropertyName)
         {
             case nameof(MainViewModel.AdatEnabled):
@@ -446,7 +449,7 @@ public sealed partial class HardwareAdatPage : SettingsModule, ISettingsPage
     public string Id => "hardware.adat";
     public string Title => "ADAT";
     public SettingsCategory Category => SettingsCategory.System;
-    public string IconGlyph => "";
+    public string IconGlyph => "\uE95F"; // a cable plug
     public int Order => 20;
     public bool IsAvailable(MainViewModel vm) => vm.AdatSupported || vm.AdatInputSupported;
     public bool HoldsWiring => true;

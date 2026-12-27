@@ -171,7 +171,8 @@ public readonly record struct SaveStatus(SaveStatusKind Kind, int Seconds = 0, b
         SaveStatusKind.Held => "Applying changes",
         SaveStatusKind.AtSilence => VolumeOnly ? "Volume saves when the audio stops" : "Saves when the audio stops",
         SaveStatusKind.Saving => Seconds > 0 ? $"Saving in {Seconds} s" : "Saving",
-        _ => "All changes saved",
+        // Not "All changes": a page can hold edits that wait for its Apply.
+        _ => "Device settings saved",
     };
 
     public string Detail => Kind switch

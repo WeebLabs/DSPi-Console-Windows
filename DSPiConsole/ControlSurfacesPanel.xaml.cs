@@ -543,6 +543,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             VerticalAlignment = VerticalAlignment.Center,
         };
         ToolTipService.SetToolTip(badgeButton, "Change the component type");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badgeButton, "Change the component type");
         var typeMenu = new MenuFlyout();
         // Built as it opens: which types may be offered depends on the other slots.
         typeMenu.Opening += (_, _) => FillTypeMenu(typeMenu, slot);
@@ -599,6 +600,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6),
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(del, "Remove this control");
         del.Click += (_, _) => RemoveControl(slot);
         _slotDelete[slot] = del;
         RefreshDeleteButton(slot, del);
@@ -1475,6 +1477,7 @@ public sealed partial class ControlSurfacesPanel : UserControl, IPinHighlightPag
             Content = new FontIcon { Glyph = "", FontSize = 13 },
             Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delc, "Remove this remote button");
         delc.Click += (_, _) => RemoveIrCommand(sub);
         Grid.SetColumn(delc, 2);
         hgrid.Children.Add(delc);

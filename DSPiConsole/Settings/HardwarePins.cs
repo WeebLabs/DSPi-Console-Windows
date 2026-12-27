@@ -122,21 +122,21 @@ internal static class HardwarePins
 
     private static readonly PinOutput[] OutputsRp2350 =
     [
-        new(0, "Output 1", "OUT 1/2", "", 6,
+        new(0, PinIO.SlotName(0), "OUT 1/2", "", 6,
             Windows.UI.Color.FromArgb(255, 69, 194, 163), 0),
-        new(1, "Output 2", "OUT 3/4", "", 7,
+        new(1, PinIO.SlotName(1), "OUT 3/4", "", 7,
             Windows.UI.Color.FromArgb(255, 240, 196, 89), 1),
-        new(2, "Output 3", "OUT 5/6", "", 8,
+        new(2, PinIO.SlotName(2), "OUT 5/6", "", 8,
             Windows.UI.Color.FromArgb(255, 89, 140, 242), 2),
-        new(3, "Output 4", "OUT 7/8", "", 9,
+        new(3, PinIO.SlotName(3), "OUT 7/8", "", 9,
             Windows.UI.Color.FromArgb(255, 217, 115, 140), 3),
     ];
 
     private static readonly PinOutput[] OutputsRp2040 =
     [
-        new(0, "Output 1", "OUT 1/2", "", 6,
+        new(0, PinIO.SlotName(0), "OUT 1/2", "", 6,
             Windows.UI.Color.FromArgb(255, 69, 194, 163), 0),
-        new(1, "Output 2", "OUT 3/4", "", 7,
+        new(1, PinIO.SlotName(1), "OUT 3/4", "", 7,
             Windows.UI.Color.FromArgb(255, 240, 196, 89), 1),
     ];
 

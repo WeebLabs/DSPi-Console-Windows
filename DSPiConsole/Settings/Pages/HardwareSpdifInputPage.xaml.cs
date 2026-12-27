@@ -87,6 +87,9 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // What the last message says is what Undo takes back.
+        if (e.PropertyName == nameof(MainViewModel.IsUndoingSettings) && Vm?.IsUndoingSettings == true)
+            DispatcherQueue.TryEnqueue(ClearStatus);
         if (e.PropertyName == nameof(MainViewModel.SpdifRxPin)
             || e.PropertyName == nameof(MainViewModel.SpdifInputCount)
             || e.PropertyName == nameof(MainViewModel.SpdifRxEnabled)
@@ -373,7 +376,7 @@ public sealed partial class HardwareSpdifInputPage : SettingsModule, ISettingsPa
     public string Id => "hardware.spdif-input";
     public string Title => "S/PDIF";
     public SettingsCategory Category => SettingsCategory.System;
-    public string IconGlyph => "";
+    public string IconGlyph => "\uE8B5"; // an arrow coming in
     public int Order => 40;
     public bool IsAvailable(MainViewModel vm) => vm.InputSourceSupported;
     public bool HoldsWiring => true;

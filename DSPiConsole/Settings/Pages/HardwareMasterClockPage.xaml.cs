@@ -87,6 +87,9 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // What the last message says is what Undo takes back.
+        if (e.PropertyName == nameof(MainViewModel.IsUndoingSettings) && Vm?.IsUndoingSettings == true)
+            DispatcherQueue.TryEnqueue(ClearStatus);
         switch (e.PropertyName)
         {
             case nameof(MainViewModel.Platform):
@@ -335,7 +338,7 @@ public sealed partial class HardwareMasterClockPage : SettingsModule, ISettingsP
     public string Id => "hardware.master-clock";
     public string Title => "Master Clock";
     public SettingsCategory Category => SettingsCategory.System;
-    public string IconGlyph => "";
+    public string IconGlyph => "\uE823"; // a clock
     public int Order => 15;
     // MCK is unconditional, so there is always something to show even when the
     // firmware can't report the sample rate.

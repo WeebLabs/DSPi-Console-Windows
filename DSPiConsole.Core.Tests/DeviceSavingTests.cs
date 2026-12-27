@@ -29,7 +29,7 @@ public class DeviceSavingTests
     [InlineData(SaveFlags.ValuePending | SaveFlags.DevicePending, 0xFF, "Saves when the audio stops", true)]
     [InlineData(SaveFlags.DevicePending, 4, "Saving in 4 s", true)]
     [InlineData(SaveFlags.DevicePending, 0, "Saving", true)]
-    [InlineData(SaveFlags.SoundChanged, 0, "All changes saved", false)]
+    [InlineData(SaveFlags.SoundChanged, 0, "Device settings saved", false)]
     public void TheMostImportantStatusIsShown(SaveFlags flags, byte seconds, string title, bool canSave)
     {
         var status = SaveStatus.From(State(flags, seconds));

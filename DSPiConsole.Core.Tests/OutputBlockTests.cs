@@ -38,7 +38,7 @@ public class OutputBlockTests
     public void ProblemsNamePinAndHolder()
     {
         var c = Context(count: 2, claims: [Claim(6, PinFunction.Output), Claim(7, PinFunction.Output, 1), Claim(8, PinFunction.AdatTx), Claim(9, PinFunction.UartCtrl)]);
-        Assert.Equal(["Output 3: GPIO 8 is held by ADAT Output"], Texts(c, 3));
+        Assert.Equal(["OUT 5/6: GPIO 8 is held by ADAT Output"], Texts(c, 3));
         Assert.Equal(2, Texts(c, 4).Length);
         Assert.Empty(Texts(c, 1));              // lowering is never refused
         Assert.Empty(Texts(c, 4, on: false));   // nothing starts
@@ -49,7 +49,7 @@ public class OutputBlockTests
     public void StartingSlotsAreOneUnit()
     {
         var c = Context(on: false) with { Pins = [6, 6, 8, 9] };
-        Assert.Equal(["Output 2: GPIO 6 is also set on Output 1"], Texts(c, 4));
+        Assert.Equal(["OUT 3/4: GPIO 6 is also set on OUT 1/2"], Texts(c, 4));
         Assert.Empty(Texts(c, 1));
     }
 
@@ -59,7 +59,7 @@ public class OutputBlockTests
         var c = Context(on: false, claims: Claim(15, PinFunction.ControlSurface, 2)) with { Types = [I2s, 0, 0, 0] };
         Assert.Equal(["I2S clock pin GPIO 15 is held by Control Surface 3"], Texts(c, 1));
         Assert.Empty(Texts(c with { I2sInputOn = true }, 1));   // the I2S input runs the pair already
-        Assert.Equal(["I2S clock pin GPIO 14 is also set on Output 2"], Texts(c with { Claims = [], Pins = [6, 14, 8, 9] }, 2));
+        Assert.Equal(["I2S clock pin GPIO 14 is also set on OUT 3/4"], Texts(c with { Claims = [], Pins = [6, 14, 8, 9] }, 2));
     }
 
     [Fact]
@@ -71,10 +71,10 @@ public class OutputBlockTests
         Assert.NotEmpty(Texts(c, 2));
         Assert.Empty(Texts(c with { Pins = [6, 8, 8, 9], PinsR = [7, 9, 9, 8] }, 2));
         c = c with { Pins = [6, 22, 8, 9], PinsR = [7, 23, 9, 8] };
-        Assert.Equal(["Output 2: GPIO 22/23 use the same PWM hardware as Output 1"], Texts(c, 2));
-        Assert.Equal(["Output 1: GPIO 6/7 use the same PWM hardware as Control Surface 1 on GPIO 22"],
+        Assert.Equal(["OUT 3/4: GPIO 22/23 use the same PWM hardware as OUT 1/2"], Texts(c, 2));
+        Assert.Equal(["OUT 1/2: GPIO 6/7 use the same PWM hardware as Control Surface 1 on GPIO 22"],
             Texts(c with { Claims = [Claim(22, PinFunction.ControlSurface, 0, CsType.LedPwm)] }, 1));
-        Assert.Equal(["Output 1: PWM needs an output latency of 3 ms or more"], Texts(c with { LatencyBarsPwm = true }, 1));
+        Assert.Equal(["OUT 1/2: PWM needs an output latency of 3 ms or more"], Texts(c with { LatencyBarsPwm = true }, 1));
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public class OutputBlockTests
     {
         var two = new OutputBlock(true, 2);
         var held = Context(on: false, count: 2, claims: Claim(6, PinFunction.AdatTx)).Problems(two);
-        Assert.Equal("Can't enable the main outputs. Output 1: GPIO 6 is held by ADAT Output",
+        Assert.Equal("Can't enable the main outputs. OUT 1/2: GPIO 6 is held by ADAT Output",
             OutputBlock.RefusalMessage(PinIO.PinConfigPinInUse, two, true, held));
         Assert.Equal("Can't use 3 outputs: a pin it needs is in use",
             OutputBlock.RefusalMessage(PinIO.PinConfigPinInUse, two with { Count = 3 }, false, []));

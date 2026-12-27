@@ -195,7 +195,7 @@ public sealed class DeviceSaveBar : SavingView
         bool failed = status.Kind == SaveStatusKind.Failed, saved = status.Kind == SaveStatusKind.Saved;
         _icon.Glyph = SaveUi.Glyph(status.Kind);
         _icon.Foreground = failed ? SaveUi.Warning : SaveUi.Secondary;
-        _title.Text = wiring && saved ? "Device settings saved" : status.Title;
+        _title.Text = status.Title;
         _title.Foreground = saved ? SaveUi.Secondary : SaveUi.Primary;
         _detail.Text = failed ? status.Detail : "";
         _detail.Visibility = SaveUi.Show(failed);

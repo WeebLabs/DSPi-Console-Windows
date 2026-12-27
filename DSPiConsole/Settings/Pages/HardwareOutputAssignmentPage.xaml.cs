@@ -140,6 +140,9 @@ public sealed partial class HardwareOutputAssignmentPage : SettingsModule, ISett
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        // What the last message says is what Undo takes back.
+        if (e.PropertyName == nameof(MainViewModel.IsUndoingSettings) && Vm?.IsUndoingSettings == true)
+            DispatcherQueue.TryEnqueue(ClearStatus);
         // Platform changes (first connect after Settings opens, or a
         // board swap from RP2040 to RP2350 / vice versa) change the
         // number of output rows — 3 vs 5. The card layout is decided

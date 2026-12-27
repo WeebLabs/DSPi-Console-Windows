@@ -159,6 +159,9 @@ internal sealed class WirelessPanel : UserControl
             Header = Wireless.BluetoothControlTitle, Description = Caption(Wireless.BluetoothControlDetail),
             HeaderIcon = new FontIcon { Glyph = "\uE702" }, Content = bluetoothContent,
         };
+        // Beside its pill, a switch no longer takes its card's name by itself.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_control, Wireless.ControlTitle);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_bluetooth, Wireless.BluetoothControlTitle);
         _pcBluetoothText = Caption("");
         _pcBluetoothText.VerticalAlignment = VerticalAlignment.Center;
         _pcBluetooth.Children.Add(_pcBluetoothText);
@@ -484,6 +487,8 @@ internal sealed class WirelessPanel : UserControl
 
     private void RenderPill(Border pill, bool live, bool enabled)
     {
+        // The switch beside it already says that it is off.
+        pill.Visibility = Show(live || enabled);
         var (word, tint) = Wireless.Pill(live, enabled);
         var color = tint switch
         {

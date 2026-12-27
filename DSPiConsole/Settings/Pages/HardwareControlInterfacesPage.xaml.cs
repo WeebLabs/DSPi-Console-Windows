@@ -126,6 +126,9 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // What the last message says is what Undo takes back.
+        if (e.PropertyName == nameof(MainViewModel.IsUndoingSettings) && Vm?.IsUndoingSettings == true)
+            DispatcherQueue.TryEnqueue(() => UartStatusText.Visibility = I2cStatusText.Visibility = Visibility.Collapsed);
         if (e.PropertyName == nameof(MainViewModel.UartCtrlConfig)
             || e.PropertyName == nameof(MainViewModel.I2cCtrlConfig)
             || e.PropertyName == nameof(MainViewModel.CtrlIfaceStatus)
@@ -423,7 +426,7 @@ public sealed partial class HardwareControlInterfacesPage : SettingsModule, ISet
     public string Id => "hardware.control-interfaces";
     public string Title => "Control Interfaces";
     public SettingsCategory Category => SettingsCategory.Control;
-    public string IconGlyph => "";
+    public string IconGlyph => "\uE8AB"; // both ways
     public int Order => 40;
     public bool CanUndo => false;
     public bool IsAvailable(MainViewModel vm) => vm.ControlInterfacesSupported;
